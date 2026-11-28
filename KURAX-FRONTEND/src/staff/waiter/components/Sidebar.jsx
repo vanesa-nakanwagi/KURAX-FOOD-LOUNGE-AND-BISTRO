@@ -21,12 +21,6 @@ const DEFAULT_MENU = [
   { id: "tables", label: "Manage Table", icon: LayoutGrid },
 ];
 
-// Bottom navigation items for mobile (only Take Order and Manage Table)
-const BOTTOM_NAV_ITEMS = [
-  { id: "order", label: "Order", icon: ClipboardList },
-  { id: "tables", label: "Table", icon: LayoutGrid },
-];
-
 // All items that go in the drawer menu (mobile)
 const DRAWER_MENU_ITEMS = [
   { id: "order", label: "Take Order", icon: ClipboardList },
@@ -179,34 +173,6 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, onLogout, 
               </button>
             </div>
           </div>
-        </div>
-
-        {/* Bottom navigation bar (only Take Order and Manage Table) */}
-        <div
-          className={`fixed bottom-0 left-0 right-0 z-30 flex justify-around items-center px-3 py-2 border-t backdrop-blur-lg
-            ${isDark ? "bg-zinc-950/95 border-white/10" : "bg-white/95 border-gray-200 shadow-lg"}`}
-          style={{ paddingBottom: "env(safe-area-inset-bottom, 6px)" }}
-        >
-          {BOTTOM_NAV_ITEMS.map(item => {
-            const isActive = activeTab === item.id;
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`relative flex-1 flex flex-col items-center justify-center gap-1 py-2 rounded-xl transition-all
-                  ${isActive
-                    ? "bg-yellow-500 text-black"
-                    : isDark
-                      ? "text-zinc-500 hover:text-white"
-                      : "text-gray-600 hover:text-gray-900"
-                  }`}
-              >
-                <Icon size={20} className={isActive ? "text-black" : "text-yellow-500"} />
-                <span className="text-[8px] font-black uppercase tracking-wide">{item.label}</span>
-              </button>
-            );
-          })}
         </div>
 
       </>
