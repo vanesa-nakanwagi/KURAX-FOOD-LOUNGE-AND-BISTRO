@@ -16,8 +16,70 @@ import { applyApprovedCreditToItems } from '../helpers/approvedCreditItems.js';
 import notificationService from '../helpers/notificationService.js';
 import logActivity from '../utils/logsActivity.js';
 import requireCashier from '../middleware/cashierAuth.js';
+import { readSessionToken } from '../middleware/sessionTokens.js';
 
 const router = express.Router();
+const PAYMENT_REQUEST_ROLES = new Set(['WAITER', 'MANAGER', 'SUPERVISOR']);
+
+async function authenticatePaymentRequestStaff(req, res, next) {
+  const token = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice('Bearer '.length).trim()
+    : '';
+  if (!token) return res.status(401).json({ error: 'Sign in to manage payment requests.' });
+
+  let session;
+  try {
+    session = readSessionToken(token);
+  } catch {
+    return res.status(401).json({ error: 'Staff session is invalid or has expired.' });
+  }
+
+  const role = String(session.role || '').toUpperCase();
+  if (session.scope !== 'restaurant' || !Number.isInteger(Number(session.id))
+    || Number(session.id) < 1
+    || !PAYMENT_REQUEST_ROLES.has(role)) {
+    return res.status(403).json({ error: 'Only waiters, managers, and supervisors can manage these payment requests.' });
+  }
+
+  try {
+    const result = await pool.query(
+      'SELECT id, name, role, is_active FROM public.staff WHERE id = $1',
+      [session.id]
+    );
+    const actor = result.rows[0];
+    if (!actor || actor.is_active === false
+      || String(actor.role || '').toUpperCase() !== role) {
+      return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
+    }
+    req.paymentRequestActor = actor;
+    return next();
+  } catch (error) {
+    console.error('Payment request staff authentication failed:', error);
+    return res.status(500).json({ error: 'Could not verify staff access.' });
+  }
+}
+
+function isPaymentRequestOwnedByActor(order, actor) {
+  if (Number(order.staff_id) === Number(actor.id)) return true;
+  if (order.staff_id !== null && order.staff_id !== undefined) return false;
+  return String(order.staff_name || '').trim().toLowerCase()
+    === String(actor.name || '').trim().toLowerCase();
+}
+
+function parseQueueItem(value) {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return value && typeof value === 'object' ? value : null;
+}
+
+function getQueueOrderIds(value) {
+  return [...new Set(parseOrderIds(value).filter(id => Number.isInteger(id) && id > 0))];
+}
 
 // ─── HELPER: derive order status from its items array ────────────────────────
 function deriveOrderStatus(items, fallback = 'Pending') {
@@ -575,6 +637,289 @@ router.post("/send-to-cashier", async (req, res) => {
     res.status(500).json({ error: "Failed to send to cashier" });
   }
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /api/cashier-ops/my-payment-requests
+// ─────────────────────────────────────────────────────────────────────────────
+router.get('/my-payment-requests', authenticatePaymentRequestStaff, async (req, res) => {
+  const actor = req.paymentRequestActor;
+  const ownedOrderClause = `(o.staff_id = $1 OR (
+    o.staff_id IS NULL
+    AND LOWER(COALESCE(o.staff_name, '')) = LOWER($2)
+  ))`;
+  const requestOrderIds = `CASE
+    WHEN jsonb_typeof(cq.order_ids) = 'array' THEN cq.order_ids
+    ELSE '[]'::jsonb
+  END`;
+
+  try {
+    const result = await pool.query(
+      `      SELECT cq.id, cq.order_ids, cq.table_name, cq.label, cq.amount, cq.method, cq.status,
+              cq.is_item, cq.item, cq.credit_name, cq.credit_phone, cq.credit_pay_by,
+              cq.requested_by, cq.created_at
+       FROM public.cashier_queue cq
+       WHERE cq.status IN ('Pending', 'PendingManagerApproval')
+         AND cq.public_order_ref IS NULL
+         AND EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements_text(${requestOrderIds}) requested(order_id)
+           JOIN public.orders o ON o.id = requested.order_id::integer
+           WHERE ${ownedOrderClause}
+         )
+         AND NOT EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements_text(${requestOrderIds}) requested(order_id)
+           LEFT JOIN public.orders o ON o.id = requested.order_id::integer
+           WHERE o.id IS NULL OR NOT ${ownedOrderClause}
+         )
+       ORDER BY cq.created_at DESC, cq.id DESC
+       LIMIT 500`,
+      [actor.id, actor.name]
+    );
+    return res.json(result.rows);
+  } catch (error) {
+    console.error('Staff payment request fetch failed:', error);
+    return res.status(500).json({ error: 'Failed to load sent payment requests.' });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PATCH /api/cashier-ops/payment-requests/:id/payment-method
+// Update the existing pending request so it stays a single cashier queue item.
+// ─────────────────────────────────────────────────────────────────────────────
+router.patch(
+  '/payment-requests/:id/payment-method',
+  authenticatePaymentRequestStaff,
+  async (req, res) => {
+    const queueId = Number(req.params.id);
+    const method = String(req.body?.method || '').trim();
+    const creditInfo = req.body?.credit_info || {};
+    const requestedCreditName = typeof creditInfo.name === 'string' ? creditInfo.name.trim() : '';
+    const requestedCreditPhone = typeof creditInfo.phone === 'string' ? creditInfo.phone.trim() : '';
+    const requestedCreditPayBy = typeof creditInfo.pay_by === 'string' ? creditInfo.pay_by.trim() : '';
+    const actor = req.paymentRequestActor;
+    const methods = new Set(['Cash', 'Card', 'Momo-MTN', 'Momo-Airtel', 'Credit']);
+    let updatedTableName = null;
+
+    if (!Number.isInteger(queueId) || queueId < 1) {
+      return res.status(400).json({ error: 'A valid payment request is required.' });
+    }
+    if (!methods.has(method)) {
+      return res.status(400).json({ error: 'Select a supported payment method.' });
+    }
+    if (method === 'Credit' && (!requestedCreditName || !requestedCreditPhone)) {
+      return res.status(400).json({ error: 'Client name and phone number are required for credit requests.' });
+    }
+
+    const client = await pool.connect();
+    let updatedRequest;
+    try {
+      await client.query('BEGIN');
+      const requestResult = await client.query(
+        'SELECT * FROM public.cashier_queue WHERE id = $1 FOR UPDATE',
+        [queueId]
+      );
+      const request = requestResult.rows[0];
+      if (!request) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Payment request not found.' });
+      }
+      if (!['Pending', 'PendingManagerApproval'].includes(request.status) || request.public_order_ref
+        || (request.status === 'PendingManagerApproval' && request.method !== 'Credit')) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'This request is no longer waiting for cashier processing.' });
+      }
+      updatedTableName = request.table_name;
+
+      const orderIds = getQueueOrderIds(request.order_ids);
+      if (!orderIds.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'This payment request is not linked to an editable staff order.' });
+      }
+      const orderResult = await client.query(
+        `SELECT id, staff_id, staff_name, items
+         FROM public.orders
+         WHERE id = ANY($1::int[])
+         ORDER BY id
+         FOR UPDATE`,
+        [orderIds]
+      );
+      const ordersById = new Map(orderResult.rows.map(order => [Number(order.id), order]));
+      if (orderIds.some(id => !ordersById.has(id)
+        || !isPaymentRequestOwnedByActor(ordersById.get(id), actor))) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'You can only edit payment requests for your own orders.' });
+      }
+
+      const queueItem = parseQueueItem(request.item);
+      const rawQueueItemOrderId = queueItem?._orderId;
+      const queueItemOrderId = rawQueueItemOrderId === undefined || rawQueueItemOrderId === null
+        || rawQueueItemOrderId === ''
+        ? null
+        : Number(rawQueueItemOrderId);
+      if (queueItemOrderId !== null
+        && (!Number.isInteger(queueItemOrderId) || !ordersById.has(queueItemOrderId))) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'You can only edit payment requests for your own orders.' });
+      }
+      if (request.is_item === true && Number.isInteger(Number(queueItem?._unitIndex))) {
+        const orderId = queueItemOrderId;
+        const itemIndex = Number(queueItem._orderItemIndex);
+        const unitIndex = Number(queueItem._unitIndex);
+        const sourceOrder = ordersById.get(orderId);
+        let sourceItems = sourceOrder?.items;
+        if (typeof sourceItems === 'string') sourceItems = JSON.parse(sourceItems || '[]');
+        const orderItem = Array.isArray(sourceItems) ? sourceItems[itemIndex] : null;
+        const unitStates = orderItem ? getOrderItemUnitStates(orderItem) : [];
+        const unitState = unitStates[unitIndex];
+        const previousMethodIsCredit = request.method === 'Credit';
+        const unitStillPending = previousMethodIsCredit
+          ? unitState?.creditRequested === true
+          : unitState?.paymentRequested === true;
+        if (!sourceOrder || !orderItem || orderItem.name !== queueItem.name
+          || !Number.isInteger(itemIndex) || itemIndex < 0
+          || !Number.isInteger(unitIndex) || unitIndex < 0
+          || Number(unitState?.cashierQueueId) !== queueId
+          || !unitStillPending || unitState?.paid === true
+          || unitState?.voidRequested === true || unitState?.voidProcessed === true
+          || orderItem.voidRequested === true
+          || getOrderItemUnitPayableAmount(orderItem, unitIndex) <= 0) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'This item unit is no longer awaiting payment.' });
+        }
+
+        unitStates[unitIndex] = method === 'Credit'
+          ? {
+            ...unitState,
+            paymentRequested: false,
+            creditRequested: true,
+            creditApproved: false,
+            creditRejected: false,
+            creditRejectionReason: null,
+            creditStatus: 'PendingCashier',
+            cashierQueueId: queueId,
+          }
+          : {
+            ...unitState,
+            paymentRequested: true,
+            creditRequested: false,
+            creditApproved: false,
+            creditRejected: false,
+            creditRejectionReason: null,
+            creditStatus: null,
+            cashierQueueId: queueId,
+          };
+        const updatedOrderItems = sourceItems.map((item, index) => (
+          index === itemIndex ? { ...item, unitStates } : item
+        ));
+        await client.query(
+          'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
+          [JSON.stringify(updatedOrderItems), orderId]
+        );
+      }
+
+      const sourceOrderId = Number(queueItem?._orderId) || orderIds[0];
+      const creditName = method === 'Credit' ? requestedCreditName : null;
+      const creditPhone = method === 'Credit' ? requestedCreditPhone : null;
+      const creditPayBy = method === 'Credit' ? requestedCreditPayBy || null : null;
+      const queueUpdate = await client.query(
+        `UPDATE public.cashier_queue
+         SET method = $1, credit_name = $2, credit_phone = $3, credit_pay_by = $4,
+             status = CASE WHEN status = 'PendingManagerApproval' THEN 'Pending' ELSE status END,
+             updated_at = NOW()
+         WHERE id = $5 AND status IN ('Pending', 'PendingManagerApproval')
+         RETURNING id, method, amount`,
+        [method, creditName, creditPhone, creditPayBy, queueId]
+      );
+      if (!queueUpdate.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'This request has already entered cashier processing.' });
+      }
+      updatedRequest = queueUpdate.rows[0];
+
+      const creditResult = await client.query(
+        `SELECT id FROM public.credits
+         WHERE cashier_queue_id = $1
+         ORDER BY id DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [queueId]
+      );
+      if (method === 'Credit') {
+        const creditValues = [
+          sourceOrderId,
+          request.table_name || 'WALK-IN',
+          request.label || `Credit - ${request.table_name || 'WALK-IN'}`,
+          Number(request.amount),
+          creditName,
+          creditPhone,
+          creditPayBy,
+          actor.name || request.requested_by || 'Staff',
+        ];
+        if (creditResult.rows[0]) {
+          await client.query(
+            `UPDATE public.credits
+             SET order_id = $1, table_name = $2, label = $3, amount = $4,
+                 amount_paid = 0, balance = $4, client_name = $5, client_phone = $6,
+                 pay_by = $7, waiter_name = $8, requested_by = $8,
+                 status = 'PendingCashier', updated_at = NOW()
+             WHERE id = $9`,
+            [...creditValues, creditResult.rows[0].id]
+          );
+        } else {
+          await client.query(
+            `INSERT INTO public.credits
+               (order_id, cashier_queue_id, table_name, label, amount, amount_paid, balance,
+                client_name, client_phone, pay_by, waiter_name, requested_by, status, created_at)
+             VALUES ($1, $2, $3, $4, $5, 0, $5, $6, $7, $8, $9, $9, 'PendingCashier', NOW())`,
+            [
+              sourceOrderId,
+              queueId,
+              request.table_name || 'WALK-IN',
+              request.label || `Credit - ${request.table_name || 'WALK-IN'}`,
+              Number(request.amount),
+              creditName,
+              creditPhone,
+              creditPayBy,
+              actor.name || request.requested_by || 'Staff',
+            ]
+          );
+        }
+      } else if (request.method === 'Credit') {
+        await client.query(
+          `UPDATE public.credits
+           SET status = 'Cancelled', updated_at = NOW()
+           WHERE cashier_queue_id = $1
+             AND status IN ('PendingCashier', 'PendingManagerApproval')`,
+          [queueId]
+        );
+      }
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('Payment request method update failed:', error);
+      return res.status(500).json({ error: 'Failed to update the existing payment request.' });
+    } finally {
+      client.release();
+    }
+
+    try {
+      await notificationService.sendToRoles(['CASHIER'], {
+        type: 'CASHIER_PAYMENT_REQUEST',
+        title: 'Payment request updated',
+        body: `${actor.name || 'A staff member'} updated the payment method for ${updatedTableName || 'a table'} to ${method} (UGX ${Number(updatedRequest.amount).toLocaleString()}).`,
+        referenceId: queueId,
+        referenceType: 'cashier_queue',
+        link: '/cashier',
+      });
+    } catch (error) {
+      console.error('Cashier notification failed after payment request update:', error);
+    }
+
+    return res.json({ success: true, queue_id: queueId, method: updatedRequest.method });
+  }
+);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /api/cashier-ops/cashier-queue/:id/confirm

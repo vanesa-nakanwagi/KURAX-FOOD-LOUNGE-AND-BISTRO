@@ -8,6 +8,7 @@ import {
   CheckCircle2, XCircle, CircleDollarSign
 } from "lucide-react";
 import API_URL from "../../../config/api";
+import CashierRequestsPanel from "../../components/CashierRequestsPanel";
 import {
   getActiveOrderItems,
   getPaidOrderItems,
@@ -668,7 +669,7 @@ export default function SupervisorDashboard({ onAddItems }) {
         )}
         {/* Tabs */}
         <div className="flex flex-wrap gap-1 p-1 bg-white/5 rounded-xl sm:rounded-2xl border border-white/5 w-fit mb-4">
-          {["Live", "Served", "Paid", "Credits", "Voided"].map(tab => {
+          {["Live", "Served", "Cashier", "Paid", "Credits", "Voided"].map(tab => {
             const isActive = activeTab === tab;
             const count = counts[tab] || 0;
             let activeStyles = "bg-yellow-500 text-black shadow-yellow-500/20";
@@ -728,6 +729,13 @@ export default function SupervisorDashboard({ onAddItems }) {
             )}
             {activeTab === "Paid" && (
               <RecentlyPaidItemsPanel orders={staffOrders} theme={theme} onComplimentaryUpdated={refreshData} readOnlyDate={isReadOnlyDate} />
+            )}
+            {activeTab === "Cashier" && (
+              <CashierRequestsPanel
+                theme={theme}
+                readOnlyDate={isReadOnlyDate}
+                onUpdated={refreshData}
+              />
             )}
             {(activeTab === "Live" || activeTab === "Served") && (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">

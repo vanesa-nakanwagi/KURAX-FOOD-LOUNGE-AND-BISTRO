@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import API_URL from "../../../config/api";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
+import CashierRequestsPanel from "../../components/CashierRequestsPanel";
 import {
   expandOrderItemUnits,
   getOrderItemPayableAmount,
@@ -1334,7 +1335,7 @@ export default function OrderHistory({ onAddItems }) {
       <div className="px-4 sm:px-6 pt-6">
         <div className="flex flex-col md:flex-row gap-3 sm:gap-4 mb-6 sm:mb-8">
           <div className="flex flex-wrap p-1 bg-white/5 rounded-xl sm:rounded-2xl border border-white/5 w-fit gap-1">
-            {["Live", "Served", "Paid", "Credits", "Voided"].map(tab => {
+            {["Live", "Served", "Cashier", "Paid", "Credits", "Voided"].map(tab => {
               const isActive = activeTab === tab;
               const count = counts[tab] || 0;
               let activeStyles = "bg-yellow-500 text-black shadow-yellow-500/20";
@@ -1367,6 +1368,8 @@ export default function OrderHistory({ onAddItems }) {
           <CreditedItemsPanel creditedItems={creditsData} theme={theme} />
         ) : activeTab === "Paid" ? (
           <RecentlyPaidItemsPanel orders={orders} theme={theme} onComplimentaryUpdated={refreshData} />
+        ) : activeTab === "Cashier" ? (
+          <CashierRequestsPanel theme={theme} onUpdated={refreshData} />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
             {filteredOrders.map(order => (

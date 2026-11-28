@@ -311,6 +311,17 @@ export default function CashierDashboard() {
     return () => clearInterval(id);
   }, [fetchAll]);
 
+  useEffect(() => {
+    if (!processingOrder || processingOrder.is_public_order) return;
+    const latestRequest = liveQueue.find(order => String(order.id) === String(processingOrder.id));
+    if (!latestRequest) return;
+    const changed = ["method", "amount", "status", "credit_name", "credit_phone", "credit_pay_by"]
+      .some(key => latestRequest[key] !== processingOrder[key]);
+    if (!changed) return;
+    if (latestRequest.method !== processingOrder.method) setMomoTransactionId("");
+    setProcessingOrder(latestRequest);
+  }, [liveQueue, processingOrder]);
+
   const handleRefresh = () => {
     refreshData();
     fetchAll();
