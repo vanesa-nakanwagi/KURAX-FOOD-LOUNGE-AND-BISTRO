@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   getPaidOrderItems,
   hasReadyForServiceItems,
+  isOrderOwnedByStaff,
   isItemReadyForService,
 } from "./paymentStatus.js";
 
@@ -51,4 +52,12 @@ test("ready items remain available for service unless served, paid, voided, or n
     hasReadyForServiceItems({ items: JSON.stringify([{ readyForService: true }]) }),
     true,
   );
+});
+
+test("order ownership uses staff ID first and name only for legacy orders without an ID", () => {
+  const ownedOrder = { staff_id: 7, staff_name: "Waiter A", items: [{ readyForService: true }] };
+
+  assert.equal(isOrderOwnedByStaff(ownedOrder, 7, "Waiter A"), true);
+  assert.equal(isOrderOwnedByStaff(ownedOrder, 8, "Waiter A"), false);
+  assert.equal(isOrderOwnedByStaff({ staff_name: " Waiter A " }, 8, "waiter a"), true);
 });

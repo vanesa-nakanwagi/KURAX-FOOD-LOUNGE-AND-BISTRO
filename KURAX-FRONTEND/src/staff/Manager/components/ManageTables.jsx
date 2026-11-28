@@ -16,6 +16,7 @@ import {
   hasOutstandingCreditItems,
   hasReadyForServiceItems,
   isManagerCreatedOrder,
+  isOrderOwnedByStaff,
   isItemFullyPaid,
   isItemReadyForService,
 } from "../../../utils/paymentStatus";
@@ -1041,16 +1042,9 @@ export default function OrderHistory({ onAddItems }) {
 
   const managerOrders = useMemo(() => {
     if (!currentStaffId && !currentStaffName) return [];
-    return (orders || []).filter(o => {
-      const orderStaffId = o.staff_id ?? o.staffId;
-      const idMatch = currentStaffId != null && orderStaffId != null &&
-        String(orderStaffId) === String(currentStaffId);
-      const nameMatch = currentStaffId == null && currentStaffName && currentStaffName !== "Manager"
-        ? (o.staff_name ?? o.waiterName ?? o.staffName ?? "").toLowerCase() === currentStaffName.toLowerCase()
-        : false;
-      const isManagerOrder = isManagerCreatedOrder(o) && (currentStaffId != null ? idMatch : nameMatch);
-      return isManagerOrder || hasReadyForServiceItems(o);
-    });
+    return (orders || []).filter(o =>
+      isManagerCreatedOrder(o) && isOrderOwnedByStaff(o, currentStaffId, currentStaffName)
+    );
   }, [orders, currentStaffId, currentStaffName]);
 
   const dailyStaffOrders = useMemo(() => managerOrders.filter(order => {

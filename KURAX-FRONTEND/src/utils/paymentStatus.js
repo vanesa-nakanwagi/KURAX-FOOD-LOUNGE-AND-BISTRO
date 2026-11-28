@@ -7,6 +7,21 @@ export function isManagerCreatedOrder(order) {
   return role === "MANAGER";
 }
 
+export function isOrderOwnedByStaff(order, staffId, staffName) {
+  const orderStaffId = order?.staff_id ?? order?.staffId;
+  if (orderStaffId != null && String(orderStaffId).trim() !== "") {
+    return staffId != null
+      && String(staffId).trim() !== ""
+      && String(orderStaffId) === String(staffId);
+  }
+
+  const ownerName = String(order?.staff_name ?? order?.waiterName ?? order?.staffName ?? "")
+    .trim()
+    .toLowerCase();
+  const currentName = String(staffName || "").trim().toLowerCase();
+  return Boolean(currentName && currentName !== "staff member" && ownerName === currentName);
+}
+
 export function isItemFullyPaid(item) {
   if (!item) return false;
 

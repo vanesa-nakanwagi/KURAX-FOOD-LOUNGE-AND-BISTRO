@@ -14,6 +14,7 @@ import {
   hasOutstandingCreditItems,
   hasReadyForServiceItems,
   isManagerCreatedOrder,
+  isOrderOwnedByStaff,
   isItemFullyPaid,
   isItemReadyForService,
 } from "../../../utils/paymentStatus";
@@ -535,15 +536,9 @@ export default function SupervisorDashboard({ onAddItems }) {
   const staffOrders = useMemo(() => (sourceOrders || []).filter(order => {
     const isSelectedDate = getBusinessDate(order.business_date || order.timestamp || order.created_at) === selectedBusinessDate;
     if (!isSelectedDate) return false;
-    const orderStaffId = order.staff_id ?? order.staffId;
-    const idMatch = currentStaffId != null && orderStaffId != null && String(orderStaffId) === String(currentStaffId);
-    const nameMatch = currentStaffId == null && currentStaffName !== "Supervisor" &&
-      String(order.staff_name || order.waiterName || order.staffName || "").trim().toLowerCase() === currentStaffName.trim().toLowerCase();
-    const hasReadyItems = hasReadyForServiceItems(order);
-    const belongsToStaff = currentStaffId != null ? idMatch : nameMatch;
     return !isManagerCreatedOrder(order) &&
-    (belongsToStaff || hasReadyItems) &&
-    (!order.sent_to_cashier || hasOutstandingCreditItems(order) || isSelectedDate || hasReadyItems);
+      isOrderOwnedByStaff(order, currentStaffId, currentStaffName) &&
+      (!order.sent_to_cashier || hasOutstandingCreditItems(order) || isSelectedDate || hasReadyForServiceItems(order));
   }), [sourceOrders, currentStaffId, currentStaffName, selectedBusinessDate]);
 
   // ── Group this supervisor's orders by table ──

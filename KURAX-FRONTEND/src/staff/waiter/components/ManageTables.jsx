@@ -22,6 +22,7 @@ import {
   hasOutstandingCreditItems,
   hasReadyForServiceItems,
   isManagerCreatedOrder,
+  isOrderOwnedByStaff,
   isItemReadyForService,
 } from "../../../utils/paymentStatus";
 
@@ -1048,16 +1049,10 @@ export default function OrderHistory({ onAddItems }) {
     if (!currentStaffId && !currentStaffName) return [];
     return (orders || []).filter(o => {
       const ts = o.timestamp || o.created_at;
-      const idMatch   = currentStaffId
-        ? String(o.staff_id ?? o.staffId ?? "") === String(currentStaffId)
-        : false;
-      const nameMatch = currentStaffName && currentStaffName !== "Staff Member"
-        ? (o.staff_name ?? o.waiterName ?? o.staffName ?? "").toLowerCase() === currentStaffName.toLowerCase()
-        : false;
       const isOpenOrder = !["paid", "closed", "voided", "cancelled", "served"]
         .includes(String(o.status || "").trim().toLowerCase());
       return !isManagerCreatedOrder(o) &&
-        (idMatch || nameMatch || hasReadyForServiceItems(o)) &&
+        isOrderOwnedByStaff(o, currentStaffId, currentStaffName) &&
         (!o.sent_to_cashier ||
           hasOutstandingCreditItems(o) ||
           isOpenOrder ||
