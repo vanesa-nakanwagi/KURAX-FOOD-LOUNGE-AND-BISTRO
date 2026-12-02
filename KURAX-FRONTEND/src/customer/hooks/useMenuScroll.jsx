@@ -157,7 +157,7 @@ const rejectItemVoid = (orderId, itemIndex) => {
 
           <div className="space-y-10">
             {activeSection === "FINANCIAL_HISTORY" && (
-              <section className="animate-in slide-in-from-bottom-4 duration-500">
+              <section className="mobile-motion-stable animate-in slide-in-from-bottom-4 duration-500">
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                   <AccountantStatCard label="Expected Cash" value={systemTotals.cash} icon={<Banknote size={14} />} color="text-emerald-500" />
                   <AccountantStatCard label="Momo Sales" value={systemTotals.momo} icon={<Smartphone size={14} />} color="text-blue-400" />
@@ -169,7 +169,7 @@ const rejectItemVoid = (orderId, itemIndex) => {
 
             {/* PHYSICAL COUNT (Now maintaining state) */}
             {activeSection === "PHYSICAL COUNT" && (
-              <section className="animate-in slide-in-from-bottom-4 duration-500">
+              <section className="mobile-motion-stable animate-in slide-in-from-bottom-4 duration-500">
                 <DailyReconciliation 
                   systemTotals={systemTotals} 
                   counts={physicalCounts} 
@@ -180,7 +180,7 @@ const rejectItemVoid = (orderId, itemIndex) => {
 
             {/* END OF SHIFT SECTION */}
 {activeSection === "END OF SHIFT" && (
-  <section className="animate-in slide-in-from-bottom-4 duration-500 max-w-4xl">
+  <section className="mobile-motion-stable animate-in slide-in-from-bottom-4 duration-500 max-w-4xl">
     <div className="bg-zinc-900/30 border border-white/5 p-8 rounded-[3rem]">
       <div className="flex justify-between items-center mb-10">
         <div>
@@ -234,7 +234,7 @@ const rejectItemVoid = (orderId, itemIndex) => {
 
             {/* PETTY CASH SECTION */}
             {activeSection === "PETTY CASH" && (
-              <section className="animate-in slide-in-from-bottom-4 duration-500 max-w-4xl">
+              <section className="mobile-motion-stable animate-in slide-in-from-bottom-4 duration-500 max-w-4xl">
                 <div className="flex justify-between items-center mb-8">
                   <h3 className="text-yellow-500 font-black uppercase text-xs italic tracking-widest">Expense Management</h3>
                   <button onClick={() => setShowPettyModal(true)} className="bg-yellow-500 text-black px-6 py-3 rounded-2xl font-black uppercase italic text-[10px]">

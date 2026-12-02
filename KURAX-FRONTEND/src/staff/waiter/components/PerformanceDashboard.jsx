@@ -280,7 +280,9 @@ export default function PerformanceDashboard({ theme = "light" }) {
           staff_id: String(currentStaffId),
           date: selectedBusinessDate,
         });
-        const response = await fetch(`${API_URL}/api/orders?${query}`);
+        const response = await fetch(`${API_URL}/api/orders?${query}`, {
+          headers: { Authorization: `Bearer ${currentUser?.token || savedUser?.token || ""}` },
+        });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const result = await response.json();
         if (mounted) {

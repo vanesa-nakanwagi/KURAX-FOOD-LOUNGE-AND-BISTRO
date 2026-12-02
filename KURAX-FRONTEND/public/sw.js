@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kurax-v7';
+const CACHE_NAME = 'kurax-v8';
 try {
   importScripts('/firebase-config.js');
   const config = self.KURAX_FIREBASE_CONFIG;
@@ -36,7 +36,12 @@ self.addEventListener('install', event => {
 });
 
 self.addEventListener('fetch', event => {
-  if (event.request.method !== 'GET' || new URL(event.request.url).origin !== self.location.origin) return;
+  const requestUrl = new URL(event.request.url);
+  if (
+    event.request.method !== 'GET'
+    || requestUrl.origin !== self.location.origin
+    || requestUrl.pathname.startsWith('/api/')
+  ) return;
 
   if (event.request.mode === 'navigate') {
     event.respondWith(

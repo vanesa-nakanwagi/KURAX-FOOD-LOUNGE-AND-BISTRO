@@ -81,7 +81,7 @@ export default function NewOrder({ preSelectedTable, onClearSelection }) {
 
   const addToCart = (item) => {
     setCart(prev => {
-      const cartKey = item.drink_serving ? `${item.id}:serving:${item.serving_volume_ml}` : String(item.id);
+      const cartKey = String(item.id);
       const existing = prev.find(i => (i.cartKey || i.id) === cartKey);
       if (existing) {
         return prev.map(i => (i.cartKey || i.id) === cartKey ? { ...i, quantity: i.quantity + 1 } : i);
@@ -251,7 +251,7 @@ export default function NewOrder({ preSelectedTable, onClearSelection }) {
 // ─── CART MODAL ───────────────────────────────────────────────────────────────
 function CartModal({ 
   isOpen, onClose, cart, existingItems = [], updateQuantity, updateNote,
-  removeFromCart, clearCart, tableName, handleSelectTable, cartTotal,
+  removeFromCart,   clearCart, tableName, handleSelectTable, cartTotal,
   handleProcessOrder, activeTables, theme,
 }) {
   const [tableInput, setTableInput]     = useState(tableName || "");
@@ -495,6 +495,11 @@ function CartModal({
                     <p className="text-[11px] font-black text-yellow-500 mt-0.5">
                       UGX {(Number(item.price || 0) * item.quantity).toLocaleString()}
                     </p>
+                    {item.serving_type && (
+                      <p className="text-[11px] font-bold text-zinc-500 mt-1">
+                        {item.serving_type === 'shot' ? 'Shot' : 'Wine glass'} · {item.serving_volume_ml} ml
+                      </p>
+                    )}
                     <div className="flex items-center gap-2 mt-2">
                       <div className={`flex items-center rounded-xl overflow-hidden border
                         ${isDark ? "border-white/10 bg-black/30" : "border-black/8 bg-white"}`}>

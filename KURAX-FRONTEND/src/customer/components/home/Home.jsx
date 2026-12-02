@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate, Link, useLocation } from "react-router-dom";
-import { motion, useScroll, useTransform, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import axios from "axios";
 import { 
   ArrowRight, Calendar, Truck, Clock, CreditCard
@@ -78,10 +78,12 @@ function DeliverySection() {
           className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 items-center"
         >
           {/* Image side */}
-          <motion.div variants={fadeInUpLocal} className="relative flex justify-center">
+          <motion.div variants={fadeInUpLocal} className="mobile-motion-stable relative flex justify-center">
             <img
               src={deliveryImg}
               alt="Kurax food delivery"
+              width={2400}
+              height={3404}
               className="w-full max-w-md object-cover transition-transform duration-700 group-hover:scale-105"
               style={{ borderRadius: 0 }}
             />
@@ -89,13 +91,13 @@ function DeliverySection() {
 
           {/* Text side */}
           <motion.div variants={staggerChildrenLocal} className="space-y-4">
-            <motion.div variants={fadeInUpLocal}>
+            <motion.div variants={fadeInUpLocal} className="mobile-motion-stable">
               <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">
                 Fast & Fresh
               </span>
             </motion.div>
 
-            <motion.div variants={fadeInUpLocal} className="flex items-center gap-3">
+            <motion.div variants={fadeInUpLocal} className="mobile-motion-stable flex items-center gap-3">
               <div className="w-1 h-10 md:h-12 bg-yellow-500 rounded-full" />
               <h2 className="text-3xl sm:text-4xl md:text-5xl font-serif leading-[1.1] tracking-tight">
                 Delivery from{' '}
@@ -105,7 +107,7 @@ function DeliverySection() {
               </h2>
             </motion.div>
 
-            <motion.p variants={fadeInUpLocal} className="text-zinc-600 text-base md:text-lg leading-relaxed">
+            <motion.p variants={fadeInUpLocal} className="mobile-motion-stable text-zinc-600 text-base md:text-lg leading-relaxed">
               Savor your favorite gourmet dishes wherever you are. Our delivery service
               brings the same luxury, quality, and attention to detail straight to your door.
               Fast, reliable, and available daily.
@@ -117,14 +119,14 @@ function DeliverySection() {
                 { icon: Clock, label: '30‑45 min' },
                 { icon: CreditCard, label: 'Secure payment' }
               ].map((item, idx) => (
-                <motion.div key={idx} variants={fadeInUpLocal} className="flex items-center gap-2 text-zinc-700">
+                <motion.div key={idx} variants={fadeInUpLocal} className="mobile-motion-stable flex items-center gap-2 text-zinc-700">
                   <item.icon size={18} className="text-yellow-600" />
                   <span className="text-sm font-medium">{item.label}</span>
                 </motion.div>
               ))}
             </motion.div>
 
-            <motion.div variants={fadeInUpLocal} className="pt-6">
+            <motion.div variants={fadeInUpLocal} className="mobile-motion-stable pt-6">
               <button 
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
@@ -175,13 +177,13 @@ function ChefSection() {
         >
           {/* Text side (left) */}
           <motion.div variants={staggerChildrenLocal} className="order-2 lg:order-1 space-y-5">
-            <motion.div variants={fadeInUpLocal}>
+            <motion.div variants={fadeInUpLocal} className="mobile-motion-stable">
               <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">
                 Our Philosophy
               </span>
             </motion.div>
 
-            <motion.div variants={fadeInUpLocal} className="flex items-center gap-3">
+            <motion.div variants={fadeInUpLocal} className="mobile-motion-stable flex items-center gap-3">
               <div className="w-1 h-10 md:h-12 bg-yellow-500 rounded-full" />
               <h2 className="text-3xl sm:text-4xl md:text-5xl font-serif leading-[1.1] tracking-tight">
                 Crafted by{' '}
@@ -191,7 +193,7 @@ function ChefSection() {
               </h2>
             </motion.div>
 
-            <motion.p variants={fadeInUpLocal} className="text-zinc-600 text-base md:text-lg leading-relaxed">
+            <motion.p variants={fadeInUpLocal} className="mobile-motion-stable text-zinc-600 text-base md:text-lg leading-relaxed">
               Behind every dish is a story of passion, precision, and artistry. Our
               executive chef and team bring years of culinary excellence, using only the
               finest ingredients to create an unforgettable fine‑dining experience.
@@ -200,7 +202,7 @@ function ChefSection() {
           </motion.div>
 
           {/* Image side (right) – FIXED HEIGHT to prevent layout shift */}
-          <motion.div variants={fadeInUpLocal} className="order-1 lg:order-2 relative flex justify-center">
+          <motion.div variants={fadeInUpLocal} className="mobile-motion-stable order-1 lg:order-2 relative flex justify-center">
             <div className="relative w-full max-w-md h-96 md:h-[500px]">
               <AnimatePresence mode="wait">
                 <motion.img
@@ -234,6 +236,7 @@ export default function Home() {
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedEventTitle, setSelectedEventTitle] = useState("");
+  const prefersReducedMotion = useReducedMotion();
   
   const navigate = useNavigate();
   const {
@@ -242,8 +245,23 @@ export default function Home() {
     totalAmount, checkoutStep, setCheckoutStep, customerDetails, setCustomerDetails,
   } = useCart();
 
-  const { scrollY } = useScroll();
-  const yContent = useTransform(scrollY, [0, 500], [0, -50]);
+  const heroContentVariants = {
+    hidden: { opacity: prefersReducedMotion ? 1 : 0 },
+    visible: {
+      opacity: 1,
+      transition: {
+        delayChildren: prefersReducedMotion ? 0 : 0.3,
+        staggerChildren: prefersReducedMotion ? 0 : 0.16,
+      },
+    },
+  };
+  const heroContentItemVariants = {
+    hidden: { opacity: prefersReducedMotion ? 1 : 0 },
+    visible: {
+      opacity: 1,
+      transition: { duration: prefersReducedMotion ? 0 : 0.7, ease: "easeOut" },
+    },
+  };
 
   useEffect(() => {
     const targetId = decodeURIComponent(location.hash.slice(1));
@@ -309,30 +327,47 @@ export default function Home() {
   };
 
   return (
-    <main className="bg-[#f4f3ef] text-black font-['Outfit'] overflow-x-hidden">
+    <main className="bg-[#f4f3ef] text-black font-['Outfit'] overflow-x-clip">
       <Navbar />
 
       {/* Hero Section */}
-      <section id="hero" className="relative h-screen w-full flex items-center bg-black overflow-hidden">
-        <div className="absolute inset-0 z-0">
+      <section id="hero" className="relative min-h-[100svh] w-full flex items-center bg-black overflow-hidden">
+        <motion.div
+          className="absolute inset-0 z-0"
+          animate={{ scale: prefersReducedMotion ? 1 : [1, 1.1, 1] }}
+          transition={{
+            scale: {
+              duration: prefersReducedMotion ? 0 : 14,
+              ease: "easeInOut",
+              times: [0, 0.5, 1],
+              repeat: prefersReducedMotion ? 0 : Infinity,
+            },
+          }}
+          style={{ transformOrigin: "center center" }}
+        >
           <AnimatePresence mode="wait">
             <motion.div
               key={current}
-              initial={{ opacity: 0 }}
+              initial={prefersReducedMotion ? false : { opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 1.5 }}
+              transition={{ duration: prefersReducedMotion ? 0 : 1.5 }}
               className="absolute inset-0 bg-center bg-cover"
               style={{ backgroundImage: `url(${heroImages[current]})` }}
             >
               <div className="absolute inset-0 bg-gradient-to-r from-black via-black/40 to-transparent" />
             </motion.div>
           </AnimatePresence>
-        </div>
+        </motion.div>
 
         <div className="relative z-10 max-w-7xl mx-auto px-6 md:px-12 w-full pt-24 md:pt-32">
-          <motion.div style={{ y: yContent }} className="max-w-2xl space-y-6 md:space-y-8">
-            <motion.div initial={{ opacity: 0, x: -30 }} animate={{ opacity: 1, x: 0 }}>
+          <motion.div
+            variants={heroContentVariants}
+            initial="hidden"
+            animate="visible"
+            className="max-w-2xl space-y-6 md:space-y-8"
+          >
+            <motion.div variants={heroContentItemVariants}>
               <h1 className="text-4xl md:text-7xl font-serif font-medium leading-[1.05] text-white">
                 Experience <br />
                 <span className="text-transparent bg-clip-text bg-gradient-to-r from-yellow-200 via-yellow-500 to-yellow-800">
@@ -342,19 +377,19 @@ export default function Home() {
               </h1>
             </motion.div>
             
-            <p className="text-zinc-300 text-sm md:text-xl font-light max-w-lg leading-relaxed">
+            <motion.p variants={heroContentItemVariants} className="text-zinc-300 text-sm md:text-xl font-light max-w-lg leading-relaxed">
               Indulge in a world where fine dining meets the art of relaxation. 
               Kurax is your ultimate sanctuary for gourmet cuisine.
-            </p>
+            </motion.p>
             
-            <div className="flex flex-wrap gap-5 pt-4">
+            <motion.div variants={heroContentItemVariants} className="flex flex-wrap gap-5 pt-4">
               <button onClick={() => navigate("/reservations")} className="px-6 md:px-10 py-4 bg-yellow-600 text-black uppercase tracking-widest rounded-sm hover:bg-yellow-500 transition-colors shadow-lg min-w-[140px] text-xs sm:text-sm">
                 Book a Table
               </button>
               <button onClick={() => navigate("/menus")} className="px-6 md:px-10 py-4 border border-white/40 text-white uppercase tracking-widest hover:bg-white hover:text-black transition-all rounded-sm min-w-[140px] text-xs sm:text-sm">
                 Explore Menu
               </button>
-            </div>
+            </motion.div>
           </motion.div>
         </div>
       </section>
@@ -367,7 +402,7 @@ export default function Home() {
           whileInView="visible"
           viewport={{ once: true, amount: 0.2 }}
         >
-          <motion.header variants={fadeInUp} className="flex flex-row items-center justify-between mb-16 gap-4">
+          <motion.header variants={fadeInUp} className="mobile-motion-stable flex flex-row items-center justify-between mb-16 gap-4">
             <div className="space-y-2 flex-1">
               <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">Signature dishes & limited-time offers</span>
               <div className="flex items-center gap-2 md:gap-3">
@@ -411,7 +446,7 @@ export default function Home() {
           whileInView="visible"
           viewport={{ once: true, amount: 0.2 }}
         >
-          <motion.header variants={fadeInUp} className="mb-16 flex flex-row items-center justify-between gap-4">
+          <motion.header variants={fadeInUp} className="mobile-motion-stable mb-16 flex flex-row items-center justify-between gap-4">
             <div className="space-y-2 flex-1">
               <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">Made to Share</span>
               <div className="flex items-center gap-2 md:gap-3">
@@ -476,7 +511,7 @@ export default function Home() {
         >
           <motion.header 
             variants={fadeInUp} 
-            className="flex flex-row items-center justify-between mb-16 gap-4"
+            className="mobile-motion-stable flex flex-row items-center justify-between mb-16 gap-4"
           >
             <div className="space-y-2 flex-1">
               <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">
@@ -558,7 +593,7 @@ export default function Home() {
 // Menu Card Helper
 function HomeMenuCard({ item, onOrder, onViewImage, badge = "New" }) {
   return (
-    <motion.div variants={fadeInUp}>
+    <motion.div variants={fadeInUp} className="mobile-motion-stable">
       <MenuCard
         item={item}
         onOrder={onOrder}

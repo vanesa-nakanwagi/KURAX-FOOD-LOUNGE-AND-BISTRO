@@ -16,7 +16,17 @@ import {
   resolveIncomeStatementRevenueCode,
   resolvePaymentDebitAccountCode,
   resolveRevenueAccountCode,
+  resolveExpenseAccountCode,
+  syncConfirmedCashierSales,
 } from '../helpers/accounting.js';
+
+test('cashier petty cash maps to the Sundry expense account', () => {
+  const sundryAccount = DEFAULT_ACCOUNTS.find(({ code }) => code === '5011');
+
+  assert.equal(sundryAccount?.name, 'Sundry');
+  assert.equal(sundryAccount?.category, 'Expense');
+  assert.equal(resolveExpenseAccountCode('Sundry'), '5011');
+});
 
 test('default chart of accounts keeps MTN and Airtel without the generic mobile-money account', () => {
   const accountCodes = DEFAULT_ACCOUNTS.map(({ code }) => code);
@@ -146,6 +156,18 @@ test('cash credits from payments are outflows and reduce closing cash', () => {
 
 test('unknown payment methods are rejected rather than posted to cash', () => {
   assert.throws(() => resolvePaymentDebitAccountCode('Unknown tender'), /Unsupported payment method/);
+});
+
+test('sales reconciliation recognizes already-posted split-tender journals', async (t) => {
+  let query = '';
+  t.mock.method(pool, 'query', async (sql) => {
+    query = sql;
+    return { rows: [] };
+  });
+
+  assert.equal(await syncConfirmedCashierSales(), 0);
+  assert.match(query, /LOWER\(COALESCE\(cq\.method, ''\)\) = 'split'/);
+  assert.match(query, /je\.source_transaction LIKE 'cashier_queue:' \|\| cq\.id::text \|\| ':payment:%'/);
 });
 
 test('internal cash-to-bank transfers resolve the correct chart-of-accounts entries and balanced journal lines', () => {

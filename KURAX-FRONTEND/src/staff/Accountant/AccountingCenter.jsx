@@ -74,6 +74,7 @@ function formatSourceReference(source) {
   const labels = {
     backdated_expense: 'Backdated expense',
     cashier_expense: 'Cashier expense',
+    cashier_petty_cash: 'Cashier petty cash',
     cashier_queue: 'Cashier sale',
     credit_settlement: 'Credit settlement',
     monthly_expense: 'Monthly expense',

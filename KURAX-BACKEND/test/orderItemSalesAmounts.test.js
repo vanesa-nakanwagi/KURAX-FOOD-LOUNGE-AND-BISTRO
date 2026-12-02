@@ -4,6 +4,9 @@ import {
   orderItemGrossAmountSql,
   orderItemNetAmountSql,
   orderItemPayableAmountSql,
+  orderItemCollectedAmountSql,
+  orderItemSalesRecognizedSql,
+  orderItemCashierAdjustedUnitPriceSql,
   orderItemUnitPriceSql,
 } from '../helpers/orderItemSalesAmounts.js';
 
@@ -39,6 +42,38 @@ test('unit price SQL selects the serving price before the bottle price', () => {
   );
 });
 
+test('production unit-price SQL uses cashier pour overrides and falls back for other units', () => {
+  const expression = orderItemCashierAdjustedUnitPriceSql('source_item.value');
+
+  assert.match(expression, /AVG\(/);
+  assert.match(expression, /source_item\.value->'unitStates'/);
+  assert.match(expression, /cashierPricePerPour/);
+  assert.match(expression, /source_item\.value->'drink_serving'->>'unit_selling_price'/);
+});
+
+test('unpriced measured pours have no production value until a cashier override exists', () => {
+  const expression = orderItemCashierAdjustedUnitPriceSql('source_item.value');
+
+  assert.match(expression, /serving_volume_ml/);
+  assert.match(expression, /serving_type/);
+  assert.match(expression, /wine_glass/);
+  assert.match(expression, /cashierPriceOverride/);
+  assert.match(expression, /cashierPricePerPour/);
+  assert.match(expression, /ELSE 0 END/);
+});
+
+test('serving totals use cashier-set per-pour prices and exclude voided units', () => {
+  const gross = orderItemGrossAmountSql('order_items.item');
+  const payable = orderItemPayableAmountSql('order_items.item');
+  const collected = orderItemCollectedAmountSql('order_items.item');
+
+  assert.match(gross, /cashierPricePerPour/);
+  assert.match(gross, /serving_volume_ml/);
+  assert.match(gross, /serving_unit\.value->>'voidProcessed'/);
+  assert.match(payable, /cashierPricePerPour/);
+  assert.match(collected, /unit_state\.value->>'voidProcessed'/);
+});
+
 test('gross sales reconstructs legacy complimentary snapshots from payable amount plus waiver', () => {
   const expression = orderItemGrossAmountSql('order_items.item');
 
@@ -65,4 +100,22 @@ test('net sales SQL applies only recorded item discounts to the original item pr
   assert.match(expression, /order_items\.item->>'complimentaryWaivedAmount'/);
   assert.match(expression, /order_items\.item->>'payableAmount'/);
   assert.doesNotMatch(expression, /line_total/);
+});
+
+test('sales recognition requires confirmed payment or approved credit, including paid units', () => {
+  const expression = orderItemSalesRecognizedSql('order_items.item');
+
+  assert.match(expression, /order_items\.item->>'payment_confirmed'/);
+  assert.match(expression, /order_items\.item->>'_rowPaid'/);
+  assert.match(expression, /order_items\.item->>'creditApproved'/);
+  assert.match(expression, /recognized_unit\.value->>'paid'/);
+});
+
+test('collected amount is capped at payable value and supports partial and unit payments', () => {
+  const expression = orderItemCollectedAmountSql('order_items.item');
+
+  assert.match(expression, /^LEAST\(/);
+  assert.match(expression, /order_items\.item->>'paidAmount'/);
+  assert.match(expression, /order_items\.item->>'partial_amount_paid'/);
+  assert.match(expression, /unit_state\.value/);
 });

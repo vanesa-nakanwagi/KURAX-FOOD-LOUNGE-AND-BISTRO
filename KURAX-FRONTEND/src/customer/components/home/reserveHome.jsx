@@ -74,7 +74,7 @@ const Reserve = () => {
             whileInView={{ opacity: 1, x: 0 }}
             viewport={{ once: true }}
             transition={{ duration: 1.2, ease: "easeOut" }}
-            className="relative flex-1 group"
+            className="mobile-motion-stable relative flex-1 group"
           >
             {/* Sharp Container */}
             <div className="relative aspect-[4/5] rounded-none overflow-hidden shadow-[0_30px_60px_rgba(0,0,0,0.4)]">
@@ -86,9 +86,9 @@ const Reserve = () => {
                   src={images[current]}
                   alt={`Dining atmosphere ${current + 1}`}
                   className="absolute inset-0 w-full h-full object-cover rounded-none"
-                  initial={{ opacity: 0, scale: 1.04 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
                   transition={{ duration: 1.1, ease: "easeInOut" }}
                 />
               </AnimatePresence>
@@ -115,9 +115,9 @@ const Reserve = () => {
             initial="hidden"
             whileInView="visible"
             viewport={{ once: true, amount: 0.2 }}
-            className="flex-1 space-y-10"
+            className="mobile-motion-stable flex-1 space-y-10"
           >
-            <motion.div variants={fadeInUp} className="space-y-4">
+            <motion.div variants={fadeInUp} className="mobile-motion-stable space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-sm font-bold tracking-[0.4em] text-yellow-600 uppercase flex items-center gap-2">
                   Dining & Reservations
@@ -138,12 +138,12 @@ const Reserve = () => {
             </motion.div>
 
             {/* Features List */}
-            <motion.div variants={fadeInUp} className="space-y-8">
+            <motion.div variants={fadeInUp} className="mobile-motion-stable space-y-8">
               {features.map((feature, index) => (
                 <motion.div
                   key={index}
                   whileHover={{ x: 10 }}
-                  className="flex items-start gap-6 group cursor-default"
+                  className="mobile-motion-stable flex items-start gap-6 group cursor-default"
                 >
                   <div className="flex-shrink-0 w-14 h-14 bg-yellow-50 dark:bg-white/5 border border-yellow-200 dark:border-white/10 rounded-none flex items-center justify-center transition-all duration-500 group-hover:bg-yellow-600 group-hover:border-yellow-600">
                     <feature.icon className="w-6 h-6 text-yellow-700 dark:text-yellow-500 group-hover:text-white transition-colors duration-500" />
@@ -161,7 +161,7 @@ const Reserve = () => {
             </motion.div>
 
             {/* CTA Button */}
-            <motion.div variants={fadeInUp} className="pt-6">
+            <motion.div variants={fadeInUp} className="mobile-motion-stable pt-6">
               <button
                 onClick={goToReserve}
                 className="relative overflow-hidden group inline-flex items-center gap-3 px-6 md:px-12 py-4 bg-yellow-400 text-black uppercase tracking-[0.2em] text-xs sm:text-sm rounded-none shadow-lg hover:bg-yellow-500 transition-all duration-500"

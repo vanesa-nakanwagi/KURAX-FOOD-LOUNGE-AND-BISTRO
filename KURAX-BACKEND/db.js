@@ -364,6 +364,7 @@ export async function ensureDatabaseSchema() {
       requested_by TEXT,
       staff_id INTEGER,
       confirmed_by TEXT,
+      confirmed_by_staff_id INTEGER,
       confirmed_at TIMESTAMPTZ,
       rejected_at TIMESTAMPTZ,
       reject_reason TEXT,
@@ -373,6 +374,7 @@ export async function ensureDatabaseSchema() {
       credit_name TEXT,
       credit_phone TEXT,
       credit_pay_by TEXT,
+      payment_details JSONB,
       order_type TEXT DEFAULT 'dine-in',
       rider_name TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -381,7 +383,13 @@ export async function ensureDatabaseSchema() {
       business_date DATE
     );`,
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS settlement_status TEXT NOT NULL DEFAULT 'Pending';`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ALTER COLUMN method DROP NOT NULL;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS payment_details JSONB;`,
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS public_order_ref TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS confirmed_by_staff_id INTEGER;`,
+    `CREATE INDEX IF NOT EXISTS cashier_queue_confirmed_by_staff_date_idx
+       ON public.cashier_queue (confirmed_by_staff_id, business_date, confirmed_at DESC)
+       WHERE confirmed_by_staff_id IS NOT NULL;`,
     `CREATE TABLE IF NOT EXISTS public.special_bill_discount_audit (
        id SERIAL PRIMARY KEY,
        order_id INTEGER NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
@@ -440,8 +448,10 @@ export async function ensureDatabaseSchema() {
       order_id INTEGER,
       transaction_id TEXT,
       confirmed_by TEXT,
+      confirmed_by_staff_id INTEGER,
       confirmed_at TIMESTAMPTZ,
       rejected_by TEXT,
+      rejected_by_staff_id INTEGER,
       rejected_at TIMESTAMPTZ,
       reject_reason TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -449,6 +459,8 @@ export async function ensureDatabaseSchema() {
     );`,
     `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS request_key TEXT;`,
     `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS preparation_status TEXT NOT NULL DEFAULT 'NotSent';`,
+    `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS confirmed_by_staff_id INTEGER;`,
+    `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS rejected_by_staff_id INTEGER;`,
     `CREATE UNIQUE INDEX IF NOT EXISTS public_payment_requests_request_key_unique
        ON public.public_payment_requests (request_key) WHERE request_key IS NOT NULL;`,
     `CREATE UNIQUE INDEX IF NOT EXISTS public_payment_requests_transaction_id_unique
@@ -492,10 +504,19 @@ export async function ensureDatabaseSchema() {
       transaction_id TEXT,
       notes TEXT,
       settled_by TEXT,
+      settled_by_staff_id INTEGER,
+      request_key TEXT,
       business_date DATE,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );`,
     `ALTER TABLE IF EXISTS public.credit_settlements ADD COLUMN IF NOT EXISTS business_date DATE;`,
+    `ALTER TABLE IF EXISTS public.credit_settlements ADD COLUMN IF NOT EXISTS settled_by_staff_id INTEGER;`,
+    `ALTER TABLE IF EXISTS public.credit_settlements ADD COLUMN IF NOT EXISTS request_key TEXT;`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS credit_settlements_request_key_uidx
+       ON public.credit_settlements (request_key) WHERE request_key IS NOT NULL;`,
+    `CREATE INDEX IF NOT EXISTS credit_settlements_settled_by_staff_date_idx
+       ON public.credit_settlements (settled_by_staff_id, business_date, created_at DESC)
+       WHERE settled_by_staff_id IS NOT NULL;`,
 
     `CREATE TABLE IF NOT EXISTS public.staff_shifts (
       id SERIAL PRIMARY KEY,
@@ -575,6 +596,7 @@ export async function ensureDatabaseSchema() {
       category TEXT NOT NULL DEFAULT 'General',
       description TEXT NOT NULL,
       logged_by TEXT,
+      logged_by_staff_id INTEGER REFERENCES public.staff(id) ON DELETE SET NULL,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );`,
     `CREATE TABLE IF NOT EXISTS public.purchases (
@@ -768,6 +790,13 @@ export async function ensureDatabaseSchema() {
     );`,
     `ALTER TABLE IF EXISTS public.menus ADD COLUMN IF NOT EXISTS bottle_volume_ml NUMERIC(12,3);`,
     `ALTER TABLE IF EXISTS public.menus ADD COLUMN IF NOT EXISTS inventory_item_id INTEGER REFERENCES public.inventory_items(id) ON DELETE SET NULL;`,
+    `ALTER TABLE IF EXISTS public.menus
+       ADD COLUMN IF NOT EXISTS shot_inventory_item_id INTEGER REFERENCES public.inventory_items(id) ON DELETE SET NULL,
+       ADD COLUMN IF NOT EXISTS shot_volume_ml NUMERIC(12,3),
+       ADD COLUMN IF NOT EXISTS shot_price NUMERIC(12,2),
+       ADD COLUMN IF NOT EXISTS wine_inventory_item_id INTEGER REFERENCES public.inventory_items(id) ON DELETE SET NULL,
+       ADD COLUMN IF NOT EXISTS wine_glass_volume_ml NUMERIC(12,3),
+       ADD COLUMN IF NOT EXISTS wine_glass_price NUMERIC(12,2);`,
     `CREATE TABLE IF NOT EXISTS public.inventory_transactions (
       id SERIAL PRIMARY KEY,
       item_id INTEGER REFERENCES public.inventory_items(id) ON DELETE CASCADE,
@@ -818,7 +847,13 @@ export async function ensureDatabaseSchema() {
       amount_paid NUMERIC(12,2) NOT NULL DEFAULT 0,
       business_date DATE NOT NULL DEFAULT CURRENT_DATE,
       notes TEXT,
+      description TEXT,
+      accounting_category_code TEXT,
+      purchase_type TEXT NOT NULL DEFAULT 'INVENTORY',
+      request_key TEXT,
+      request_payload_hash TEXT,
       created_by TEXT,
+      created_by_staff_id INTEGER REFERENCES public.staff(id) ON DELETE SET NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );`,
     `CREATE TABLE IF NOT EXISTS public.purchase_receipt_items (
@@ -936,6 +971,7 @@ export async function ensureDatabaseSchema() {
       transaction_payload_hash TEXT,
       posted_by_id TEXT,
       posted_by TEXT NOT NULL DEFAULT 'System',
+      posted_by_staff_id INTEGER,
       approved_by TEXT,
       approved_at TIMESTAMPTZ,
       reversal_of INTEGER REFERENCES public.journal_entries(id),
@@ -945,6 +981,10 @@ export async function ensureDatabaseSchema() {
       status TEXT NOT NULL DEFAULT 'Posted' CHECK (status IN ('Draft', 'Posted', 'Reversed', 'Voided')),
       created_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE IF EXISTS public.journal_entries ADD COLUMN IF NOT EXISTS posted_by_staff_id INTEGER;`,
+    `CREATE INDEX IF NOT EXISTS journal_entries_posted_by_staff_reversal_idx
+       ON public.journal_entries (posted_by_staff_id, reversal_of, entry_date)
+       WHERE posted_by_staff_id IS NOT NULL OR reversal_of IS NOT NULL;`,
 
     `CREATE TABLE IF NOT EXISTS public.general_ledger (
       id SERIAL PRIMARY KEY,
@@ -1117,7 +1157,21 @@ export async function ensureDatabaseSchema() {
     ALTER COLUMN website_published SET DEFAULT false,
     ALTER COLUMN website_published SET NOT NULL`);
 
-  await pool.query(`ALTER TABLE public.purchase_receipts ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(12,2) NOT NULL DEFAULT 0`);
+  await pool.query(`ALTER TABLE public.purchase_receipts
+    ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(12,2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS description TEXT,
+    ADD COLUMN IF NOT EXISTS accounting_category_code TEXT,
+    ADD COLUMN IF NOT EXISTS purchase_type TEXT NOT NULL DEFAULT 'INVENTORY',
+    ADD COLUMN IF NOT EXISTS request_key TEXT,
+    ADD COLUMN IF NOT EXISTS request_payload_hash TEXT,
+    ADD COLUMN IF NOT EXISTS created_by_staff_id INTEGER REFERENCES public.staff(id) ON DELETE SET NULL`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_receipts_request_key
+    ON public.purchase_receipts (request_key) WHERE request_key IS NOT NULL`);
+  await pool.query(`ALTER TABLE public.petty_cash
+    ADD COLUMN IF NOT EXISTS logged_by_staff_id INTEGER REFERENCES public.staff(id) ON DELETE SET NULL`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_petty_cash_logged_by_staff_date
+    ON public.petty_cash (logged_by_staff_id, entry_date, created_at DESC)
+    WHERE logged_by_staff_id IS NOT NULL`);
   await pool.query(`ALTER TABLE public.inventory_items
     ADD COLUMN IF NOT EXISTS purchase_unit TEXT,
     ADD COLUMN IF NOT EXISTS purchase_conversion_factor NUMERIC(12,6) NOT NULL DEFAULT 1`);

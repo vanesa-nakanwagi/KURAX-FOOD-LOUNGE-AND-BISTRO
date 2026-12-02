@@ -25,7 +25,7 @@ const SocialIcon = ({ icon: Icon, link }) => (
     target="_blank"
     rel="noopener noreferrer"
     whileHover={{ y: -4, backgroundColor: 'rgba(202, 138, 4, 0.1)' }}
-    className="w-11 h-11 flex items-center justify-center border border-white/10 text-white/50 hover:text-yellow-500 hover:border-yellow-600/50 transition-all duration-500 rounded-none bg-white/5 backdrop-blur-sm"
+    className="mobile-motion-stable w-11 h-11 flex items-center justify-center border border-white/10 text-white/50 hover:text-yellow-500 hover:border-yellow-600/50 transition-all duration-500 rounded-none bg-white/5 backdrop-blur-sm"
   >
     <Icon size={20} strokeWidth={1.5} />
   </motion.a>
@@ -60,7 +60,7 @@ export default function FooterGlobal() {
           
           {/* 1. BRAND IDENTITY */}
 <div className="lg:col-span-1 space-y-8">
-  <motion.div whileHover={{ scale: 1.02 }} className="flex items-center gap-4 group">
+  <motion.div whileHover={{ scale: 1.02 }} className="mobile-motion-stable flex items-center gap-4 group">
     {/* Removed the relative container and the scaling border div */}
     <img 
       src={logo} 
@@ -142,7 +142,7 @@ export default function FooterGlobal() {
                   <motion.div 
                     key={method.label}
                     whileHover={{ scale: 1.05, borderColor: 'rgba(255, 255, 255, 0.2)' }}
-                    className="w-14 h-10 bg-white shadow-lg border border-white/5 flex items-center justify-center p-1.5 rounded-none overflow-hidden"
+                    className="mobile-motion-stable w-14 h-10 bg-white shadow-lg border border-white/5 flex items-center justify-center p-1.5 rounded-none overflow-hidden"
                   >
                     <img 
                       src={method.img} 

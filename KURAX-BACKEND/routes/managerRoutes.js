@@ -3,7 +3,13 @@ import pool from '../db.js';
 import { buildSalesRevenueBreakdown, createSalesJournalEntry } from '../helpers/accounting.js';
 import PDFDocument from 'pdfkit';
 import { getCounterCash } from '../helpers/pettyCash.js';
-import { calculateMonthlyFinancials, getMonthlyFinancials } from '../helpers/monthlyFinancials.js';
+import {
+  calculateMonthlyFinancials,
+  collectedFinancialItemSql,
+  getDailyFinancials,
+  getMonthlyFinancials,
+  recognizedFinancialItemSql,
+} from '../helpers/monthlyFinancials.js';
 import {
   getOrderItemOriginalAmount,
   getOrderItemPaidAmount,
@@ -107,9 +113,22 @@ function applyTimeFilter(columnAlias, startTime, endTime) {
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/target-progress', async (req, res) => {
   try {
-    const monthKey = req.query.month || req.businessDate.slice(0, 7);
+    const dayKey = String(req.query.day || '').trim();
+    if (dayKey) {
+      const parsedDay = new Date(`${dayKey}T00:00:00.000Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey)
+        || Number.isNaN(parsedDay.getTime())
+        || parsedDay.toISOString().slice(0, 10) !== dayKey) {
+        return res.status(400).json({ error: 'A valid day in YYYY-MM-DD format is required.' });
+      }
+    }
 
-    const financials = await getMonthlyFinancials(pool, monthKey);
+    const monthKey = dayKey ? dayKey.slice(0, 7) : req.query.month || req.businessDate.slice(0, 7);
+    const summaryDate = dayKey || req.businessDate;
+
+    const financials = dayKey
+      ? await getDailyFinancials(pool, dayKey)
+      : await getMonthlyFinancials(pool, monthKey);
 
     const targetResult = await pool.query(
       `SELECT revenue_goal FROM business_targets WHERE month_key = $1`, [monthKey]
@@ -121,18 +140,24 @@ router.get('/target-progress', async (req, res) => {
     const remaining = Math.max(targetGoal - financials.grossSales, 0);
 
     const todayResult = await pool.query(`
-      SELECT COALESCE(SUM(CASE 
-        WHEN UPPER(COALESCE(o.payment_method,'')) NOT LIKE '%CREDIT%' AND o.payment_confirmed = true 
-        THEN o.total ELSE 0 END), 0) AS cash_revenue
+      SELECT COALESCE(SUM(today_items.collected_total),0) AS cash_revenue
       FROM orders o
-      WHERE COALESCE(o.business_date, DATE(COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Nairobi')) = $1::date
-        AND (
-          o.public_order_ref IS NOT NULL
-          OR
-          o.is_archived = true
-          OR LOWER(o.status) IN ('paid', 'closed', 'confirmed', 'credit', 'served')
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(SUM(${collectedFinancialItemSql('item', 'o')})
+          FILTER (WHERE ${recognizedFinancialItemSql('item', 'o')}),0) AS collected_total
+        FROM jsonb_array_elements(COALESCE(o.items,'[]'::jsonb)) AS order_items(item)
+        WHERE LOWER(COALESCE(item->>'station','')) <> 'shisha'
+          AND COALESCE(item->>'voidProcessed','false') <> 'true'
+          AND UPPER(COALESCE(item->>'status','')) <> 'VOIDED'
+      ) today_items
+      WHERE COALESCE(o.business_date, DATE(COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')) = $1::date
+        AND LOWER(COALESCE(o.status,'')) NOT IN ('voided','cancelled')
+        AND NOT EXISTS (
+          SELECT 1 FROM orders mirror
+          WHERE mirror.original_order_ids IS NOT NULL
+            AND mirror.original_order_ids::text LIKE '%' || o.id::text || '%'
         )
-    `, [req.businessDate]);
+    `, [summaryDate]);
 
     const todayCreditResult = await pool.query(`
       SELECT COALESCE(SUM(cs.amount_paid), 0) AS credit_settled
@@ -140,13 +165,12 @@ router.get('/target-progress', async (req, res) => {
       JOIN credits c ON cs.credit_id = c.id
       WHERE COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi')) = $1::date
         AND c.status IN ('FullySettled', 'PartiallySettled')
-    `, [req.businessDate]);
+    `, [summaryDate]);
 
     const todayRevenue =
       parseFloat(todayResult.rows[0].cash_revenue || 0) +
       parseFloat(todayCreditResult.rows[0].credit_settled || 0);
-    const today = req.businessDate;
-    const { cashOnCounter } = await getCounterCash(pool, today);
+    const { cashOnCounter } = await getCounterCash(pool, summaryDate);
 
     res.json({
       target: targetGoal,

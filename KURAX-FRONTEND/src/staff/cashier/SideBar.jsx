@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  LayoutDashboard, Bike, RotateCcw, LogOut, X, Wallet, BookOpen, Menu, Table2, Sparkles
+  LayoutDashboard, Bike, RotateCcw, LogOut, X, Wallet, BookOpen, Menu, Table2, Sparkles, FileText
 } from "lucide-react";
 import logo from "../../customer/assets/images/logo.jpeg";
 import { useTheme } from "../../customer/components/context/ThemeContext";
@@ -18,6 +18,7 @@ const MENU_ITEMS = [
   { id: "COMPS",       label: "Comp Requests",  icon: Sparkles },
   { id: "CREDITS",     label: "Credit Ledger",  icon: BookOpen },
   { id: "PETTY CASH",  label: "Log Petty Cash", icon: Wallet },
+  { id: "REPORTS",     label: "Reports",        icon: FileText },
   { id: "DELIVERIES",  label: "Riders",         icon: Bike },
 ];
 

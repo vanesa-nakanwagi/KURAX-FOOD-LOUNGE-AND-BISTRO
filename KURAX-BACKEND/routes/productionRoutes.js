@@ -9,6 +9,7 @@ import {
 } from '../helpers/publicOrderWorkflow.js';
 import notificationService from '../helpers/notificationService.js';
 import { syncRoutableStationTickets } from '../helpers/stationOrderTickets.js';
+import { orderItemCashierAdjustedUnitPriceSql } from '../helpers/orderItemSalesAmounts.js';
 
 const router = express.Router();
 const STATIONS = {
@@ -662,13 +663,10 @@ router.get('/history', async (req, res) => {
        LEFT JOIN public.kitchen_tickets ticket ON work.station='kitchen' AND ticket.id=work.ticket_id
        LEFT JOIN public.barman_tickets bar_ticket ON work.station='bar' AND bar_ticket.id=work.ticket_id
        LEFT JOIN public.barista_tickets barista_ticket ON work.station='barista' AND barista_ticket.id=work.ticket_id
+       LEFT JOIN public.orders source_order ON source_order.id=work.order_id
        LEFT JOIN LATERAL (
-         SELECT CASE
-                  WHEN COALESCE(item.value->>'price', item.value->>'unit_price') ~ '^[0-9]+(\\.[0-9]+)?$'
-                    THEN COALESCE(item.value->>'price', item.value->>'unit_price')::numeric
-                  ELSE NULL
-                END AS unit_price
-         FROM jsonb_array_elements(COALESCE(ticket.items, bar_ticket.items, barista_ticket.items, '[]'::jsonb))
+         SELECT ${orderItemCashierAdjustedUnitPriceSql('item.value')} AS unit_price
+         FROM jsonb_array_elements(COALESCE(source_order.items, ticket.items, bar_ticket.items, barista_ticket.items, '[]'::jsonb))
            WITH ORDINALITY AS item(value, ordinality)
          WHERE COALESCE(NULLIF(item.value->>'_orderItemIndex', '')::integer, item.ordinality - 1) = work.item_index
          LIMIT 1

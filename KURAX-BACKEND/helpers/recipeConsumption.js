@@ -4,6 +4,7 @@ import {
   convertInventoryQuantity,
   inventoryUnitConversionFactor,
   normalizeInventoryUnit,
+  UnitConversionError,
 } from './inventoryUnits.js';
 
 function normalizeUnit(unit = '') {
@@ -46,15 +47,16 @@ export function getOrderItemInventoryDisposition(item = {}) {
 export function directStockQuantity(itemQuantity, item = {}, stock = {}) {
   const servingVolumeMl = Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml);
   const bottleVolumeMl = Number(item.bottle_volume_ml ?? item.drink_serving?.bottle_volume_ml);
-  if (Number.isFinite(servingVolumeMl) && servingVolumeMl > 0
-    && Number.isFinite(bottleVolumeMl) && bottleVolumeMl > 0) {
+  if (Number.isFinite(servingVolumeMl) && servingVolumeMl > 0) {
     const quantity = Number(itemQuantity);
     if (!Number.isFinite(quantity) || quantity <= 0) return 0;
     const totalMl = servingVolumeMl * quantity;
     const stockUnit = normalizeUnit(stock.unit);
     if (stockUnit === 'ml') return totalMl;
     if (stockUnit === 'L') return totalMl / 1000;
-    if (stockUnit === 'btl') return totalMl / bottleVolumeMl;
+    if (stockUnit === 'btl' && Number.isFinite(bottleVolumeMl) && bottleVolumeMl > 0) {
+      return totalMl / bottleVolumeMl;
+    }
     throw new UnitConversionError(`Serving volume cannot be converted to inventory unit ${stock.unit}.`);
   }
   const explicitUnit = item.inventory_unit || item.stock_unit || item.sale_unit;

@@ -1,4 +1,16 @@
+function isConfiguredServing(item = {}) {
+  return ['shot', 'wine_glass'].includes(String(item.serving_type || '').trim().toLowerCase());
+}
+
+export function isManualMeasuredPour(item = {}) {
+  return !isConfiguredServing(item)
+    && Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0;
+}
+
 export function getOrderItemUnitPrice(item = {}) {
+  if (isConfiguredServing(item)) {
+    return Number(item.price ?? item.unit_price ?? item.originalUnitPrice ?? item.original_unit_price ?? 0);
+  }
   const rawUnitPrice = item.drink_serving
     ? item.drink_serving.unit_selling_price ?? item.price ?? item.unit_price
     : item.originalUnitPrice ?? item.original_unit_price ?? item.price ?? item.unit_price;
@@ -7,6 +19,17 @@ export function getOrderItemUnitPrice(item = {}) {
 
 export function getOrderItemOriginalAmount(item = {}) {
   if (item.drink_serving) {
+    if (isManualMeasuredPour(item)) {
+      if (Array.isArray(item.unitStates)) {
+        return roundMoney(item.unitStates.reduce((total, state) => {
+          const cashierPrice = Number(state?.cashierPricePerPour);
+          return Number.isFinite(cashierPrice) && cashierPrice > 0
+            ? total + cashierPrice
+            : total;
+        }, 0));
+      }
+      if (item.cashierPriceOverride !== true) return 0;
+    }
     const unitPrice = getOrderItemUnitPrice(item);
     const quantity = Number(item.quantity || 1);
     if (!Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(quantity) || quantity <= 0) {
@@ -36,6 +59,17 @@ export function getOrderItemWaivedAmount(item = {}) {
 
 export function getOrderItemPayableAmount(item = {}) {
   const originalAmount = getOrderItemOriginalAmount(item);
+  if (isManualMeasuredPour(item)
+    && Array.isArray(item.unitStates)
+    && item.complimentary !== true
+    && Number(item.complimentaryWaivedAmount || 0) <= 0) {
+    return roundMoney(item.unitStates.reduce((total, state) => {
+      const cashierPrice = Number(state?.cashierPricePerPour);
+      return Number.isFinite(cashierPrice) && cashierPrice > 0
+        ? total + cashierPrice
+        : total;
+    }, 0));
+  }
   const storedPayable = Number(item.payableAmount);
   if (Number.isFinite(storedPayable) && storedPayable >= 0 && storedPayable <= originalAmount) {
     return roundMoney(storedPayable);
@@ -67,11 +101,83 @@ export function getOrderItemUnitStates(item = {}) {
 export function getOrderItemUnitPayableAmount(item = {}, unitIndex = 0) {
   const count = getOrderItemUnitCount(item);
   if (!Number.isInteger(unitIndex) || unitIndex < 0 || unitIndex >= count) return 0;
+  if (isManualMeasuredPour(item)
+    && Array.isArray(item.unitStates)) {
+    const cashierPrice = Number(item.unitStates[unitIndex]?.cashierPricePerPour);
+    return Number.isFinite(cashierPrice) && cashierPrice > 0
+      ? roundMoney(cashierPrice)
+      : 0;
+  }
+  const cashierPrice = Number(item.unitStates?.[unitIndex]?.cashierPricePerPour);
+  if (Number.isFinite(cashierPrice) && cashierPrice > 0) return roundMoney(cashierPrice);
   const total = getOrderItemPayableAmount(item);
   const perUnit = roundMoney(total / count);
   return unitIndex === count - 1
     ? roundMoney(total - perUnit * (count - 1))
     : perUnit;
+}
+
+export function markOrderItemPaidAfterComplimentaryConfirmation(item, {
+  amount,
+  paymentMethod,
+  transactionId,
+  paidAt,
+}) {
+  const paymentAmount = roundMoney(amount);
+  const updatedItem = {
+    ...item,
+    paymentRequested: false,
+    payment_confirmed: true,
+    payment_method: paymentAmount > 0 ? paymentMethod : 'Complimentary',
+    transaction_id: paymentAmount > 0 ? transactionId || null : null,
+    paid_at: paidAt,
+  };
+  if (!Array.isArray(item.unitStates)) {
+    updatedItem._rowPaid = true;
+    updatedItem.paidAmount = roundMoney(getOrderItemPaidAmount(item) + paymentAmount);
+    return updatedItem;
+  }
+
+  const unitStates = getOrderItemUnitStates(item);
+  const activeIndexes = unitStates
+    .map((state, index) => state?.voidProcessed !== true ? index : -1)
+    .filter((index) => index >= 0);
+  const unpaidIndexes = activeIndexes.filter((index) => unitStates[index]?.paid !== true);
+  const totalDueCents = unpaidIndexes.reduce(
+    (total, index) => total + Math.round(getOrderItemUnitPayableAmount(item, index) * 100),
+    0
+  );
+  const paymentCents = Math.round(paymentAmount * 100);
+  let distributedCents = 0;
+  unpaidIndexes.forEach((index, position) => {
+    const unitDueCents = Math.round(getOrderItemUnitPayableAmount(item, index) * 100);
+    const paidCents = position === unpaidIndexes.length - 1
+      ? paymentCents - distributedCents
+      : totalDueCents > 0
+        ? Math.round(paymentCents * unitDueCents / totalDueCents)
+        : 0;
+    distributedCents += paidCents;
+    unitStates[index] = {
+      ...unitStates[index],
+      paid: true,
+      paidAmount: roundMoney(Number(unitStates[index]?.paidAmount || 0) + paidCents / 100),
+      paymentRequested: false,
+      paidAt,
+      paymentMethod: paymentAmount > 0 ? paymentMethod : 'Complimentary',
+      transactionId: paymentAmount > 0 ? transactionId || null : null,
+    };
+  });
+  if (paymentCents > 0 && unpaidIndexes.length === 0 && activeIndexes.length) {
+    const index = activeIndexes[activeIndexes.length - 1];
+    unitStates[index] = {
+      ...unitStates[index],
+      paidAmount: roundMoney(Number(unitStates[index]?.paidAmount || 0) + paymentAmount),
+    };
+  }
+  updatedItem.unitStates = unitStates;
+  updatedItem._rowPaid = activeIndexes.every((index) => unitStates[index]?.paid === true);
+  updatedItem.paidAmount = getOrderItemPaidAmount(updatedItem);
+  return updatedItem;
 }
 
 export function applyComplimentaryTerms(item, {

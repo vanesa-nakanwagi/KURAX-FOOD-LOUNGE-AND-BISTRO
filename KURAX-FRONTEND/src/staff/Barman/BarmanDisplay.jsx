@@ -22,6 +22,21 @@ function getTicketItemsTotal(items = []) {
   ), 0);
 }
 
+function hasUnpricedMeasuredPour(items = []) {
+  return items.some((item) => {
+    if (!(Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0)) return false;
+    if (item.cashierPriceOverride === true) return false;
+    if (Array.isArray(item.unitStates)) {
+      return item.unitStates.some((state) => (
+        state?.voidProcessed !== true
+        && !(Number.isFinite(Number(state?.cashierPricePerPour))
+          && Number(state.cashierPricePerPour) > 0)
+      ));
+    }
+    return true;
+  });
+}
+
 // ─── SHIFT SUMMARY MODAL ─────────────────────────────────────────────────────
 function ShiftSummaryModal({ stats, onConfirm, onClose }) {
   return (
@@ -82,6 +97,7 @@ function ShiftSummaryModal({ stats, onConfirm, onClose }) {
 function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStatus, updatingWorkId }) {
   const minutesAgo  = Math.floor((Date.now() - new Date(order.timestamp || order.created_at)) / 60000);
   const orderTotal = getTicketItemsTotal(order.items || []);
+  const hasPendingPourPrice = hasUnpricedMeasuredPour(order.items || []);
   const isCompleted = ["Served","Paid","Closed","Credit","Mixed"].includes(order.status);
   const isReady     = order.status === "Ready";
   const isPreparing = order.status === "Preparing";
@@ -99,7 +115,12 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
       {/* Header */}
       <div className={`p-4 shrink-0 ${headerBg} border-b border-zinc-100`}>
         <div className="flex justify-between items-start mb-2">
-          <div><p className="text-xs font-black uppercase tracking-widest text-amber-800">Order #{order.id} · Table {order.table_name || order.tableName}</p><h2 className="mt-1 text-xl font-black text-zinc-900">{formatMoney(orderTotal)}</h2></div>
+          <div>
+            <p className="text-xs font-black uppercase tracking-widest text-amber-800">Order #{order.id} · Table {order.table_name || order.tableName}</p>
+            <h2 className="mt-1 text-sm font-black text-zinc-900">
+              {hasPendingPourPrice ? "PRICE SET AT CASHIER" : formatMoney(orderTotal)}
+            </h2>
+          </div>
           {isCompleted ? (
             <span className="text-[9px] font-black px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 uppercase tracking-widest border border-emerald-500/20 flex items-center gap-1">
               <CheckCircle size={10} /> Collected
@@ -134,7 +155,17 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
                   {item.quantity}x
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-start justify-between gap-2"><p className={`font-black text-sm uppercase leading-tight ${isReady || isCompleted ? "line-through text-zinc-400" : "text-zinc-900"}`}>{item.name}</p><span className="shrink-0 text-xs font-semibold text-zinc-600">{formatMoney(getOrderItemUnitPrice(item) * Number(item.quantity || 1))}</span></div>
+                  <div className="flex items-start justify-between gap-2">
+                    <p className={`font-black text-sm uppercase leading-tight ${isReady || isCompleted ? "line-through text-zinc-400" : "text-zinc-900"}`}>{item.name}</p>
+                    {!(Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0) && (
+                      <span className="shrink-0 text-xs font-semibold text-zinc-600">{formatMoney(getOrderItemUnitPrice(item) * Number(item.quantity || 1))}</span>
+                    )}
+                  </div>
+                  {Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0 && (
+                    <p className="text-[10px] text-amber-800 font-black mt-1">
+                      POUR {Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml)} ML
+                    </p>
+                  )}
                   {item.note && (
                     <p className="text-[10px] text-amber-800 italic font-bold mt-1 bg-amber-50 p-1.5 rounded-lg">
                       "{item.note}"

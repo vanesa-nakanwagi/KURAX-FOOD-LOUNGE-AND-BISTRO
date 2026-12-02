@@ -18,9 +18,10 @@ export async function getCounterCash(db, date) {
 }
 
 export async function createPettyExpense(db, entry) {
-  const client = await db.connect();
+  const ownsClient = typeof db.connect === 'function' && typeof db.release !== 'function';
+  const client = ownsClient ? await db.connect() : db;
   try {
-    await client.query('BEGIN');
+    if (ownsClient) await client.query('BEGIN');
     await client.query(
       `INSERT INTO daily_summary (summary_date, total_cash)
        VALUES ($1, 0) ON CONFLICT (summary_date) DO NOTHING`,
@@ -47,24 +48,33 @@ export async function createPettyExpense(db, entry) {
       throw error;
     }
     const result = await client.query(
-      `INSERT INTO petty_cash (entry_date, amount, direction, category, description, logged_by)
-       VALUES ($1, $2, 'OUT', $3, $4, $5) RETURNING *`,
-      [entry.entry_date, entry.amount, entry.category, entry.description, entry.logged_by]
+      `INSERT INTO petty_cash (
+         entry_date, amount, direction, category, description, logged_by, logged_by_staff_id
+       ) VALUES ($1, $2, 'OUT', $3, $4, $5, $6) RETURNING *`,
+      [
+        entry.entry_date,
+        entry.amount,
+        entry.category,
+        entry.description,
+        entry.logged_by,
+        entry.logged_by_staff_id || null,
+      ]
     );
-    await client.query('COMMIT');
+    if (ownsClient) await client.query('COMMIT');
     return { entry: result.rows[0], cashBefore, cashAfter: cashBefore - entry.amount };
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (ownsClient) await client.query('ROLLBACK');
     throw error;
   } finally {
-    client.release();
+    if (ownsClient) client.release();
   }
 }
 
 export async function updatePettyExpense(db, id, entry) {
-  const client = await db.connect();
+  const ownsClient = typeof db.connect === 'function' && typeof db.release !== 'function';
+  const client = ownsClient ? await db.connect() : db;
   try {
-    await client.query('BEGIN');
+    if (ownsClient) await client.query('BEGIN');
     const existing = await client.query(
       `SELECT entry_date FROM petty_cash WHERE id = $1 FOR UPDATE`,
       [id]
@@ -106,12 +116,12 @@ export async function updatePettyExpense(db, id, entry) {
        WHERE id = $5 RETURNING *`,
       [entry.amount, entry.category, entry.description, entry.logged_by, id]
     );
-    await client.query('COMMIT');
+    if (ownsClient) await client.query('COMMIT');
     return { entry: result.rows[0], cashBefore, cashAfter: cashBefore - entry.amount };
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (ownsClient) await client.query('ROLLBACK');
     throw error;
   } finally {
-    client.release();
+    if (ownsClient) client.release();
   }
 }

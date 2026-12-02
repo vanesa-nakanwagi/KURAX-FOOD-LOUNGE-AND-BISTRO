@@ -1,15 +1,14 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  LayoutDashboard, Users, BarChart3, CreditCard,
+  LayoutDashboard, Users, BarChart3,
   History, Target, Bell, Menu, X, LogOut, Bike,
-  BookOpen, CheckCircle2, XCircle, Clock, Hourglass, Wallet, CircleDollarSign, ClipboardList, Flame
+  Wallet, CircleDollarSign, ClipboardList, Flame
 } from "lucide-react";
 
 // ── Local components ──────────────────────────────────────────────────────────
 import OverviewSection               from "./components/OverviewSection";
 import StaffSection                  from "./components/StaffSection";
-import FinancesSection               from "./components/FinancesSection";
 import HistorySection                from "./components/HistorySection";
 import CreateStaffModal              from "./components/CreateStaffModal";
 import StaffAnalyticsModal           from "./components/StaffAnalyticsModal";
@@ -31,34 +30,10 @@ import LogoutConfirmDialog from "../components/LogoutConfirmDialog";
 import DiscountAuditReport from "../Accountant/DiscountAuditReport";
 import SpecialDiscountSettings from "./components/SpecialDiscountSettings";
 
-// ── CREDIT STATUS BADGE COMPONENT ────────────────────────────────────────────
-function CreditStatusBadge({ status }) {
-  const normalizedStatus = String(status || '').toLowerCase();
-  const statusMap = {
-    'pendingcashier': { label: 'Wait for Cashier', icon: <Hourglass size={10} />, color: 'bg-yellow-50 text-yellow-700 border-yellow-200' },
-    'pendingmanagerapproval': { label: 'Wait for Manager', icon: <Clock size={10} />, color: 'bg-orange-50 text-orange-700 border-orange-200' },
-    'approved': { label: 'Approved', icon: <CheckCircle2 size={10} />, color: 'bg-purple-50 text-purple-700 border-purple-200' },
-    'fullysettled': { label: 'Fully Settled', icon: <CheckCircle2 size={10} />, color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-    'partiallysettled': { label: 'Partially Settled', icon: <Clock size={10} />, color: 'bg-amber-50 text-amber-700 border-amber-200' },
-    'rejected': { label: 'Rejected', icon: <XCircle size={10} />, color: 'bg-red-50 text-red-700 border-red-200' }
-  };
-  const config = statusMap[normalizedStatus] || { 
-    label: status || 'Unknown', 
-    icon: <BookOpen size={10} />, 
-    color: 'bg-gray-100 text-gray-600 border-gray-200' 
-  };
-  return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[8px] font-black uppercase ${config.color}`}>
-      {config.icon} {config.label}
-    </span>
-  );
-}
-
 const NAV = [
   { icon: <LayoutDashboard size={18} />, label: "Dashboard",  tab: "TARGETS"  },
   { icon: <Wallet size={18} />,       label: "Reconciliation", tab: "RECONCILIATION" },
   { icon: <BarChart3 size={18} />, label: "Menu Profitability", tab: "MENU_PROFITABILITY" },
-  { icon: <CreditCard size={18} />,      label: "Finance & Credits",  tab: "FINANCES"  },
   { icon: <BarChart3 size={18} />,       label: "Staff Performance",   tab: "PERFORMANCE" },
   { icon: <CircleDollarSign size={18} />, label: "Department Reports", tab: "DEPARTMENT_REPORTS" },
   { icon: <Flame size={18} />, label: "Shisha Sales", tab: "SHISHA_SALES" },
@@ -433,14 +408,6 @@ export default function DirectorDashboard() {
                 onTogglePermission={handleToggle}
                 onTerminate={handleTerminate}
                 onCardClick={handleCardClick}
-              />
-            )}
-
-            {activeTab === "FINANCES" && (
-              <FinancesSection 
-                creditsData={creditsData}
-                creditStats={creditStats}
-                CreditStatusBadge={CreditStatusBadge}
               />
             )}
 

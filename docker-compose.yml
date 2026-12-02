@@ -18,6 +18,20 @@ services:
       retries: 10
       start_period: 10s
 
+  redis:
+    image: redis:7-alpine
+    container_name: kurax-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   backend:
     build:
       context: ./KURAX-BACKEND
@@ -29,6 +43,12 @@ services:
     environment:
       PORT: ${PORT:-5010}
       DATABASE_URL: postgresql://${POSTGRES_USER:-kurax}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB:-kurax_db}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_CONNECT_TIMEOUT_MS: ${REDIS_CONNECT_TIMEOUT_MS:-5000}
+      REDIS_COMMAND_TIMEOUT_MS: ${REDIS_COMMAND_TIMEOUT_MS:-3000}
+      REDIS_RECONNECT_DELAY_MS: ${REDIS_RECONNECT_DELAY_MS:-250}
+      REDIS_MAX_RECONNECT_DELAY_MS: ${REDIS_MAX_RECONNECT_DELAY_MS:-5000}
+      CACHE_NAMESPACE: ${CACHE_NAMESPACE:-kurax:production}
       NEON_DATABASE_URL: ""
       JWT_SECRET: ${JWT_SECRET:-replace-with-a-long-random-secret}
       SUPABASE_URL: ${SUPABASE_URL:-}
@@ -39,12 +59,14 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173,http://localhost:3000}
       HTTP_PROXY: ${HTTP_PROXY:-http://http.docker.internal:3128}
       HTTPS_PROXY: ${HTTPS_PROXY:-http://http.docker.internal:3128}
-      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,::1,database,backend}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,::1,database,backend,redis}
       NODE_OPTIONS: --use-env-proxy
       NODE_ENV: production
     depends_on:
       database:
         condition: service_healthy
+      redis:
+        condition: service_started
     ports:
       - "${BACKEND_PORT:-5010}:5010"
     volumes:
@@ -102,3 +124,4 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:

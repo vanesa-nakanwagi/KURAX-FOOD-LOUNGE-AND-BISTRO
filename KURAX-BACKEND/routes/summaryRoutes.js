@@ -1,10 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import express      from 'express';
 import pool         from '../db.js';
 import logActivity  from '../utils/logsActivity.js';
 import PDFDocument  from 'pdfkit';
 import { createPettyExpense, getCounterCash, updatePettyExpense } from '../helpers/pettyCash.js';
 import { getMonthlyFinancials } from '../helpers/monthlyFinancials.js';
-import { createExpenseJournalEntry, createReceivableSettlementJournalEntry } from '../helpers/accounting.js';
+import { createExpenseJournalEntry, createReceivableSettlementJournalEntry, reverseJournalEntry } from '../helpers/accounting.js';
+import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
+import requireCashier from '../middleware/cashierAuth.js';
+import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
 
 const router = express.Router();
 
@@ -25,6 +30,38 @@ function methodToColumn(method) {
   if (m === 'momo-mtn'  || m === 'mtn')    return 'total_mtn';
   if (m === 'momo-airtel'|| m === 'airtel') return 'total_airtel';
   return null;
+}
+
+async function reversePettyCashJournalEntries(client, entryId, actor, actorStaffId, reversalDate, reason) {
+  const result = await client.query(
+    `SELECT id
+     FROM public.journal_entries
+     WHERE status = 'Posted'
+       AND (
+         source_transaction = $1
+         OR (
+           split_part(source_transaction, ':', 1) = 'cashier_petty_cash'
+           AND split_part(source_transaction, ':', 2) = $2
+         )
+       )
+     ORDER BY id DESC
+     FOR UPDATE`,
+    [`petty_cash:${entryId}`, String(entryId)]
+  );
+
+  const reversals = [];
+  for (const journal of result.rows) {
+    const reversed = await reverseJournalEntry({
+      journalEntryId: journal.id,
+      reversalDate,
+      reason,
+      actor,
+      actorStaffId,
+      queryable: client,
+    });
+    reversals.push(reversed.reversal);
+  }
+  return reversals;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -133,9 +170,10 @@ router.get('/range', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. PETTY CASH
 // ─────────────────────────────────────────────────────────────────────────────
-router.get('/petty-cash', async (req, res) => {
+router.get('/petty-cash', requireCashier, async (req, res) => {
   const date = req.query.date || req.businessDate || kampalaDate();
   try {
+    res.set('Cache-Control', 'no-store');
     const result = await pool.query(
       `SELECT * FROM petty_cash WHERE entry_date = $1 AND direction = 'OUT' ORDER BY created_at DESC`,
       [date]
@@ -165,8 +203,8 @@ router.get('/petty-cash/range', async (req, res) => {
   }
 });
 
-router.post('/petty-cash', async (req, res) => {
-  const { amount, direction, description, logged_by, entry_date, category } = req.body;
+router.post('/petty-cash', requireCashier, async (req, res) => {
+  const { amount, direction, description, entry_date, category } = req.body;
   const expenseAmount = Number(amount);
   if (!Number.isFinite(expenseAmount) || expenseAmount <= 0 || !description?.trim()) {
     return res.status(400).json({ error: 'A positive amount and description are required' });
@@ -175,49 +213,115 @@ router.post('/petty-cash', async (req, res) => {
     return res.status(400).json({ error: 'Petty cash entries must be expenses' });
   }
   try {
-    const saved = await createPettyExpense(pool, {
+    const client = await pool.connect();
+    let saved;
+    try {
+      await client.query('BEGIN');
+      saved = await createPettyExpense(client, {
       entry_date: req.businessDate || entry_date || kampalaDate(),
       amount: expenseAmount,
       category: category || 'General',
       description: description.trim(),
-      logged_by,
-    });
+      logged_by: req.cashier.name,
+      logged_by_staff_id: req.cashier.id,
+      });
+      await createExpenseJournalEntry({
+        amount: expenseAmount,
+        category: 'Sundry',
+        description: `${saved.entry.category}: ${saved.entry.description}`,
+        paymentAccountCode: '1001',
+        sourceTransaction: `cashier_petty_cash:${saved.entry.id}`,
+        postedBy: req.cashier.name,
+        postedByStaffId: req.cashier.id,
+        entryDate: saved.entry.entry_date,
+        queryable: client,
+      });
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['petty-cash', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+        payload: { source: 'cashier-petty-cash-create', entryId: saved.entry.id },
+        eventKey: `cashier-petty-cash-create:${saved.entry.id}`,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
 
     await logActivity(pool, {
       type: 'PETTY',
-      actor: logged_by,
-      role: 'ACCOUNTANT',
+      actor: req.cashier.name,
+      role: 'CASHIER',
       message: `Petty expense: UGX ${expenseAmount.toLocaleString()} (${description.trim()})`,
+      meta: { petty_cash_id: saved.entry.id, staff_id: req.cashier.id },
     });
 
     res.status(201).json({ ...saved.entry, cash_before: saved.cashBefore, cash_after: saved.cashAfter });
   } catch (err) {
-    res.status(err.status || 500).json({ error: err.message });
+    res.status(err.statusCode || err.status || 500).json({ error: err.message });
   }
 });
 
-router.delete('/petty-cash/:id', async (req, res) => {
+router.delete('/petty-cash/:id', requireCashier, async (req, res) => {
   try {
-    const result = await pool.query(
+    const client = await pool.connect();
+    let result;
+    try {
+      await client.query('BEGIN');
+      const existing = await client.query(
+        `SELECT id, entry_date
+         FROM petty_cash
+         WHERE id = $1 AND direction = 'OUT'
+         FOR UPDATE`,
+        [req.params.id]
+      );
+      if (!existing.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Petty cash entry not found' });
+      }
+      await reversePettyCashJournalEntries(
+        client,
+        req.params.id,
+        req.cashier.name,
+        req.cashier.id,
+        req.businessDate || existing.rows[0].entry_date || kampalaDate(),
+        'Cashier petty cash entry deleted.'
+      );
+      result = await client.query(
       `DELETE FROM petty_cash WHERE id = $1 AND direction = 'OUT' RETURNING *`,
       [req.params.id]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: 'Petty cash entry not found' });
+      );
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['petty-cash', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+        payload: { source: 'cashier-petty-cash-delete', entryId: req.params.id },
+        eventKey: `cashier-petty-cash-delete:${req.params.id}`,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
     await logActivity(pool, {
       type: 'PETTY',
-      actor: req.body?.logged_by || 'Accountant',
-      role: 'ACCOUNTANT',
+      actor: req.cashier.name,
+      role: 'CASHIER',
       message: `Petty expense deleted: UGX ${Number(result.rows[0].amount).toLocaleString()}`,
+      meta: { petty_cash_id: req.params.id, staff_id: req.cashier.id },
     });
     res.json({ success: true, entry: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
-router.put('/petty-cash/:id', async (req, res) => {
+router.put('/petty-cash/:id', requireCashier, async (req, res) => {
   const { id } = req.params;
-  const { amount, direction, category, description, logged_by } = req.body;
+  const { amount, direction, category, description } = req.body;
   const expenseAmount = Number(amount);
   if (!Number.isFinite(expenseAmount) || expenseAmount <= 0 || !description?.trim()) {
     return res.status(400).json({ error: 'A positive amount and description are required' });
@@ -226,22 +330,59 @@ router.put('/petty-cash/:id', async (req, res) => {
     return res.status(400).json({ error: 'Petty cash entries must be expenses' });
   }
   try {
-    const saved = await updatePettyExpense(pool, id, {
+    const client = await pool.connect();
+    let saved;
+    try {
+      await client.query('BEGIN');
+      saved = await updatePettyExpense(client, id, {
       amount: expenseAmount,
       category: category || 'General',
       description: description.trim(),
-      logged_by,
-    });
+      logged_by: req.cashier.name,
+      });
+      await reversePettyCashJournalEntries(
+        client,
+        id,
+        req.cashier.name,
+        req.cashier.id,
+        req.businessDate || kampalaDate(),
+        'Cashier petty cash entry updated; replacing the prior posting.'
+      );
+      const journal = await createExpenseJournalEntry({
+        amount: expenseAmount,
+        category: 'Sundry',
+        description: `${saved.entry.category}: ${saved.entry.description}`,
+        paymentAccountCode: '1001',
+        sourceTransaction: `cashier_petty_cash:${id}:revision:${Date.now()}:${randomBytes(3).toString('hex')}`,
+        postedBy: req.cashier.name,
+        postedByStaffId: req.cashier.id,
+        entryDate: saved.entry.entry_date,
+        queryable: client,
+      });
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['petty-cash', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+        payload: { source: 'cashier-petty-cash-update', entryId: id, journalId: journal.id },
+        eventKey: `cashier-petty-cash-update:${id}:${journal.id}`,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
     await logActivity(pool, {
       type: 'PETTY',
-      actor: logged_by || 'Accountant',
-      role: 'ACCOUNTANT',
+      actor: req.cashier.name,
+      role: 'CASHIER',
       message: `Petty expense updated: UGX ${expenseAmount.toLocaleString()} (${description.trim()})`,
+      meta: { petty_cash_id: id, staff_id: req.cashier.id },
     });
     res.json({ ...saved.entry, cash_before: saved.cashBefore, cash_after: saved.cashAfter });
   } catch (err) {
     console.error('Petty cash update error:', err.message);
-    res.status(err.status || 500).json({ error: err.message });
+    res.status(err.statusCode || err.status || 500).json({ error: err.message });
   }
 });
 
@@ -274,17 +415,21 @@ router.post('/monthly-expenses', async (req, res) => {
     return res.status(400).json({ error: 'Choose a valid payment source.' });
   }
   try {
+    const client = await pool.connect();
     const numericAmount = Number(amount);
-    const result = await pool.query(
+    let result;
+    let journal;
+    try {
+      await client.query('BEGIN');
+      result = await client.query(
       `INSERT INTO monthly_expenses (month, category, amount, description, entered_by, payment_method, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, NOW())
        ON CONFLICT (month, category)
        DO UPDATE SET amount = $3, description = $4, entered_by = $5, payment_method = $6, updated_at = NOW()
        RETURNING *`,
       [month, category, numericAmount, description, entered_by, paymentMethod]
-    );
-
-    const journal = await createExpenseJournalEntry({
+      );
+      journal = await createExpenseJournalEntry({
       amount: numericAmount,
       category: category || 'General',
       description: description || `Expense - ${category || 'General'}`,
@@ -292,7 +437,21 @@ router.post('/monthly-expenses', async (req, res) => {
       sourceTransaction: `monthly_expense:${month}`,
       postedBy: entered_by || 'Accountant',
       entryDate: month ? `${month}-01` : req.businessDate || kampalaDate(),
-    });
+      queryable: client,
+      });
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['monthly-profit', 'accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today'],
+        payload: { source: 'monthly-expense', expenseId: result.rows[0].id },
+        eventKey: `monthly-expense:${month}:${category}`,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
 
     res.status(201).json({ ...result.rows[0], journal_entry: journal.reference });
   } catch (err) {
@@ -302,7 +461,23 @@ router.post('/monthly-expenses', async (req, res) => {
 
 router.delete('/monthly-expenses/:id', async (req, res) => {
   try {
-    await pool.query(`DELETE FROM monthly_expenses WHERE id = $1`, [req.params.id]);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`DELETE FROM monthly_expenses WHERE id = $1`, [req.params.id]);
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['monthly-profit', 'accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today'],
+        payload: { source: 'monthly-expense-delete', expenseId: req.params.id },
+        eventKey: `monthly-expense-delete:${req.params.id}`,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -312,10 +487,15 @@ router.delete('/monthly-expenses/:id', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // 6. SETTLE CREDIT
 // ─────────────────────────────────────────────────────────────────────────────
-router.patch('/credits/:id/settle', async (req, res) => {
+router.patch('/credits/:id/settle', requireCashier, async (req, res) => {
   const { id } = req.params;
-  const { amount_paid, method, transaction_id, settled_by, settlement_status = 'Pending' } = req.body;
+  const { amount_paid, method, transaction_id, settlement_status = 'Pending' } = req.body;
+  const transactionId = String(transaction_id || '').trim();
+  const settledBy = req.cashier.name;
 
+  if (String(method || '').startsWith('Momo-') && !isMomoTransactionIdLastFour(transactionId)) {
+    return res.status(400).json({ error: 'Enter the last 4 digits of the mobile money transaction ID.' });
+  }
   const paidAmt = Number(amount_paid);
   if (!Number.isFinite(paidAmt) || paidAmt <= 0) {
     return res.status(400).json({ error: 'Valid amount_paid is required' });
@@ -374,14 +554,14 @@ router.patch('/credits/:id/settle', async (req, res) => {
                            END,
            updated_at    = NOW()
        WHERE id = $7`,
-      [newAmountPaid, remainingBalance, newStatus, method, transaction_id || null, settled_by, id]
+      [newAmountPaid, remainingBalance, newStatus, method, transactionId || null, settledBy, id]
     );
 
     const settlementRes = await client.query(
-      `INSERT INTO credit_settlements (credit_id, amount_paid, method, transaction_id, settled_by, business_date)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO credit_settlements (credit_id, amount_paid, method, transaction_id, settled_by, settled_by_staff_id, business_date)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id`,
-      [id, paidAmt, method, transaction_id || null, settled_by, req.businessDate || kampalaDate()]
+      [id, paidAmt, method, transactionId || null, settledBy, req.cashier.id, req.businessDate || kampalaDate()]
     );
 
     await createReceivableSettlementJournalEntry({
@@ -389,7 +569,8 @@ router.patch('/credits/:id/settle', async (req, res) => {
       paymentMethod: method,
       settlementStatus: settlement_status,
       sourceTransaction: `credit_settlement:${settlementRes.rows[0].id}`,
-      postedBy: settled_by || 'Cashier',
+      postedBy: settledBy,
+      postedByStaffId: req.cashier.id,
       entryDate: req.businessDate || kampalaDate(),
       queryable: client,
     });
@@ -424,11 +605,26 @@ router.patch('/credits/:id/settle', async (req, res) => {
       `, [today, paidAmt]);
     }
 
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary', 'credits', 'cashier-queue'],
+      payload: { source: 'credit-settlement', creditId: id, businessDate: today },
+      eventKey: `credit-settlement:${settlementRes.rows[0].id}`,
+    });
     await client.query('COMMIT');
+    await invalidateCacheGroups([
+      'daily-summary',
+      'accountant-today',
+      'monthly-profit',
+      'accounting-reports',
+      'historical-summary',
+      'credits',
+      'cashier-queue',
+    ]);
 
     await logActivity(pool, {
       type:    'CREDIT_SETTLEMENT',
-      actor:   settled_by,
+      actor:   settledBy,
       role:    'CASHIER',
       message: `Credit settlement: UGX ${Number(amount_paid).toLocaleString()} via ${method} for ${credit.client_name}`,
     });
@@ -464,34 +660,61 @@ router.get('/monthly-profit', async (req, res) => {
   console.log(`🔵 Monthly profit requested for: ${month}`);
 
   try {
-    const financials = await getMonthlyFinancials(pool, month);
-    const marginPct = financials.totalCollected > 0
-      ? ((financials.currentCash / financials.totalCollected) * 100).toFixed(1)
-      : '0';
-
-    res.json({
-      month,
-      ...financials,
-      sales: {
-        from_paid_orders:          financials.grossSales,
-        from_credit_settlements:   financials.creditSettlements,
-        total_gross:               financials.grossSales,
-        total_collected:           financials.totalCollected,
-        cash:                      financials.salesBreakdown.cash,
-        card:                      financials.salesBreakdown.card,
-        mobile_money:              financials.salesBreakdown.mtn + financials.salesBreakdown.airtel,
-        order_count:               financials.orderCount,
-        settlement_count:          financials.settlementCount,
-      },
-      costs: {
-        petty_out:   financials.pettyOut,
-        fixed_total: financials.fixedTotal,
-        fixed_items: financials.fixedItems,
-        total:       financials.expenses,
-      },
-      net_profit:  financials.currentCash,
-      margin_pct:  marginPct,
+    const key = buildCacheKey({
+      resource: 'summaries-monthly-profit-v2',
+      businessDate: req.businessDate || kampalaDate(),
+      authorization: authorizationContext(req),
+      filters: { month },
     });
+    const response = await getOrLoad({
+      key,
+      ttlSeconds: 300,
+      groups: ['monthly-profit', 'daily-summary', 'accounting-reports'],
+      load: async () => {
+        const [financials, targetResult] = await Promise.all([
+          getMonthlyFinancials(pool, month),
+          pool.query(
+            `SELECT revenue_goal FROM business_targets WHERE month_key = $1`,
+            [month]
+          ),
+        ]);
+        const target = Number(targetResult.rows[0]?.revenue_goal) || 7000000;
+        const percentage = target > 0
+          ? Math.min(Number(((financials.grossSales / target) * 100).toFixed(2)), 100)
+          : 0;
+        const remaining = Math.max(target - financials.grossSales, 0);
+        const marginPct = financials.totalCollected > 0
+          ? ((financials.currentCash / financials.totalCollected) * 100).toFixed(1)
+          : '0';
+        return {
+          month,
+          target,
+          percentage,
+          remaining,
+          ...financials,
+          sales: {
+            from_paid_orders:          financials.grossSales,
+            from_credit_settlements:   financials.creditSettlements,
+            total_gross:               financials.grossSales,
+            total_collected:           financials.totalCollected,
+            cash:                      financials.salesBreakdown.cash,
+            card:                      financials.salesBreakdown.card,
+            mobile_money:              financials.salesBreakdown.mtn + financials.salesBreakdown.airtel,
+            order_count:               financials.orderCount,
+            settlement_count:          financials.settlementCount,
+          },
+          costs: {
+            petty_out:   financials.pettyOut,
+            fixed_total: financials.fixedTotal,
+            fixed_items: financials.fixedItems,
+            total:       financials.expenses,
+          },
+          net_profit:  financials.currentCash,
+          margin_pct:  marginPct,
+        };
+      },
+    });
+    res.json(response);
   } catch (err) {
     console.error('Monthly profit error:', err.message);
     res.status(500).json({ error: err.message });

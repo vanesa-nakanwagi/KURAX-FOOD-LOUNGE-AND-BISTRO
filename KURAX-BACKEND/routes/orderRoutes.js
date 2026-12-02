@@ -9,7 +9,11 @@ import {
 } from '../helpers/recipeConsumption.js';
 import { updateDailySummary } from '../helpers/summaryHelper.js';
 import { buildOpenShiftOrderClause } from '../helpers/shiftVisibility.js';
-import { buildSalesRevenueBreakdown, createSalesJournalEntry } from '../helpers/accounting.js';
+import {
+  buildSalesRevenueBreakdown,
+  createReceivableSettlementJournalEntry,
+  createSalesJournalEntry,
+} from '../helpers/accounting.js';
 import { createJournalEntry } from '../helpers/accounting.js';
 import notificationService from '../helpers/notificationService.js';
 import { buildStationOrderNotifications } from '../helpers/stationOrderNotifications.js';
@@ -23,13 +27,18 @@ import {
   getOrderItemUnitStates,
   getOrderItemWaivedAmount,
   getOrderPayableTotal,
+  markOrderItemPaidAfterComplimentaryConfirmation,
 } from '../helpers/complimentaryItems.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
+import { invalidateCacheGroups } from '../utils/cache.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 import logActivity from '../utils/logsActivity.js';
 import { getOrderItemsTotal, snapshotMenuPromotions } from '../helpers/menuPromotions.js';
-import { snapshotDrinkServing } from '../helpers/drinkServing.js';
+import { snapshotConfiguredDrinkServing } from '../helpers/drinkServing.js';
 import { getMenuInventoryMatchFields } from '../helpers/menuInventoryMatch.js';
 import { getLiveBusinessDate } from '../helpers/businessDateFormat.js';
+import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
+import requireCashier from '../middleware/cashierAuth.js';
 
 const router = express.Router();
 
@@ -126,6 +135,35 @@ router.get('/', async (req, res) => {
     const orderDate = req.query.date;
     if (staffId !== undefined && (!/^\d+$/.test(String(staffId)) || Number(staffId) <= 0)) {
       return res.status(400).json({ error: 'staff_id must be a positive integer.' });
+    }
+    if (staffId !== undefined) {
+      const token = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice('Bearer '.length).trim()
+        : '';
+      if (!token) return res.status(401).json({ error: 'Sign in to load your staff orders.' });
+
+      let session;
+      try {
+        session = readSessionToken(token);
+      } catch {
+        return res.status(401).json({ error: 'Staff session is invalid or has expired.' });
+      }
+
+      const role = String(session.role || '').toUpperCase();
+      if (session.scope !== 'restaurant'
+        || !['WAITER', 'MANAGER', 'SUPERVISOR'].includes(role)
+        || Number(session.id) !== Number(staffId)) {
+        return res.status(403).json({ error: 'You can only load orders belonging to your own staff account.' });
+      }
+
+      const actorResult = await pool.query(
+        'SELECT id, role, is_active FROM public.staff WHERE id = $1',
+        [session.id]
+      );
+      const actor = actorResult.rows[0];
+      if (!actor || actor.is_active === false || String(actor.role || '').toUpperCase() !== role) {
+        return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
+      }
     }
     if (orderDate !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(String(orderDate))) {
       return res.status(400).json({ error: 'date must use YYYY-MM-DD format.' });
@@ -499,25 +537,27 @@ router.post('/', async (req, res) => {
           : item
       ))
       : items;
-    const itemNames = Array.isArray(submittedItems)
-      ? submittedItems.map((item) => String(item?.name || '').trim().toLowerCase()).filter(Boolean)
-      : [];
     const itemIds = Array.isArray(submittedItems)
-      ? submittedItems.map((item) => Number(item?.id)).filter((value) => Number.isInteger(value) && value > 0)
+      ? submittedItems.map((item) => Number(item?.menu_item_id ?? item?.id)).filter((value) => Number.isInteger(value) && value > 0)
       : [];
-    const catalogResult = itemNames.length || itemIds.length
+    const catalogNames = Array.isArray(submittedItems)
+      ? submittedItems.map((item) => String(item?.menu_name || item?.name || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+    const catalogResult = catalogNames.length || itemIds.length
       ? await pool.query(
         `SELECT menus.id, menus.name, menus.price, menus.category, menus.station, menus.promotion_enabled, menus.promotion_discount_type,
                 promotion_discount_value, promotion_discount_percent,
-                promotion_starts_at, promotion_ends_at, menus.bottle_volume_ml, menus.inventory_item_id
+                promotion_starts_at, promotion_ends_at, menus.bottle_volume_ml, menus.inventory_item_id,
+                menus.shot_inventory_item_id, menus.shot_volume_ml, menus.shot_price,
+                menus.wine_inventory_item_id, menus.wine_glass_volume_ml, menus.wine_glass_price
          FROM public.menus AS menus
          WHERE menus.id = ANY($1::int[]) OR LOWER(TRIM(menus.name)) = ANY($2::text[])`,
-        [itemIds, itemNames]
+        [itemIds, catalogNames]
       )
       : { rows: [] };
     const inventoryResult = catalogResult.rows.length
       ? await pool.query(
-        `SELECT id, item_name, current_quantity, is_active
+        `SELECT id, item_name, category, station, unit, current_quantity, is_active
          FROM public.inventory_items
          WHERE is_active IS TRUE`
       )
@@ -528,15 +568,18 @@ router.post('/', async (req, res) => {
     }));
     const promotedItems = snapshotMenuPromotions(submittedItems, catalogItems);
     const orderItems = promotedItems.map((item) => {
+      const sourceMenuId = Number(item?.menu_item_id ?? item?.id);
       const catalogItem = catalogItems.find((menu) => (
-        (item?.id != null && Number(menu.id) === Number(item.id))
+        (Number.isInteger(sourceMenuId) && Number(menu.id) === sourceMenuId)
+        || (item?.menu_name && String(menu.name).trim().toLowerCase() === String(item.menu_name).trim().toLowerCase())
         || (item?.name && String(menu.name).trim().toLowerCase() === String(item.name).trim().toLowerCase())
       ));
-      return snapshotDrinkServing(item, catalogItem);
+      return snapshotConfiguredDrinkServing(item, catalogItem, inventoryResult.rows);
     });
     const invalidServing = orderItems.find((item) => item?._invalidDrinkServing);
     if (invalidServing) {
-      return res.status(400).json({ error: invalidServing._invalidDrinkServing });
+      return res.status(invalidServing._insufficientServingStock ? 409 : 400)
+        .json({ error: invalidServing._invalidDrinkServing });
     }
     const serverTotal = Array.isArray(orderItems) ? getOrderItemsTotal(orderItems) : Number(total);
 
@@ -827,7 +870,14 @@ router.post('/void-item', async (req, res) => {
       `UPDATE orders SET items = $1 WHERE id = $2`,
       [JSON.stringify(updatedItems), order_id]
     );
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['orders', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'order-update', orderId: order_id },
+      eventKey: `order-update:${order_id}`,
+    });
     await client.query('COMMIT');
+    await invalidateCacheGroups(['orders', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary']);
     transactionOpen = false;
     client.release();
     clientReleased = true;
@@ -1026,7 +1076,14 @@ router.patch('/:id/items/:itemIndex/serve', async (req, res) => {
       'UPDATE orders SET items = $1, status = $2, updated_at = NOW() WHERE id = $3 RETURNING *',
       [JSON.stringify(items), nextStatus, orderId]
     );
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['orders', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'order-status-update', orderId },
+      eventKey: `order-status-update:${orderId}:${nextStatus}`,
+    });
     await client.query('COMMIT');
+    await invalidateCacheGroups(['orders', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary']);
     try {
       const consumption = await consumeSoldOrderItems({
         orderId,
@@ -1112,6 +1169,7 @@ router.patch('/:id/items/:itemIndex/complimentary', authenticateComplimentarySta
       [JSON.stringify(items), orderId]
     );
     await client.query('COMMIT');
+    await invalidateCacheGroups(['orders', 'cashier-queue']);
     await logActivity(pool, {
       type: 'ORDER_ITEM_COMPLIMENTARY_REQUESTED',
       actor: actor.name,
@@ -1247,6 +1305,7 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
         [actor.id, reviewNote || null, requestId]
       );
       await client.query('COMMIT');
+      await invalidateCacheGroups(['orders', 'cashier-queue']);
       await logActivity(pool, {
         type: 'COMPLIMENTARY_CORRECTION_REJECTED',
         actor: actor.name,
@@ -1289,10 +1348,16 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
       (getOrderItemPayableAmount(updatedItem) - previousPaid + Number.EPSILON) * 100
     ) / 100);
     const paymentMethod = String(req.body?.paymentMethod || '');
+    const transactionId = String(req.body?.transaction_id || '').trim();
     const allowedPaymentMethods = ['Cash', 'Card', 'Momo-MTN', 'Momo-Airtel'];
     if (paymentAmount > 0 && !allowedPaymentMethods.includes(paymentMethod)) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Choose a valid payment method for the remaining item balance.' });
+    }
+    if (paymentAmount > 0 && paymentMethod.startsWith('Momo-')
+      && !isMomoTransactionIdLastFour(transactionId)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Enter the last 4 digits of the mobile money transaction ID.' });
     }
     if (item._rowPaid === true && item.paidAmount === undefined) {
       updatedItem.paidAmount = previousPaid;
@@ -1372,9 +1437,16 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
       });
     }
 
+    const settledAt = new Date();
+    updatedItem = markOrderItemPaidAfterComplimentaryConfirmation(updatedItem, {
+      amount: paymentAmount,
+      paymentMethod,
+      transactionId,
+      paidAt: settledAt.toISOString(),
+    });
+
     let cashierQueueId = null;
     if (paymentAmount > 0) {
-      updatedItem.paymentRequested = true;
       const queueItem = {
         ...updatedItem,
         _orderId: order.id,
@@ -1382,9 +1454,11 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
       };
       const queueResult = await client.query(
         `INSERT INTO public.cashier_queue
-           (order_ids, table_name, label, method, amount, is_item, item,
-            requested_by, staff_id, status, created_at, business_date)
-         VALUES ($1::jsonb, $2, $3, $4, $5, true, $6::jsonb, $7, $8, 'Pending', NOW(), $9::date)
+           (order_ids, table_name, label, method, amount, payment_details, is_item, item,
+            requested_by, staff_id, status, confirmed_by, confirmed_by_staff_id,
+            confirmed_at, transaction_id, created_at, business_date)
+         VALUES ($1::jsonb, $2, $3, $4, $5, $6::jsonb, true, $7::jsonb,
+                 $8, $9, 'Confirmed', $10, $11, $12, $13, NOW(), $14::date)
          RETURNING id`,
         [
           JSON.stringify([order.id]),
@@ -1392,13 +1466,41 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
           queueItem.name || 'Order item',
           paymentMethod,
           paymentAmount,
+          JSON.stringify([{ method: paymentMethod, amount: paymentAmount, transaction_id: transactionId || null }]),
           JSON.stringify(queueItem),
           correction.requester_name || 'Staff',
           order.staff_id || correction.requested_by,
+          actor.name,
+          actor.id,
+          settledAt,
+          transactionId || null,
           req.businessDate,
         ]
       );
       cashierQueueId = queueResult.rows[0].id;
+      if (postedOrder) {
+        await createReceivableSettlementJournalEntry({
+          amount: paymentAmount,
+          paymentMethod,
+          sourceTransaction: `cashier_queue:${cashierQueueId}`,
+          postedBy: actor.name,
+          postedByStaffId: actor.id,
+          entryDate: req.businessDate,
+          queryable: client,
+        });
+      } else {
+        await createSalesJournalEntry({
+          amount: paymentAmount,
+          paymentMethod,
+          revenueBreakdown: buildSalesRevenueBreakdown([updatedItem], paymentAmount),
+          description: `Cashier complimentary item payment · Order #${order.id} · ${item.name}`,
+          sourceTransaction: `cashier_queue:${cashierQueueId}`,
+          postedBy: actor.name,
+          postedByStaffId: actor.id,
+          entryDate: req.businessDate,
+          queryable: client,
+        });
+      }
     }
     items[correction.order_item_index] = updatedItem;
     await client.query(
@@ -1413,11 +1515,31 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
       [actor.id, reviewNote || null, requestId]
     );
     await client.query('COMMIT');
+    if (paymentAmount > 0) {
+      await updateDailySummary({
+        amount: paymentAmount,
+        grossAmount: postedOrder ? 0 : paymentAmount,
+        method: paymentMethod,
+        date: req.businessDate,
+        orderCount: 0,
+      });
+    }
+    try {
+      await consumeSoldOrderItems({
+        orderId: order.id,
+        items: [updatedItem],
+        businessDate: req.businessDate,
+        createdBy: actor.name,
+      });
+    } catch (error) {
+      console.error(`Recipe consumption failed for complimentary order #${order.id}:`, error.message);
+    }
+    await invalidateCacheGroups(['orders', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary']);
     await logActivity(pool, {
       type: 'ORDER_ITEM_COMPLIMENTARY_APPLIED',
       actor: actor.name,
       role: actor.role,
-      message: `Complimentary correction #${requestId} approved for Order #${order.id}`,
+      message: `Complimentary correction #${requestId} confirmed for Order #${order.id}`,
       meta: {
         correction_id: requestId,
         order_id: order.id,
@@ -1427,7 +1549,22 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
         review_note: reviewNote || null,
       },
     });
-    return res.json({ success: true, status: 'Approved', item: updatedItem, cashier_queue_id: cashierQueueId });
+    return res.json({
+      success: true,
+      status: 'Approved',
+      item: updatedItem,
+      cashier_queue_id: cashierQueueId,
+      reference: cashierQueueId ? `COMP-PAY-${cashierQueueId}` : `COMP-${requestId}`,
+      confirmed_at: settledAt.toISOString(),
+      original_amount: getOrderItemOriginalAmount(item),
+      waived_amount: updatedItem.complimentaryWaivedAmount,
+      payment_amount: paymentAmount,
+      total_paid: getOrderItemPaidAmount(updatedItem),
+      balance: Math.max(0, getOrderItemPayableAmount(updatedItem) - getOrderItemPaidAmount(updatedItem)),
+      payment_method: paymentAmount > 0 ? paymentMethod : 'Complimentary',
+      transaction_id: paymentAmount > 0 ? transactionId || null : null,
+      confirmed_by: actor.name,
+    });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     console.error('Review complimentary correction error:', error);
@@ -1440,9 +1577,9 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /api/orders/:id/pay - Mark order as paid (ONLY THIS AFFECTS REVENUE)
 // ─────────────────────────────────────────────────────────────────────────────
-router.patch('/:id/pay', async (req, res) => {
+router.patch('/:id/pay', requireCashier, async (req, res) => {
   const { id } = req.params;
-  const { status = 'Paid', payment_method } = req.body;
+  const { payment_method } = req.body;
  
   if (!payment_method) {
     return res.status(400).json({ error: 'payment_method is required' });
@@ -1483,15 +1620,13 @@ router.patch('/:id/pay', async (req, res) => {
     }
 
     const result = await pool.query(
-      `UPDATE orders 
-       SET status = $1, 
-           payment_method = $2, 
-           is_paid = true, 
+      `UPDATE orders
+       SET payment_method = $1,
            paid_at = NOW(),
            updated_at = NOW()
-       WHERE id = $3 
+       WHERE id = $2
        RETURNING *`,
-      [status, payment_method, id]
+      [payment_method, id]
     );
  
     if (result.rows.length === 0) {
@@ -1556,13 +1691,97 @@ router.patch('/:id/pay', async (req, res) => {
       && item.voidProcessed !== true
     );
  
-    await pool.query(
-      `UPDATE orders SET items = $1 WHERE id = $2`,
-      [JSON.stringify(updatedItems), id]
-    );
+    const hasOutstandingBalance = updatedItems.some((item) => (
+      item.status !== 'VOIDED'
+      && item.voidProcessed !== true
+      && getOrderItemPayableAmount(item) - getOrderItemPaidAmount(item) > 0.01
+    ));
+    const hasNewServingSale = updatedItems.some((item, index) => (
+      item.serving_type
+      && item._rowPaid === true
+      && items[index]?._rowPaid !== true
+      && getOrderItemPayableAmount(item) > 0
+    ));
+    let finalizedOrder;
+    if (hasNewServingSale) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const servingItems = updatedItems.map((item, index) => (
+          item.serving_type && item._rowPaid === true && items[index]?._rowPaid !== true
+            ? item
+            : { ...item, _rowPaid: false, _approvedUnitSale: false, _approvedCreditSale: false, complimentary: false, served: false }
+        ));
+        const consumption = await consumeSoldOrderItems({
+          orderId: id,
+          items: servingItems,
+          businessDate: req.businessDate,
+          createdBy: req.cashier.name,
+          queryable: client,
+        });
+        const failedConsumption = consumption.find((entry) => ![
+          'CONSUMED',
+          'CONSUMED_COST_REVIEW',
+          'ALREADY_CONSUMED',
+        ].includes(entry.status));
+        if (failedConsumption) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            error: failedConsumption.status === 'INSUFFICIENT_STOCK'
+              ? `Not enough ${failedConsumption.ingredient || 'bottle stock'} to complete this sale.`
+              : failedConsumption.message || 'Could not deduct the configured serving from inventory.',
+          });
+        }
+        finalizedOrder = await client.query(
+          `UPDATE orders
+           SET items = $1::jsonb,
+               status = $2,
+               is_paid = $3,
+               payment_confirmed = $3,
+               updated_at = NOW()
+           WHERE id = $4
+           RETURNING *`,
+          [
+            JSON.stringify(updatedItems),
+            hasOutstandingBalance ? (order.status || 'Served') : 'Paid',
+            !hasOutstandingBalance,
+            id,
+          ]
+        );
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+    } else {
+      finalizedOrder = await pool.query(
+        `UPDATE orders
+         SET items = $1::jsonb,
+             status = $2,
+             is_paid = $3,
+             payment_confirmed = $3,
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *`,
+        [
+          JSON.stringify(updatedItems),
+          hasOutstandingBalance ? (order.status || 'Served') : 'Paid',
+          !hasOutstandingBalance,
+          id,
+        ]
+      );
+    }
+    if (finalizedOrder.rows[0]) Object.assign(updatedOrder, finalizedOrder.rows[0]);
 
     try {
-      const consumption = await consumeSoldOrderItems({ orderId: id, items: updatedItems, businessDate: req.businessDate, createdBy: 'Cashier' });
+      const consumption = await consumeSoldOrderItems({
+        orderId: id,
+        items: updatedItems,
+        businessDate: req.businessDate,
+        createdBy: req.cashier.name,
+      });
       for (const entry of consumption.filter((record) => !['CONSUMED', 'CONSUMED_COST_REVIEW', 'ALREADY_CONSUMED'].includes(record.status))) {
         console.warn(`Recipe consumption ${entry.status} for order #${id}: ${entry.order_item}`);
       }
@@ -1604,9 +1823,10 @@ router.patch('/:id/pay', async (req, res) => {
  
     if (paidNow > 0) {
       const cashierEntry = await pool.query(
-        `INSERT INTO cashier_queue 
-             (order_ids, table_name, label, method, amount, status, requested_by, staff_id, confirmed_by, confirmed_at, created_at, business_date)
-           VALUES ($1, $2, $3, $4, $5, 'Confirmed', $6, $7, 'Cashier', NOW(), NOW(), $8::date)
+        `INSERT INTO cashier_queue
+             (order_ids, table_name, label, method, amount, status, requested_by, staff_id,
+              confirmed_by, confirmed_by_staff_id, confirmed_at, created_at, business_date)
+           VALUES ($1, $2, $3, $4, $5, 'Confirmed', $6, $7, $8, $9, NOW(), NOW(), $10::date)
          RETURNING id`,
         [
           JSON.stringify([updatedOrder.id]),
@@ -1616,6 +1836,8 @@ router.patch('/:id/pay', async (req, res) => {
           paidNow,
           updatedOrder.staff_name || null,
           updatedOrder.staff_id || null,
+          req.cashier.name,
+          req.cashier.id,
           req.businessDate,
         ]
       );
@@ -1625,17 +1847,18 @@ router.patch('/:id/pay', async (req, res) => {
         revenueBreakdown: buildSalesRevenueBreakdown(newlyPaidItems, paidNow),
         description: `Order payment · ${updatedOrder.table_name || 'WALK-IN'}`,
         sourceTransaction: `cashier_queue:${cashierEntry.rows[0].id}`,
-        postedBy: 'Cashier',
+        postedBy: req.cashier.name,
+        postedByStaffId: req.cashier.id,
         entryDate: req.businessDate,
       });
     }
  
     await logActivity(pool, {
       type: 'PAYMENT_CONFIRMED',
-      actor: 'Cashier',
+      actor: req.cashier.name,
       role: 'CASHIER',
       message: `Order #${id} (${updatedOrder.table_name}) paid via ${payment_method} - UGX ${paidNow.toLocaleString()}`,
-      meta: { order_id: id, amount: paidNow, method: payment_method }
+      meta: { order_id: id, amount: paidNow, method: payment_method, cashier_id: req.cashier.id }
     });
  
     res.json({
@@ -1924,7 +2147,8 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
       [approved_by || 'Accountant', id]
     );
     await client.query('COMMIT');
-    
+    await invalidateCacheGroups(['orders', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary']);
+
     await logActivity(pool, {
       type: 'VOID_APPROVED',
       actor: approved_by || 'Accountant',

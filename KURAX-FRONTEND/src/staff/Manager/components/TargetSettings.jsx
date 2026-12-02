@@ -161,6 +161,12 @@ export default function TargetSettings() {
     cash_on_counter: 0,
   });
   const [loadingTarget, setLoadingTarget] = useState(true);
+  const [chartPeriodMode, setChartPeriodMode] = useState("month");
+  const [selectedChartDay, setSelectedChartDay] = useState(() => getKampalaDate());
+  const [dailyChartProgress, setDailyChartProgress] = useState(null);
+  const [dailyChartLoading, setDailyChartLoading] = useState(false);
+  const [dailyChartError, setDailyChartError] = useState("");
+  const [chartRefreshKey, setChartRefreshKey] = useState(0);
   
   // --- Petty Cash ---
   const [pettyCashData, setPettyCashData] = useState({ total_out: 0 });
@@ -240,6 +246,7 @@ export default function TargetSettings() {
         setEditTargetValue("");
         if (refreshData) refreshData();
         fetchTargetProgress();
+        setChartRefreshKey(value => value + 1);
       } else {
         const err = await res.json();
         alert(err.error || "Failed to update target");
@@ -286,6 +293,7 @@ export default function TargetSettings() {
         if (JSON.parse(event.data).type === "PETTY") {
           fetchPettyCashForDate(reportDate);
           fetchTargetProgress();
+          setChartRefreshKey(value => value + 1);
         }
       } catch {}
     };
@@ -327,6 +335,40 @@ export default function TargetSettings() {
   useEffect(() => {
     fetchTargetProgress();
   }, [fetchTargetProgress]);
+
+  useEffect(() => {
+    if (chartPeriodMode !== "day") {
+      setDailyChartProgress(null);
+      setDailyChartError("");
+      setDailyChartLoading(false);
+      return undefined;
+    }
+
+    let active = true;
+    const fetchDailyChart = async () => {
+      setDailyChartProgress(null);
+      setDailyChartError("");
+      setDailyChartLoading(true);
+      try {
+        const response = await fetch(
+          `${API_URL}/api/manager/target-progress?day=${encodeURIComponent(selectedChartDay)}`
+        );
+        if (!response.ok) throw new Error(`Daily financial summary request failed (${response.status}).`);
+        const data = await response.json();
+        if (active) setDailyChartProgress(data);
+      } catch (requestError) {
+        console.error("Failed to load manager daily financial chart:", requestError);
+        if (active) setDailyChartError("Unable to load the daily financial chart.");
+      } finally {
+        if (active) setDailyChartLoading(false);
+      }
+    };
+
+    fetchDailyChart();
+    return () => {
+      active = false;
+    };
+  }, [chartPeriodMode, selectedChartDay, chartRefreshKey]);
 
   useEffect(() => {
     fetchPettyCashForDate(reportDate);
@@ -536,6 +578,7 @@ export default function TargetSettings() {
   const handleRetry = () => {
     setError(null);
     fetchTargetProgress();
+    setChartRefreshKey(value => value + 1);
     fetchCreditsForPeriod();
     fetchPettyCashForDate(reportDate);
     fetchCreditSettlementsForPeriod();
@@ -545,6 +588,7 @@ export default function TargetSettings() {
   const mutedClass = isDark ? "text-zinc-500" : "text-zinc-400";
 
   const monthlyProgressPercent = Number(targetProgress.percentage) || 0;
+  const chartProgress = chartPeriodMode === "day" ? dailyChartProgress : targetProgress;
 
   return (
     <div className={`p-4 md:p-8 min-h-screen font-[Outfit] transition-colors duration-300 ${isDark ? 'bg-black text-white' : 'bg-zinc-50 text-zinc-900'}`}>
@@ -614,19 +658,39 @@ export default function TargetSettings() {
 
         {/* TWO COLUMN LAYOUT */}
         <div className="grid grid-cols-1 gap-6">
-          <MonthlyFinancialBreakdown
-            month={targetMonth}
-            target={targetProgress.target}
-            grossSales={targetProgress.grossSales}
-            complimentaryPaid={targetProgress.complimentaryPaid}
-            complimentaryWaived={targetProgress.complimentaryWaived}
-            creditSettlements={targetProgress.creditSettlements}
-            expenses={targetProgress.expenses}
-            currentCash={targetProgress.currentCash}
-            remaining={targetProgress.remaining}
-            percentage={monthlyProgressPercent}
-            isDark={isDark}
-          />
+          {chartPeriodMode === "day" && dailyChartLoading ? (
+            <div className={`rounded-2xl border p-8 text-center text-sm font-bold ${isDark ? "border-white/10 bg-zinc-900 text-zinc-400" : "border-gray-200 bg-white text-gray-500"}`}>
+              Loading daily financial chart...
+            </div>
+          ) : chartPeriodMode === "day" && dailyChartError ? (
+            <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
+              {dailyChartError}
+            </div>
+          ) : chartProgress ? (
+            <MonthlyFinancialBreakdown
+              month={targetMonth}
+              target={chartProgress.target}
+              grossSales={chartProgress.grossSales}
+              collectedSales={chartProgress.collectedSales}
+              outstandingBalance={chartProgress.outstandingBalance}
+              voidedSales={chartProgress.voidedSales}
+              cancelledSales={chartProgress.cancelledSales}
+              salesBreakdown={chartProgress.salesBreakdown}
+              settlementBreakdown={chartProgress.settlementBreakdown}
+              complimentaryPaid={chartProgress.complimentaryPaid}
+              complimentaryWaived={chartProgress.complimentaryWaived}
+              creditSettlements={chartProgress.creditSettlements}
+              expenses={chartProgress.expenses}
+              currentCash={chartProgress.currentCash}
+              remaining={chartProgress.remaining}
+              percentage={chartProgress.percentage}
+              isDark={isDark}
+              periodMode={chartPeriodMode}
+              selectedDate={selectedChartDay}
+              onPeriodModeChange={setChartPeriodMode}
+              onSelectedDateChange={setSelectedChartDay}
+            />
+          ) : null}
         </div>
 
         {/* Report section */}

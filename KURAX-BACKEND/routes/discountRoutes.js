@@ -10,6 +10,7 @@ import {
 } from '../helpers/specialBillDiscounts.js';
 import { roundMoney } from '../helpers/menuPromotions.js';
 import logActivity from '../utils/logsActivity.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 
 const router = express.Router();
 const cashierRoles = new Set(['CASHIER']);
@@ -321,6 +322,12 @@ router.post('/cashier-queue/:id', requireDiscountRole(cashierRoles), async (req,
       transactionOpen = false;
       return res.status(409).json({ error: 'The cashier payment is no longer pending.' });
     }
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['cashier-queue', 'orders', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'special-bill-discount', queueId },
+      eventKey: `special-bill-discount:${queueId}`,
+    });
     await client.query('COMMIT');
     transactionOpen = false;
 

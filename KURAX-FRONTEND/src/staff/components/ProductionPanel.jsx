@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FileSpreadsheet, FileText, LogOut, RefreshCw, X } from 'lucide-react';
-import jsPDF from 'jspdf';
 import API_URL from '../../config/api';
+import { downloadReportPdf } from '../reportExport';
 
 const STATION_LABELS = { kitchen: 'Kitchen', bar: 'Bar', barista: 'Barista' };
 
@@ -142,28 +142,57 @@ export default function ProductionPanel({ station, user, onClose }) {
   }
 
   function downloadPdf() {
-    const documentPdf = new jsPDF();
-    documentPdf.setFontSize(16);
-    documentPdf.text(`${stationName} production history`, 14, 18);
-    documentPdf.setFontSize(9);
-    documentPdf.text(`${periodDates(period, from, to).join(' to ')} · ${user?.name || 'Staff'}`, 14, 25);
-    documentPdf.text(`Claimed production value: ${formatMoney(history.totals?.production_value)} · Voided total: ${formatMoney(history.totals?.voided_total)}`, 14, 31);
-    let y = 40;
-    ownHistory.forEach(item => {
-      const itemValue = item.item_price == null ? 'Price not recorded' : formatMoney(Number(item.item_price) * Number(item.quantity || 0));
+    const [startDate, endDate] = periodDates(period, from, to);
+    const formatDateTime = value => value ? new Date(value).toLocaleString() : '-';
+    const columns = [
+      'Order / table',
+      'Item / notes',
+      'Claimed by',
+      'Unit price',
+      'Production value',
+      'Voided total',
+      'Qty',
+      'Completed',
+      'Status',
+      'Claimed at',
+      'Started / completed',
+    ];
+    const rows = ownHistory.map(item => {
+      const quantity = Number(item.quantity || 0);
+      const lineValue = item.item_price == null ? 'Not recorded' : formatMoney(Number(item.item_price) * quantity);
       const voidedValue = item.status === 'Voided' && item.item_price != null
-        ? ` · Voided total ${formatMoney(Number(item.item_price) * Number(item.quantity || 0))}`
-        : '';
-      const detail = `Order #${item.order_id} · Table ${item.table_name || '-'} · ${item.item_name} × ${item.quantity} · ${formatMoney(item.item_price)} each · Claimed value ${itemValue} · Claimed by ${item.claimed_by || item.staff_name || 'Unclaimed'} · ${item.completed_quantity} completed · ${item.status}${voidedValue}${item.item_notes ? ` · Notes: ${item.item_notes}` : ''}`;
-      const lines = documentPdf.splitTextToSize(detail, 180);
-      if (y + lines.length * 5 > 280) {
-        documentPdf.addPage();
-        y = 18;
-      }
-      documentPdf.text(lines, 14, y);
-      y += lines.length * 5 + 3;
+        ? formatMoney(Number(item.item_price) * quantity)
+        : '-';
+      return [
+        `#${item.order_id} · ${item.table_name || '-'}`,
+        [item.item_name, item.item_notes].filter(Boolean).join('\n'),
+        item.claimed_by || item.staff_name || 'Unclaimed',
+        item.item_price == null ? 'Not recorded' : formatMoney(item.item_price),
+        lineValue,
+        voidedValue,
+        quantity,
+        Number(item.completed_quantity || 0),
+        item.status,
+        formatDateTime(item.claimed_at),
+        `Started: ${formatDateTime(item.started_at)}\nCompleted: ${formatDateTime(item.completed_at)}`,
+      ];
     });
-    documentPdf.save(`${station}-production-${periodDates(period, from, to).join('-to-')}.pdf`);
+
+    downloadReportPdf({
+      filename: `${station}-production-${startDate}-to-${endDate}.pdf`,
+      title: `${stationName} production history`,
+      from: startDate,
+      to: endDate,
+      periodText: `Period: ${startDate} to ${endDate} · Staff: ${user?.name || 'Staff'}`,
+      companyName: 'Kurax Food Lounge & Bistro',
+      footerLabel: 'Production History',
+      orientation: 'landscape',
+      sections: [{
+        title: `Production value: ${formatMoney(history.totals?.production_value)} · Voided total: ${formatMoney(history.totals?.voided_total)}`,
+        columns,
+        rows,
+      }],
+    });
   }
 
   return (

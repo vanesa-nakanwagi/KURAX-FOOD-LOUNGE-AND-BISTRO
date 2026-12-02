@@ -13,11 +13,21 @@ function formatFullAmount(n) {
   return `UGX ${num.toLocaleString()}`;
 }
 
+function getLocalDate() {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
 export default function DirectorTargetView() {
   const { theme } = useTheme();
   const dark = theme === "dark";
 
   const [viewDate, setViewDate] = useState(new Date());
+  const [chartPeriodMode, setChartPeriodMode] = useState("month");
+  const [selectedDay, setSelectedDay] = useState(getLocalDate);
+  const [dailySummary, setDailySummary] = useState(null);
+  const [dailySummaryLoading, setDailySummaryLoading] = useState(false);
+  const [dailySummaryError, setDailySummaryError] = useState("");
   const monthKey = viewDate.toISOString().substring(0, 7);
   const monthLabel = viewDate.toLocaleString("default", { month: "long", year: "numeric" }).toUpperCase();
 
@@ -46,12 +56,47 @@ export default function DirectorTargetView() {
     fetchTargetSummary();
   }, [monthKey]);
 
+  useEffect(() => {
+    if (chartPeriodMode !== "day") {
+      setDailySummary(null);
+      setDailySummaryError("");
+      setDailySummaryLoading(false);
+      return undefined;
+    }
+
+    let active = true;
+    const fetchDailySummary = async () => {
+      setDailySummary(null);
+      setDailySummaryError("");
+      setDailySummaryLoading(true);
+      try {
+        const response = await fetch(
+          `${API_URL}/api/manager/target-progress?day=${encodeURIComponent(selectedDay)}`
+        );
+        if (!response.ok) throw new Error(`Daily financial summary request failed (${response.status}).`);
+        const data = await response.json();
+        if (active) setDailySummary(data);
+      } catch (error) {
+        console.error("Failed to fetch director daily financial summary:", error);
+        if (active) setDailySummaryError("Unable to load the daily financial chart.");
+      } finally {
+        if (active) setDailySummaryLoading(false);
+      }
+    };
+
+    fetchDailySummary();
+    return () => {
+      active = false;
+    };
+  }, [chartPeriodMode, selectedDay]);
+
   const monthlyTarget = Number(targetSummary.target ?? 7000000);
   const grossSales = Number(targetSummary.grossSales) || 0;
   const creditSettlements = Number(targetSummary.creditSettlements) || 0;
   const creditBalance = Number(targetSummary.creditBalance) || 0;
   const expenses = Number(targetSummary.expenses) || 0;
   const currentCash = Number(targetSummary.currentCash) || 0;
+  const chartSummary = chartPeriodMode === "day" ? dailySummary : targetSummary;
 
   const isCurrentMonth = monthKey === new Date().toISOString().substring(0, 7);
   const totalDays = new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0).getDate();
@@ -87,20 +132,40 @@ export default function DirectorTargetView() {
       </div>
 
       <div className="grid grid-cols-1 items-stretch gap-6">
-      <MonthlyFinancialBreakdown
-        month={monthKey}
-        target={monthlyTarget}
-        grossSales={grossSales}
-        complimentaryPaid={targetSummary.complimentaryPaid}
-        complimentaryWaived={targetSummary.complimentaryWaived}
-        creditSettlements={creditSettlements}
-        creditBalance={creditBalance}
-        expenses={expenses}
-        currentCash={currentCash}
-        remaining={Number(targetSummary.remaining) || 0}
-        percentage={progress}
-        isDark={dark}
-      />
+        {chartPeriodMode === "day" && dailySummaryLoading ? (
+          <div className={`rounded-2xl border p-8 text-center text-sm font-bold ${dark ? "border-white/10 bg-zinc-900 text-zinc-400" : "border-gray-200 bg-white text-gray-500"}`}>
+            Loading daily financial chart...
+          </div>
+        ) : chartPeriodMode === "day" && dailySummaryError ? (
+          <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
+            {dailySummaryError}
+          </div>
+        ) : chartSummary ? (
+          <MonthlyFinancialBreakdown
+            month={monthKey}
+            target={Number(chartSummary.target ?? 7000000)}
+            grossSales={chartSummary.grossSales}
+            collectedSales={chartSummary.collectedSales}
+            outstandingBalance={chartSummary.outstandingBalance}
+            voidedSales={chartSummary.voidedSales}
+            cancelledSales={chartSummary.cancelledSales}
+            salesBreakdown={chartSummary.salesBreakdown}
+            settlementBreakdown={chartSummary.settlementBreakdown}
+            complimentaryPaid={chartSummary.complimentaryPaid}
+            complimentaryWaived={chartSummary.complimentaryWaived}
+            creditSettlements={chartSummary.creditSettlements}
+            creditBalance={chartSummary.creditBalance}
+            expenses={chartSummary.expenses}
+            currentCash={chartSummary.currentCash}
+            remaining={Number(chartSummary.remaining) || 0}
+            percentage={Number(chartSummary.percentage) || 0}
+            isDark={dark}
+            periodMode={chartPeriodMode}
+            selectedDate={selectedDay}
+            onPeriodModeChange={setChartPeriodMode}
+            onSelectedDateChange={setSelectedDay}
+          />
+        ) : null}
       </div>
 
       <div className={`rounded-2xl border p-6 transition-all duration-300 hover:shadow-xl ${cardBg}`}>

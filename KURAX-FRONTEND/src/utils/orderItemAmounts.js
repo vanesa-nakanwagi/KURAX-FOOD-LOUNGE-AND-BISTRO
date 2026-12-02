@@ -1,4 +1,30 @@
+function isConfiguredServing(item = {}) {
+  return ['shot', 'wine_glass'].includes(String(item.serving_type || '').trim().toLowerCase());
+}
+
+function isMeasuredPour(item = {}) {
+  return !isConfiguredServing(item)
+    && Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0;
+}
+
 export function getOrderItemUnitPrice(item = {}) {
+  if (isConfiguredServing(item)) {
+    const configuredPrice = Number(
+      item.price ?? item.unit_price ?? item.originalUnitPrice ?? item.original_unit_price ?? 0
+    );
+    return Number.isFinite(configuredPrice) ? configuredPrice : 0;
+  }
+  if (isMeasuredPour(item)) {
+    const cashierPrice = Number(item.cashierPricePerPour);
+    if (Number.isFinite(cashierPrice) && cashierPrice > 0) return cashierPrice;
+    if (Array.isArray(item.unitStates)) {
+      const prices = item.unitStates.map(state => Number(state?.cashierPricePerPour));
+      return prices.reduce((total, price) => (
+        Number.isFinite(price) && price > 0 ? total + price : total
+      ), 0) / getOrderItemUnitCount(item);
+    }
+    if (item.cashierPriceOverride !== true) return 0;
+  }
   const servingUnitPrice = Number(item.drink_serving?.unit_selling_price);
   if (Number.isFinite(servingUnitPrice) && servingUnitPrice >= 0) return servingUnitPrice;
   return Number(item.price ?? item.unit_price ?? 0);
@@ -6,6 +32,12 @@ export function getOrderItemUnitPrice(item = {}) {
 
 export function getOrderItemOriginalAmount(item = {}) {
   if (item.drink_serving) {
+    if (isMeasuredPour(item) && Array.isArray(item.unitStates)) {
+      return item.unitStates.reduce((total, state) => {
+        const cashierPrice = Number(state?.cashierPricePerPour);
+        return Number.isFinite(cashierPrice) && cashierPrice > 0 ? total + cashierPrice : total;
+      }, 0);
+    }
     const servingUnitPrice = getOrderItemUnitPrice(item);
     if (Number.isFinite(servingUnitPrice) && servingUnitPrice >= 0) {
       return servingUnitPrice * Number(item.quantity || 1);
@@ -20,6 +52,13 @@ export function getOrderItemOriginalAmount(item = {}) {
 
 export function getOrderItemPayableAmount(item = {}) {
   const original = getOrderItemOriginalAmount(item);
+  if (isMeasuredPour(item) && Array.isArray(item.unitStates)) {
+    if (item.complimentary === true) {
+      const payable = Number(item.payableAmount);
+      if (Number.isFinite(payable) && payable >= 0) return payable;
+    }
+    return original;
+  }
   const payable = Number(item.payableAmount);
   if (item.complimentary === true && Number.isFinite(payable) && payable >= 0) return payable;
   if (item.complimentary === true) {
@@ -47,6 +86,10 @@ export function getOrderItemUnitStates(item = {}) {
 export function getOrderItemUnitPayableAmount(item = {}, unitIndex = 0) {
   const count = getOrderItemUnitCount(item);
   if (!Number.isInteger(unitIndex) || unitIndex < 0 || unitIndex >= count) return 0;
+  if (isMeasuredPour(item) && Array.isArray(item.unitStates)) {
+    const cashierPrice = Number(item.unitStates[unitIndex]?.cashierPricePerPour);
+    return Number.isFinite(cashierPrice) && cashierPrice > 0 ? cashierPrice : 0;
+  }
   const total = getOrderItemPayableAmount(item);
   const perUnit = Math.round((total / count + Number.EPSILON) * 100) / 100;
   return unitIndex === count - 1
@@ -57,7 +100,8 @@ export function getOrderItemUnitPayableAmount(item = {}, unitIndex = 0) {
 export function expandOrderItemUnits(item = {}, metadata = {}) {
   const count = getOrderItemUnitCount(item);
   const states = getOrderItemUnitStates(item);
-  const originalPerUnit = getOrderItemOriginalAmount(item) / count;
+  const isManualPour = isMeasuredPour(item);
+  const originalPerUnit = isManualPour ? 0 : getOrderItemOriginalAmount(item) / count;
   const inheritedPaid = item._rowPaid === true || Boolean(item.paid_at);
   const inheritedCreditRequested = item.creditRequested === true;
   const inheritedCreditApproved = item.creditApproved === true;
@@ -67,13 +111,18 @@ export function expandOrderItemUnits(item = {}, metadata = {}) {
       || String(item.status || '').toUpperCase() === 'VOIDED';
     const paid = state.paid === true || (!Array.isArray(item.unitStates) && inheritedPaid);
     const payable = getOrderItemUnitPayableAmount(item, index);
+    const unitPrice = isManualPour
+      ? Number.isFinite(Number(state.cashierPricePerPour)) && Number(state.cashierPricePerPour) > 0
+        ? Number(state.cashierPricePerPour)
+        : 0
+      : originalPerUnit;
     return {
       ...item,
       ...metadata,
       quantity: 1,
-      price: originalPerUnit,
-      originalUnitPrice: originalPerUnit,
-      originalLineAmount: originalPerUnit,
+      price: unitPrice,
+      originalUnitPrice: unitPrice,
+      originalLineAmount: unitPrice,
       payableAmount: payable,
       complimentaryWaivedAmount: Number(item.complimentaryWaivedAmount || 0) / count,
       paidAmount: Number(state.paidAmount ?? (paid ? payable : 0)),
@@ -83,6 +132,8 @@ export function expandOrderItemUnits(item = {}, metadata = {}) {
       _unitPaid: paid,
       _unitVoided: voided,
       _rowPaid: paid,
+      cashierPricePerPour: isManualPour ? unitPrice : undefined,
+      cashierPriceOverride: isManualPour && unitPrice > 0,
       paymentRequested: state.paymentRequested === true || item.paymentRequested === true,
       creditRequested: state.creditRequested === true || inheritedCreditRequested,
       creditApproved: state.creditApproved === true || inheritedCreditApproved,

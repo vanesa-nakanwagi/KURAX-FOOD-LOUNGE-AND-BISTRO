@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
 import { Plus, SearchX, UtensilsCrossed, Sparkles } from "lucide-react";
 import { getImageSrc } from "../../../utils/imageHelper";
 import { formatMenuName } from "../../../utils/menuName.js";
 import { getDrinkStationLabel } from "../../../utils/menuStation.js";
-import { applyDrinkServing, getDrinkServingOptions, isEligibleDrink } from "../../drinkServing.js";
+import { expandMenuServingOptions } from "../../drinkServing.js";
 
 // Helper: determine which tab this item belongs to (case‑insensitive, trimmed)
 export const getEffectiveCategory = (item) => {
@@ -25,7 +25,7 @@ export const getEffectiveCategory = (item) => {
 
 export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = "", activeCategory, setActiveCategory }) {
   const { theme } = useTheme();
-  const [selectedServings, setSelectedServings] = useState({});
+  const orderableItems = useMemo(() => expandMenuServingOptions(items), [items]);
   const categories = ["Fast Foods", "Local Foods", "Drinks & Cocktails"];
 
   // --- DEBUG: collect raw station values from first few items ---
@@ -38,16 +38,16 @@ export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = ""
   // Count per effective category
   const categoryCounts = useMemo(() => {
     const counts = { "Fast Foods": 0, "Local Foods": 0, "Drinks & Cocktails": 0 };
-    items.forEach(item => {
+    orderableItems.forEach(item => {
       const effective = getEffectiveCategory(item);
       if (counts[effective] !== undefined) counts[effective]++;
     });
     console.log("📊 Category counts (effective):", counts);
     console.log("🔎 Raw station samples:", items.slice(0, 5).map(i => ({ name: i.name, station: i.station, category: i.category })));
     return counts;
-  }, [items]);
+  }, [orderableItems]);
 
-  const filteredMenus = items.filter((item) => {
+  const filteredMenus = orderableItems.filter((item) => {
     const matchesQuery = String(item?.name ?? "").toLowerCase().includes(searchQuery.toLowerCase());
     const matchesCategory = getEffectiveCategory(item).toLowerCase() === activeCategory.toLowerCase();
     return matchesQuery && matchesCategory;
@@ -105,8 +105,6 @@ export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = ""
             const originalPrice = Number(item.list_price ?? item.price);
             const currentPrice = Number(item.price);
             const promotionActive = item.promotion_active === true || item.promotion_active === "true";
-            const drinkOptions = isEligibleDrink(item) ? getDrinkServingOptions(item) : [];
-            const selectedServing = selectedServings[item.id] || drinkOptions[0];
             const displayPrice = currentPrice;
             const displayOriginalPrice = originalPrice;
             const hasPromotion = promotionActive && Number.isFinite(displayOriginalPrice) && displayOriginalPrice > displayPrice;
@@ -152,38 +150,10 @@ export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = ""
                       {item.description?.length > 80 && "..."}
                     </p>
                   </div>
-                  {drinkOptions.length > 0 && (
-                    <div className="mb-3">
-                      <label className="mb-1 block text-[9px] font-black uppercase tracking-widest text-zinc-500">
-                        Select Serving
-                      </label>
-                      <select
-                        value={selectedServing ? `${selectedServing.name}|${selectedServing.volumeMl}` : ""}
-                        onChange={(event) => {
-                          const [name, volumeMl] = event.target.value.split("|");
-                          setSelectedServings((previous) => ({
-                            ...previous,
-                            [item.id]: { name, volumeMl: Number(volumeMl) },
-                          }));
-                        }}
-                        className={`w-full rounded-xl border px-3 py-2 text-xs font-bold outline-none ${
-                          theme === "dark"
-                            ? "border-zinc-700 bg-zinc-900 text-white"
-                            : "border-zinc-200 bg-white text-zinc-900"
-                        }`}
-                      >
-                        {drinkOptions.map((option) => (
-                          <option key={`${option.name}|${option.volumeMl}`} value={`${option.name}|${option.volumeMl}`}>
-                            {option.name} ({option.volumeMl.toLocaleString()} ml)
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
                   <div className={`mt-auto flex items-center justify-between border-t pt-3 ${theme === "dark" ? "border-zinc-800/50" : "border-zinc-200"}`}>
                     <button
-                      onClick={() => onAddItem(drinkOptions.length ? applyDrinkServing(item, selectedServing) : item)}
-                      className="flex items-center gap-1 px-3 py-2.5 bg-yellow-500 hover:bg-yellow-600 active:bg-yellow-600 text-black text-[10px] uppercase tracking-[0.2em] rounded-xl transition-all duration-300 shadow-md active:scale-95"
+                      onClick={() => onAddItem(item)}
+                      className="flex items-center gap-1 px-3 py-2.5 bg-yellow-500 hover:bg-yellow-600 active:bg-yellow-600 text-black text-[10px] uppercase tracking-[0.2em] rounded-xl transition-all duration-300 shadow-md active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Plus size={11} strokeWidth={3.5} />
                       Add to Cart

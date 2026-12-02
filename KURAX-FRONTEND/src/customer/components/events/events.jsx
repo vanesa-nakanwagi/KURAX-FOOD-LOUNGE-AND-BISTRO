@@ -113,7 +113,7 @@ export default function Events() {
   };
 
   return (
-    <div className="bg-[#f4f3ef] text-zinc-900 font-['Outfit'] selection:bg-yellow-500/30 overflow-x-hidden">
+    <div className="bg-[#f4f3ef] text-zinc-900 font-['Outfit'] selection:bg-yellow-500/30 overflow-x-clip">
       
       <TopSection searchPlaceholder="Search upcoming experiences..." />
 
@@ -182,6 +182,7 @@ export default function Events() {
                 {filteredEvents.map((event) => (
                   <motion.div 
                     key={event.id}
+                    className="mobile-motion-stable"
                     variants={{
                       hidden: { opacity: 0, y: 40 },
                       visible: { opacity: 1, y: 0, transition: { duration: 0.8, ease: "easeOut" } }
@@ -204,9 +205,9 @@ export default function Events() {
               <motion.img
                 key={activeIndex}
                 src={galleryImages[activeIndex]}
-                initial={{ opacity: 0, scale: 1.05 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.98 }}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
                 transition={{ duration: 1.2, ease: "circOut" }}
                 className="absolute inset-0 w-full h-full object-cover"
               />

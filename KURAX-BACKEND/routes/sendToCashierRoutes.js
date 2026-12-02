@@ -17,9 +17,143 @@ import notificationService from '../helpers/notificationService.js';
 import logActivity from '../utils/logsActivity.js';
 import requireCashier from '../middleware/cashierAuth.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
+import { invalidateCacheGroups } from '../utils/cache.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
+import { buildCashierReport } from '../helpers/cashierReports.js';
+import { isMomoTransactionIdLastFour, normalizeCashierPaymentLines } from '../helpers/cashierPayments.js';
+import {
+  applyCashierPourPrice,
+  collectCashierPourTargets,
+  getCashierPourPriceKey,
+  isManualPourItem,
+  prepareCashierPourPricing,
+} from '../helpers/cashierPourPricing.js';
 
 const router = express.Router();
+
+function isValidReportDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function currentBusinessDate() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+}
 const PAYMENT_REQUEST_ROLES = new Set(['WAITER', 'MANAGER', 'SUPERVISOR']);
+
+async function consumeConfiguredServingSales({ queue, sourceOrders, businessDate, createdBy }) {
+  const targetOrderId = Number(queue.item?._orderId);
+  const targetItemIndex = Number(queue.item?._orderItemIndex);
+  const hasUnitIndex = queue.item?._unitIndex != null
+    && Number.isInteger(Number(queue.item._unitIndex));
+  const targetUnitIndex = hasUnitIndex ? Number(queue.item._unitIndex) : null;
+  const isUnitSale = queue.is_item === true && hasUnitIndex;
+  const orderItemsById = [...sourceOrders.entries()].map(([orderId, items]) => ({
+    orderId: Number(orderId),
+    items: items.map((item, itemIndex) => {
+      const selectedItem = queue.is_item !== true
+        || Number(orderId) === targetOrderId && itemIndex === targetItemIndex;
+      const unitState = isUnitSale ? getOrderItemUnitStates(item)[targetUnitIndex] : null;
+      const isPayable = isUnitSale
+        ? Boolean(unitState && unitState.paid !== true && unitState.voidProcessed !== true
+          && getOrderItemUnitPayableAmount(item, targetUnitIndex) > 0)
+        : item._rowPaid !== true && item.status !== 'VOIDED' && item.voidProcessed !== true
+          && item.creditRequested !== true && !String(item.payment_method || '').toUpperCase().includes('CREDIT')
+          && getOrderItemPayableAmount(item) > 0;
+      const shouldConsume = selectedItem && isPayable && ['shot', 'wine_glass'].includes(
+        String(item.serving_type || '').trim().toLowerCase()
+      );
+      if (!shouldConsume) {
+        return {
+          ...item,
+          _rowPaid: false,
+          _approvedUnitSale: false,
+          _approvedCreditSale: false,
+          complimentary: false,
+          served: false,
+        };
+      }
+      return {
+        ...item,
+        _rowPaid: true,
+        _approvedUnitSale: isUnitSale,
+        _orderItemIndex: itemIndex,
+        ...(isUnitSale ? { quantity: 1, _unitIndex: targetUnitIndex } : {}),
+      };
+    }),
+  })).filter((entry) => entry.items.some((item) => item._rowPaid === true));
+  if (!orderItemsById.length) return null;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    for (const entry of orderItemsById) {
+      const results = await consumeSoldOrderItems({
+        orderId: entry.orderId,
+        items: entry.items,
+        businessDate,
+        createdBy,
+        queryable: client,
+      });
+      const failure = results.find((result) => ![
+        'CONSUMED',
+        'CONSUMED_COST_REVIEW',
+        'ALREADY_CONSUMED',
+      ].includes(result.status));
+      if (failure) {
+        await client.query('ROLLBACK');
+        return failure.status === 'INSUFFICIENT_STOCK'
+          ? `Not enough ${failure.ingredient || 'bottle stock'} to complete this sale.`
+          : failure.message || 'Could not deduct the configured serving from inventory.';
+      }
+    }
+    await client.query('COMMIT');
+    return null;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function isPendingPaymentItem(item = {}) {
+  return item.voidProcessed !== true
+    && String(item.status || '').toUpperCase() !== 'VOIDED'
+    && item._rowPaid !== true
+    && item.creditRequested !== true
+    && !String(item.payment_method || '').toUpperCase().includes('CREDIT');
+}
+
+function canQueueZeroAmountForMeasuredPour(items = []) {
+  let hasUnpricedMeasuredPour = false;
+  let outstanding = 0;
+
+  items.forEach((item) => {
+    if (!isPendingPaymentItem(item)) return;
+    if (Array.isArray(item.unitStates)) {
+      getOrderItemUnitStates(item).forEach((state, unitIndex) => {
+        if (!state || state.paid === true || state.voidProcessed === true
+          || state.voidRequested === true || state.creditRequested === true) return;
+        const payable = getOrderItemUnitPayableAmount(item, unitIndex);
+        const due = Math.max(0, payable - Number(state.paidAmount || 0));
+        outstanding += due;
+        if (isManualPourItem(item) && payable <= 0) hasUnpricedMeasuredPour = true;
+      });
+      return;
+    }
+
+    const payable = getOrderItemPayableAmount(item);
+    const due = Math.max(0, payable - getOrderItemPaidAmount(item));
+    outstanding += due;
+    if (isManualPourItem(item) && payable <= 0 && getOrderItemPaidAmount(item) <= 0) {
+      hasUnpricedMeasuredPour = true;
+    }
+  });
+
+  return hasUnpricedMeasuredPour && outstanding <= 0;
+}
 
 async function authenticatePaymentRequestStaff(req, res, next) {
   const token = req.headers.authorization?.startsWith('Bearer ')
@@ -57,13 +191,6 @@ async function authenticatePaymentRequestStaff(req, res, next) {
     console.error('Payment request staff authentication failed:', error);
     return res.status(500).json({ error: 'Could not verify staff access.' });
   }
-}
-
-function isPaymentRequestOwnedByActor(order, actor) {
-  if (Number(order.staff_id) === Number(actor.id)) return true;
-  if (order.staff_id !== null && order.staff_id !== undefined) return false;
-  return String(order.staff_name || '').trim().toLowerCase()
-    === String(actor.name || '').trim().toLowerCase();
 }
 
 function parseQueueItem(value) {
@@ -188,9 +315,29 @@ async function findPendingComplimentaryRequest(orderIds, { isItem = false, item 
   });
 }
 
-async function getSaleRevenueBreakdown(orderIds, { item, isItem, amount }) {
+async function getSaleRevenueBreakdown(orderIds, {
+  item,
+  isItem,
+  amount,
+  pourOverrides,
+  sourceOrders,
+  queryable = pool,
+}) {
   const itemTotals = new Map();
-  const addItem = (orderItem) => {
+  const addItem = (sourceItem, orderId = null, itemIndex = null, selectedUnitIndex = null) => {
+    let orderItem = applyCashierPourPrice(
+      sourceItem,
+      pourOverrides?.get(getCashierPourPriceKey(orderId, itemIndex))
+    );
+    if (Array.isArray(orderItem?.unitStates)) {
+      orderItem.unitStates.forEach((state, unitIndex) => {
+        if (!state) return;
+        orderItem = applyCashierPourPrice(
+          orderItem,
+          pourOverrides?.get(getCashierPourPriceKey(orderId, itemIndex, unitIndex))
+        );
+      });
+    }
     if (!orderItem || orderItem.voidProcessed === true || orderItem.status === 'VOIDED'
       || orderItem._rowPaid === true || orderItem.creditRequested === true
       || String(orderItem.payment_method || '').toUpperCase().includes('CREDIT')) return;
@@ -199,15 +346,38 @@ async function getSaleRevenueBreakdown(orderIds, { item, isItem, amount }) {
       ? station
       : 'other';
     const accountCode = resolveRevenueAccountCode(department);
-    const itemAmount = getOrderItemPayableAmount(orderItem);
+    let itemAmount;
+    if (selectedUnitIndex !== null && selectedUnitIndex !== undefined) {
+      const state = orderItem.unitStates?.[selectedUnitIndex];
+      if (!state || state.paid === true || state.voidProcessed === true
+        || state.voidRequested === true || state.creditRequested === true) return;
+      itemAmount = Math.max(
+        0,
+        getOrderItemUnitPayableAmount(orderItem, selectedUnitIndex) - Number(state.paidAmount || 0)
+      );
+    } else if (Array.isArray(orderItem.unitStates)) {
+      itemAmount = orderItem.unitStates.reduce((total, state, unitIndex) => {
+        if (!state || state.paid === true || state.voidProcessed === true
+          || state.voidRequested === true || state.creditRequested === true) return total;
+        return total + Math.max(
+          0,
+          getOrderItemUnitPayableAmount(orderItem, unitIndex) - Number(state.paidAmount || 0)
+        );
+      }, 0);
+    } else {
+      itemAmount = Math.max(0, getOrderItemPayableAmount(orderItem) - getOrderItemPaidAmount(orderItem));
+    }
     if (itemAmount > 0) itemTotals.set(accountCode, (itemTotals.get(accountCode) || 0) + itemAmount);
   };
 
   if (isItem && item) {
-    addItem(item);
+    const orderId = item._orderId == null ? null : Number(item._orderId);
+    const itemIndex = item._orderItemIndex == null ? null : Number(item._orderItemIndex);
+    const sourceItem = sourceOrders?.get(orderId)?.[itemIndex] || item;
+    addItem(sourceItem, orderId, itemIndex, item._unitIndex);
   } else if (orderIds.length) {
-    const result = await pool.query(
-      'SELECT items FROM public.orders WHERE id = ANY($1::int[])',
+    const result = await queryable.query(
+      'SELECT id, items FROM public.orders WHERE id = ANY($1::int[])',
       [orderIds]
     );
     for (const row of result.rows) {
@@ -215,7 +385,9 @@ async function getSaleRevenueBreakdown(orderIds, { item, isItem, amount }) {
       if (typeof items === 'string') {
         try { items = JSON.parse(items); } catch { items = []; }
       }
-      if (Array.isArray(items)) items.forEach(addItem);
+      if (Array.isArray(items)) {
+        items.forEach((orderItem, itemIndex) => addItem(orderItem, Number(row.id), itemIndex));
+      }
     }
   }
 
@@ -234,18 +406,387 @@ async function getSaleRevenueBreakdown(orderIds, { item, isItem, amount }) {
   }).filter((line) => line.amount > 0);
 }
 
+async function confirmSplitCashierPayment({
+  queueId,
+  payments,
+  confirmedBy,
+  confirmedByStaffId,
+  businessDate,
+  manualPourPrices,
+  cashier,
+}) {
+  const client = await pool.connect();
+  let orderIds = [];
+  let createdOrderIds = [];
+  let tableName = 'WALK-IN';
+  let requestedBy = 'Cashier';
+  let grossAmountForSummary = 0;
+  try {
+    await client.query('BEGIN');
+    const queueResult = await client.query(
+      'SELECT * FROM public.cashier_queue WHERE id = $1 FOR UPDATE',
+      [queueId]
+    );
+    const queue = queueResult.rows[0];
+    if (!queue) throw new Error('Queue item not found.');
+    if (queue.public_order_ref) throw new Error('Website orders must use the public-order payment flow.');
+    if (queue.status === 'Confirmed') {
+      await client.query('ROLLBACK');
+      return { alreadyConfirmed: true };
+    }
+    if (queue.status !== 'Pending') throw new Error('This request is no longer waiting for cashier processing.');
+
+    orderIds = parseOrderIds(queue.order_ids || []);
+    tableName = queue.table_name || tableName;
+    requestedBy = queue.requested_by || requestedBy;
+    const discountResult = await client.query(
+      `SELECT COALESCE(SUM(original_bill_amount), 0) AS original_bill_amount
+       FROM public.special_bill_discount_audit
+       WHERE queue_id = $1`,
+      [queueId]
+    );
+    const originalBillAmount = Number(discountResult.rows[0]?.original_bill_amount) || 0;
+    const waiterName = orderIds.length
+      ? await getStaffNameFromOrderIds(orderIds, requestedBy)
+      : requestedBy;
+
+    const sourceOrdersResult = orderIds.length
+      ? await client.query(
+        'SELECT id, items FROM public.orders WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE',
+        [orderIds]
+      )
+      : { rows: [] };
+    const sourceOrders = new Map(sourceOrdersResult.rows.map((row) => {
+      let items = row.items;
+      if (typeof items === 'string') items = JSON.parse(items || '[]');
+      return [Number(row.id), Array.isArray(items) ? items : []];
+    }));
+    if (orderIds.some((orderId) => !sourceOrders.has(orderId))) {
+      throw new Error('A source order is no longer available.');
+    }
+
+    const queueItem = parseQueueItem(queue.item);
+    queue.item = queueItem;
+    const pourPricing = prepareCashierPourPricing({
+      queue,
+      sourceOrders,
+      priceEntries: manualPourPrices,
+      cashier,
+    });
+    const amountDue = pourPricing?.amount ?? Number(queue.amount);
+    grossAmountForSummary = originalBillAmount > 0
+      ? originalBillAmount + Number(pourPricing?.amountDelta || 0)
+      : amountDue;
+    if (Math.round(payments.reduce((total, payment) => total + payment.amount, 0) * 100)
+      !== Math.round(amountDue * 100)) {
+      throw new Error('Payment allocations must equal the cashier-priced amount due.');
+    }
+    for (const payment of payments) {
+      const revenueBreakdown = await getSaleRevenueBreakdown(orderIds, {
+        item: queueItem,
+        isItem: queue.is_item,
+        amount: payment.amount,
+        pourOverrides: pourPricing?.overrides,
+        sourceOrders,
+        queryable: client,
+      });
+      const orderResult = await client.query(
+        `INSERT INTO public.orders
+           (original_order_ids, table_name, payment_method, total, status,
+            staff_name, staff_id, payment_confirmed, paid_at, transaction_id,
+            is_archived, created_at, date, business_date)
+         VALUES ($1::jsonb, $2, $3, $4, 'Paid', $5, $6, true, NOW(), $7,
+                 false, NOW(), $8::date, $8::date)
+         RETURNING id`,
+        [
+          JSON.stringify(orderIds),
+          tableName,
+          payment.method.toLowerCase(),
+          payment.amount,
+          waiterName || requestedBy,
+          queue.staff_id || null,
+          payment.transaction_id,
+          businessDate,
+        ]
+      );
+      const createdOrderId = Number(orderResult.rows[0].id);
+      createdOrderIds.push(createdOrderId);
+      await createSalesJournalEntry({
+        amount: payment.amount,
+        paymentMethod: payment.method,
+        revenueBreakdown,
+        description: `Cashier split sale · ${tableName}`,
+        sourceTransaction: `cashier_queue:${queueId}:payment:${createdOrderId}`,
+        postedBy: confirmedBy || 'Cashier',
+        postedByStaffId: confirmedByStaffId,
+        entryDate: businessDate,
+        queryable: client,
+      });
+    }
+
+    const isUnitRequest = queue.is_item === true
+      && Number.isInteger(Number(queue.item?._unitIndex));
+    for (const [orderId, items] of sourceOrders) {
+      let updated = false;
+      const unitPaidItems = [];
+      const updatedItems = items.map((item, itemIndex) => {
+        let effectiveItem = applyCashierPourPrice(
+          item,
+          pourPricing?.overrides.get(getCashierPourPriceKey(orderId, itemIndex))
+        );
+        if (Array.isArray(item.unitStates)) {
+          item.unitStates.forEach((state, unitIndex) => {
+            if (!state) return;
+            effectiveItem = applyCashierPourPrice(
+              effectiveItem,
+              pourPricing?.overrides.get(getCashierPourPriceKey(orderId, itemIndex, unitIndex))
+            );
+          });
+        }
+        const selected = queue.is_item === true
+          && (queue.item?._orderId === undefined || Number(queue.item._orderId) === orderId)
+          && (queue.item?._orderItemIndex === undefined || Number(queue.item._orderItemIndex) === itemIndex)
+          && (!queue.item?.name || queue.item.name === item.name);
+        const nextItem = { ...effectiveItem };
+
+        if (isUnitRequest && selected) {
+          const unitIndex = Number(queue.item._unitIndex);
+          const states = getOrderItemUnitStates(effectiveItem);
+          const state = states[unitIndex];
+          if (!state || state.paymentRequested !== true
+            || Number(state.cashierQueueId) !== Number(queueId)
+            || state.paid === true || state.voidProcessed === true || state.voidRequested === true) {
+            throw new Error('The selected item unit is no longer payable.');
+          }
+          const paidAmount = getOrderItemUnitPayableAmount(effectiveItem, unitIndex);
+          if (paidAmount <= 0) throw new Error('The selected item unit has no payable balance.');
+          states[unitIndex] = {
+            ...state,
+            paid: true,
+            paidAmount,
+            paymentRequested: false,
+            cashierQueueId: null,
+            paidAt: new Date().toISOString(),
+            paymentMethod: 'Split',
+            transactionId: null,
+          };
+          nextItem.unitStates = states;
+          const activeUnits = states.filter((unit) => unit?.voidProcessed !== true);
+          nextItem._rowPaid = activeUnits.length > 0 && activeUnits.every((unit) => unit?.paid === true);
+          nextItem.paidAmount = getOrderItemPaidAmount(nextItem);
+          const unitGrossAmount = getOrderItemOriginalAmount(effectiveItem) / states.length;
+          unitPaidItems.push({
+            ...effectiveItem,
+            quantity: 1,
+            price: unitGrossAmount,
+            originalUnitPrice: unitGrossAmount,
+            originalLineAmount: unitGrossAmount,
+            payableAmount: paidAmount,
+            paidAmount,
+            line_total: paidAmount,
+            _rowPaid: true,
+            unitStates: undefined,
+            _unitIndex: unitIndex,
+            _unitCount: states.length,
+            _orderItemIndex: itemIndex,
+            _approvedUnitSale: true,
+            paid_at: new Date().toISOString(),
+            payment_confirmed: true,
+            payment_method: 'Split',
+            paymentRequested: false,
+          });
+          updated = true;
+          return nextItem;
+        }
+
+        if (selected && queue.is_item === true) {
+          if (effectiveItem._rowPaid !== true && getOrderItemPayableAmount(effectiveItem) > 0) {
+            nextItem._rowPaid = true;
+            nextItem.paidAmount = getOrderItemPayableAmount(effectiveItem);
+            nextItem.paid_at = new Date().toISOString();
+            nextItem.payment_confirmed = true;
+            nextItem.payment_method = 'Split';
+            nextItem.transaction_id = null;
+            updated = true;
+          }
+          if (item.paymentRequested === true) {
+            nextItem.paymentRequested = false;
+            updated = true;
+          }
+          return nextItem;
+        }
+
+        if (!queue.is_item && Array.isArray(item.unitStates)) {
+          const states = getOrderItemUnitStates(effectiveItem);
+          states.forEach((state, unitIndex) => {
+            if (!state || state.paid === true || state.voidProcessed === true
+              || state.voidRequested === true || state.creditRequested === true) return;
+            const paidAmount = getOrderItemUnitPayableAmount(effectiveItem, unitIndex);
+            if (paidAmount <= 0) return;
+            states[unitIndex] = {
+              ...state,
+              paid: true,
+              paidAmount,
+              paidAt: new Date().toISOString(),
+              paymentMethod: 'Split',
+              transactionId: null,
+            };
+            const unitGrossAmount = getOrderItemOriginalAmount(effectiveItem) / states.length;
+            unitPaidItems.push({
+              ...effectiveItem,
+              quantity: 1,
+              price: unitGrossAmount,
+              originalUnitPrice: unitGrossAmount,
+              originalLineAmount: unitGrossAmount,
+              payableAmount: paidAmount,
+              paidAmount,
+              line_total: paidAmount,
+              _rowPaid: true,
+              unitStates: undefined,
+              _unitIndex: unitIndex,
+              _unitCount: states.length,
+              _orderItemIndex: itemIndex,
+              _approvedUnitSale: true,
+              paid_at: new Date().toISOString(),
+              payment_confirmed: true,
+              payment_method: 'Split',
+            });
+            updated = true;
+          });
+          nextItem.unitStates = states;
+          const activeUnits = states.filter((unit) => unit?.voidProcessed !== true);
+          nextItem._rowPaid = activeUnits.length > 0 && activeUnits.every((unit) => unit?.paid === true);
+          nextItem.paidAmount = getOrderItemPaidAmount(nextItem);
+        } else if (!queue.is_item && effectiveItem._rowPaid !== true
+          && getOrderItemPayableAmount(effectiveItem) > 0
+          && item.creditRequested !== true
+          && item.status !== 'VOIDED'
+          && item.voidProcessed !== true
+          && !String(item.payment_method || '').toUpperCase().includes('CREDIT')) {
+          nextItem._rowPaid = true;
+          nextItem.paidAmount = getOrderItemPayableAmount(effectiveItem);
+          nextItem.paid_at = new Date().toISOString();
+          nextItem.payment_confirmed = true;
+          nextItem.payment_method = 'Split';
+          nextItem.transaction_id = null;
+          updated = true;
+        }
+
+        if (item.paymentRequested === true) {
+          nextItem.paymentRequested = false;
+          updated = true;
+        }
+        return nextItem;
+      });
+
+      if (updated) {
+        await client.query(
+          'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
+          [JSON.stringify(updatedItems), orderId]
+        );
+      }
+      await consumeSoldOrderItems({
+        orderId,
+        items: unitPaidItems.length ? unitPaidItems : isUnitRequest ? [] : updatedItems,
+        businessDate,
+        createdBy: confirmedBy || 'Cashier',
+        queryable: client,
+      });
+    }
+
+    for (const orderId of orderIds) {
+      const result = await client.query('SELECT items FROM public.orders WHERE id = $1', [orderId]);
+      let items = result.rows[0]?.items;
+      if (typeof items === 'string') items = JSON.parse(items || '[]');
+      if (!Array.isArray(items)) continue;
+      const activeUnpaid = items.some((item) => {
+        if (item.creditRequested === true || String(item.payment_method || '').toUpperCase().includes('CREDIT')) return false;
+        if (Array.isArray(item.unitStates)) {
+          return item.unitStates.some((state) => state?.voidProcessed !== true
+            && state?.paid !== true && state?.creditRequested !== true);
+        }
+        return item.status !== 'VOIDED' && item.voidProcessed !== true && item._rowPaid !== true;
+      });
+      await client.query(
+        `UPDATE public.orders SET sent_to_cashier = true, is_archived = $1, updated_at = NOW() WHERE id = $2`,
+        [!activeUnpaid, orderId]
+      );
+    }
+
+    await client.query(
+      `UPDATE public.cashier_queue
+       SET status = 'Confirmed', method = 'Split', amount = $5, payment_details = $1::jsonb,
+           confirmed_by = $2, confirmed_by_staff_id = $3, confirmed_at = NOW(), transaction_id = NULL,
+           business_date = $4::date
+       WHERE id = $6`,
+      [JSON.stringify(payments), confirmedBy || 'Cashier', confirmedByStaffId, businessDate, amountDue, queueId]
+    );
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['cashier-queue', 'orders', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'cashier-split-confirmed', queueId, orderIds: createdOrderIds },
+      eventKey: `cashier-split-confirmed:${queueId}`,
+    });
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  let grossAllocated = 0;
+  for (const [index, payment] of payments.entries()) {
+    const grossAmount = index === payments.length - 1
+      ? Math.round((grossAmountForSummary - grossAllocated) * 100) / 100
+      : Math.round((grossAmountForSummary * payment.amount / payments.reduce((total, line) => total + line.amount, 0)) * 100) / 100;
+    grossAllocated += grossAmount;
+    await updateDailySummary({
+      amount: payment.amount,
+      grossAmount,
+      method: payment.method,
+      date: businessDate,
+    });
+  }
+  await invalidateCacheGroups([
+    'cashier-queue',
+    'orders',
+    'daily-summary',
+    'accountant-today',
+    'monthly-profit',
+    'accounting-reports',
+    'historical-summary',
+  ]);
+  await logActivity(pool, 'SALE',
+    `${tableName} — ${payments.map((payment) => `UGX ${Number(payment.amount).toLocaleString()} ${payment.method}`).join(' + ')} confirmed by ${confirmedBy || 'Cashier'}`,
+    { queue_id: queueId, method: 'Split', payments, new_order_ids: createdOrderIds }
+  );
+  return { orderIds: createdOrderIds, tableName, requestedBy, amount: amountDue };
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /api/cashier-ops/send-to-cashier
 // ─────────────────────────────────────────────────────────────────────────────
 router.post("/send-to-cashier", async (req, res) => {
   let {
-    order_ids, table_name, label, method, amount,
-    is_item = false, item, items, credit_info, requested_by, staff_id,
+    order_ids, table_name, label, amount,
+    is_item = false, item, requested_by, staff_id,
     split_payments,
-    is_split = false
   } = req.body;
 
-  console.log("🔵 SEND-TO-CASHIER Request:", { method, amount, is_item, order_ids, table_name, requested_by });
+  if (Array.isArray(split_payments) && split_payments.length) {
+    return res.status(400).json({ error: 'Payment methods and splits must be entered by the cashier.' });
+  }
+  if (amount === undefined || amount === null || !Number.isFinite(Number(amount)) || Number(amount) < 0) {
+    return res.status(400).json({ error: 'A valid payment amount is required.' });
+  }
+  if (Number(amount) === 0
+    && !(is_item && isManualPourItem(item))
+    && !(Array.isArray(order_ids) && order_ids.length > 0)) {
+    return res.status(400).json({ error: 'A zero-value request is only allowed for a measured pour awaiting cashier pricing.' });
+  }
+
+  console.log("🔵 SEND-TO-CASHIER Request:", { amount, is_item, order_ids, table_name, requested_by });
 
   const sourceOrderIds = parseOrderIds(order_ids);
   if (is_item && item?._orderId) sourceOrderIds.push(Number(item._orderId));
@@ -261,11 +802,8 @@ router.post("/send-to-cashier", async (req, res) => {
   }
 
   if (is_item && Number.isInteger(Number(item?._unitIndex))) {
-    if (!method || !item?._orderId || !Number.isInteger(Number(item?._orderItemIndex))) {
-      return res.status(400).json({ error: 'A valid item unit and payment method are required.' });
-    }
-    if (method === 'Credit' && (!credit_info?.name?.trim() || !credit_info?.phone?.trim())) {
-      return res.status(400).json({ error: 'Client name and phone number are required for credit requests.' });
+    if (!item?._orderId || !Number.isInteger(Number(item?._orderItemIndex))) {
+      return res.status(400).json({ error: 'A valid item unit is required.' });
     }
     const orderId = Number(item._orderId);
     const itemIndex = Number(item._orderItemIndex);
@@ -300,7 +838,7 @@ router.post("/send-to-cashier", async (req, res) => {
         return res.status(409).json({ error: 'The selected item unit is no longer payable.' });
       }
       unitAmount = getOrderItemUnitPayableAmount(orderItem, unitIndex);
-      if (unitAmount <= 0) {
+      if (unitAmount <= 0 && !isManualPourItem(orderItem)) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'The selected item unit has no payable balance.' });
       }
@@ -310,66 +848,49 @@ router.post("/send-to-cashier", async (req, res) => {
            (order_ids, table_name, label, method, amount, is_item, item,
             requested_by, staff_id, credit_name, credit_phone, credit_pay_by,
             status, created_at, business_date)
-           VALUES ($1::jsonb, $2, $3, $4, $5, true, $6::jsonb, $7, $8, $9, $10, $11, 'Pending', NOW(), $12::date)
+           VALUES ($1::jsonb, $2, $3, NULL, $4, true, $5::jsonb, $6, $7, NULL, NULL, NULL, 'Pending', NOW(), $8::date)
          RETURNING id`,
         [
           JSON.stringify(sourceIds),
           table_name || orderItem.table_name || 'WALK-IN',
           label || `${orderItem.name} · Unit ${unitIndex + 1}`,
-          method,
           unitAmount,
           JSON.stringify({ ...item, quantity: 1 }),
           requested_by || null,
           staff_id || null,
-          method === 'Credit' ? credit_info.name.trim() : null,
-          method === 'Credit' ? credit_info.phone.trim() : null,
-          method === 'Credit' ? credit_info.pay_by?.trim() || null : null,
           req.businessDate,
         ]
       );
       queueId = Number(queueResult.rows[0].id);
-      if (method === 'Credit') {
-        await client.query(
-          `INSERT INTO credits
-             (order_id, cashier_queue_id, table_name, label, amount, amount_paid, balance,
-              client_name, client_phone, pay_by, waiter_name, status, created_at)
-           VALUES ($1, $2, $3, $4, $5, 0, $5, $6, $7, $8, $9, 'PendingCashier', NOW())`,
-          [
-            orderId,
-            queueId,
-            table_name || orderItem.table_name || 'WALK-IN',
-            label || `${orderItem.name} · Unit ${unitIndex + 1}`,
-            unitAmount,
-            credit_info.name.trim(),
-            credit_info.phone.trim(),
-            credit_info.pay_by?.trim() || null,
-            requested_by || null,
-          ]
-        );
-        unitStates[unitIndex] = {
-          ...unitState,
-          paymentRequested: false,
-          cashierQueueId: queueId,
-          creditRequested: true,
-          creditApproved: false,
-          creditRejected: false,
-          creditStatus: 'PendingCashier',
-        };
-      } else {
-        unitStates[unitIndex] = {
-          ...unitState,
-          paymentRequested: true,
-          creditRejected: false,
-          creditRejectionReason: null,
-          cashierQueueId: queueId,
-        };
-      }
+      unitStates[unitIndex] = {
+        ...unitState,
+        paymentRequested: true,
+        creditRejected: false,
+        creditRejectionReason: null,
+        cashierQueueId: queueId,
+      };
       orderItems[itemIndex] = { ...orderItem, unitStates };
       await client.query(
         `UPDATE public.orders SET items = $1::jsonb, sent_to_cashier = true, updated_at = NOW() WHERE id = $2`,
         [JSON.stringify(orderItems), orderId]
       );
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['cashier-queue', 'orders', 'credits', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+        payload: { source: 'cashier-payment-request', queueId },
+        eventKey: `cashier-payment-request:${queueId}`,
+      });
       await client.query('COMMIT');
+      await invalidateCacheGroups([
+        'cashier-queue',
+        'orders',
+        'credits',
+        'daily-summary',
+        'accountant-today',
+        'monthly-profit',
+        'accounting-reports',
+        'historical-summary',
+      ]);
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
       throw error;
@@ -379,7 +900,7 @@ router.post("/send-to-cashier", async (req, res) => {
     const notification = await notificationService.sendToRoles(['CASHIER'], {
       type: 'CASHIER_PAYMENT_REQUEST',
       title: 'New payment request',
-      body: `${requested_by || 'A staff member'} sent ${table_name || 'WALK-IN'} a ${method} request for UGX ${Number(unitAmount).toLocaleString()}.`,
+      body: `${requested_by || 'A staff member'} sent ${table_name || 'WALK-IN'} a payment request for UGX ${Number(unitAmount).toLocaleString()}.`,
       referenceId: queueId,
       referenceType: 'cashier_queue',
       link: '/cashier',
@@ -388,105 +909,7 @@ router.post("/send-to-cashier", async (req, res) => {
     return res.json({ success: true, queue_id: queueId });
   }
 
-  // ── Handle split payments ─────────────────────────────────────────────────
-  if (split_payments && Array.isArray(split_payments) && split_payments.length > 0) {
-    try {
-      const formattedOrderIds = parseOrderIds(order_ids);
-
-      if (!table_name && formattedOrderIds.length > 0) {
-        table_name = await getTableNameFromOrderIds(formattedOrderIds);
-      }
-      if (!table_name) table_name = "WALK-IN";
-
-      let waiterName = null;
-      if (formattedOrderIds.length) {
-        waiterName = await getStaffNameFromOrderIds(formattedOrderIds, requested_by || null);
-      }
-      if (!waiterName) waiterName = requested_by || null;
-
-      for (const payment of split_payments) {
-        const paymentMethod  = payment.method.toLowerCase();
-        const paymentAmount  = payment.amount;
-        const transactionId  = payment.transaction_id || null;
-        const client = await pool.connect();
-        let splitOrderId;
-        try {
-          await client.query('BEGIN');
-          const orderResult = await client.query(
-            `INSERT INTO orders
-               (original_order_ids, table_name, payment_method, total, status,
-                staff_name, staff_id, payment_confirmed, paid_at, transaction_id, is_archived, created_at, date, business_date)
-             VALUES ($1::jsonb, $2, $3, $4, 'Paid', $5, $6, true, NOW(), $7, false, NOW(), $8::date, $8::date)
-             RETURNING id`,
-            [JSON.stringify(formattedOrderIds), table_name, paymentMethod, paymentAmount, waiterName, staff_id || null, transactionId, req.businessDate]
-          );
-          splitOrderId = orderResult.rows[0].id;
-          const revenueBreakdown = await getSaleRevenueBreakdown(formattedOrderIds, {
-            item: null,
-            isItem: false,
-            amount: paymentAmount,
-          });
-          await createSalesJournalEntry({
-            amount: paymentAmount,
-            paymentMethod: payment.method,
-            revenueBreakdown,
-            description: `Cashier split sale · ${table_name}`,
-            sourceTransaction: `cashier_split:${splitOrderId}`,
-            postedBy: requested_by || 'Cashier',
-            entryDate: req.businessDate,
-            queryable: client,
-          });
-          await client.query('COMMIT');
-        } catch (error) {
-          await client.query('ROLLBACK').catch(() => {});
-          throw error;
-        } finally {
-          client.release();
-        }
-        console.log(`✅ SPLIT: Created PAID order #${splitOrderId} for UGX ${paymentAmount} via ${paymentMethod} (waiter: ${waiterName})`);
-        await updateDailySummary({ amount: paymentAmount, method: paymentMethod, date: req.businessDate });
-      }
-
-      if (formattedOrderIds.length) {
-        for (const orderId of formattedOrderIds) {
-          const source = await pool.query(`SELECT items FROM public.orders WHERE id = $1`, [orderId]);
-          if (!source.rows[0]) continue;
-          const orderItems = Array.isArray(source.rows[0].items) ? source.rows[0].items : JSON.parse(source.rows[0].items || '[]');
-          const paidItems = orderItems.map((item) => {
-            const isCredit = item.creditRequested === true || String(item.payment_method || '').toUpperCase().includes('CREDIT');
-            const payableAmount = getOrderItemPayableAmount(item);
-            return !isCredit && payableAmount > 0 && item._rowPaid !== true && item.status !== 'VOIDED' && item.voidProcessed !== true
-              ? { ...item, _rowPaid: true, paidAmount: payableAmount }
-              : item;
-          });
-          try {
-            await consumeSoldOrderItems({ orderId, items: paidItems, businessDate: req.businessDate, createdBy: requested_by || 'Cashier' });
-          } catch (error) {
-            console.error(`Recipe consumption failed for split-paid order #${orderId}:`, error.message);
-          }
-        }
-        await pool.query(
-          `UPDATE orders SET sent_to_cashier = true, is_archived = true WHERE id = ANY($1::int[])`,
-          [formattedOrderIds]
-        );
-      }
-
-      return res.json({
-        success: true,
-        split: true,
-        message: `${split_payments.length} payment records created`
-      });
-    } catch (err) {
-      console.error("split payment failed:", err);
-      return res.status(500).json({ error: err.message });
-    }
-  }
-
   // ── Single payment ────────────────────────────────────────────────────────
-  if (!method || amount === undefined || amount === null) {
-    return res.status(400).json({ error: "method and amount are required" });
-  }
-
   const formattedOrderIds = parseOrderIds(order_ids);
 
   if (!table_name && formattedOrderIds.length > 0) {
@@ -545,8 +968,20 @@ router.post("/send-to-cashier", async (req, res) => {
             : Math.max(0, getOrderItemPayableAmount(entry.item) - getOrderItemPaidAmount(entry.item))),
           0
         );
-        if (Number(amount) <= 0) {
-          return res.status(409).json({ error: 'No unpaid, non-complimentary balance is available to send to the cashier.' });
+      }
+
+      if (Number(amount) <= 0) {
+        let paymentScope = selectedItems;
+        if (is_item) {
+          paymentScope = selectedItems.filter(({ orderId, index, item: sourceItem }) => (
+            sourceItem.name === item?.name
+            && (item?._orderId == null || Number(item._orderId) === Number(orderId))
+            && (item?._orderItemIndex == null || Number(item._orderItemIndex) === Number(index))
+          ));
+          if (!paymentScope.length && item) paymentScope = [{ item }];
+        }
+        if (!canQueueZeroAmountForMeasuredPour(paymentScope.map(({ item: sourceItem }) => sourceItem))) {
+          return res.status(409).json({ error: 'A zero-value cashier request requires an unpaid measured pour and no other amount due.' });
         }
       }
     }
@@ -556,27 +991,23 @@ router.post("/send-to-cashier", async (req, res) => {
          (order_ids, table_name, label, method, amount, is_item, item,
           requested_by, staff_id, credit_name, credit_phone, credit_pay_by,
           status, created_at, business_date)
-       VALUES ($1::jsonb, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, 'Pending', NOW(), $13::date)
+       VALUES ($1::jsonb, $2, $3, NULL, $4, $5, $6::jsonb, $7, $8, NULL, NULL, NULL, 'Pending', NOW(), $9::date)
        RETURNING id`,
       [
         JSON.stringify(formattedOrderIds),
         table_name,
         label || null,
-        method,
         Number(amount),
         is_item,
         item ? JSON.stringify(item) : null,
         requested_by || null,
         staff_id || null,
-        credit_info?.name || null,
-        credit_info?.phone || null,
-        credit_info?.pay_by || null,
         req.businessDate,
       ]
     );
 
     const newQueueId = result.rows[0].id;
-    console.log(`🔵 Created cashier_queue entry #${newQueueId} for ${method} payment of UGX ${amount}`);
+    console.log(`🔵 Created cashier_queue entry #${newQueueId} for payment of UGX ${amount}`);
 
     if (formattedOrderIds.length) {
       await pool.query(
@@ -585,42 +1016,10 @@ router.post("/send-to-cashier", async (req, res) => {
       );
     }
 
-    // When method is Credit, create a row in credits table
-    if (method === 'Credit' && credit_info?.name) {
-      try {
-        const selectedOrderId = is_item && item?._orderId !== undefined
-          ? Number(item._orderId)
-          : null;
-        const creditOrderId = selectedOrderId && formattedOrderIds.includes(selectedOrderId)
-          ? selectedOrderId
-          : formattedOrderIds?.[0] || null;
-        await pool.query(
-          `INSERT INTO credits
-             (order_id, table_name, label, amount, amount_paid, balance,
-              client_name, client_phone, pay_by, waiter_name, status, cashier_queue_id, created_at)
-           VALUES ($1, $2, $3, $4, 0, $4, $5, $6, $7, $8, 'PendingCashier', $9, NOW())`,
-          [
-            creditOrderId,
-            table_name,
-            label || `Credit – ${table_name}`,
-            Number(amount),
-            credit_info.name.trim(),
-            credit_info.phone?.trim() || null,
-            credit_info.pay_by?.trim()  || null,
-            requested_by || null,
-            newQueueId,
-          ]
-        );
-        console.log(`✅ Credit record created with cashier_queue_id: ${newQueueId}`);
-      } catch (creditErr) {
-        console.error('Credit record creation warning:', creditErr.message);
-      }
-    }
-
     const cashierNotification = await notificationService.sendToRoles(['CASHIER'], {
       type: 'CASHIER_PAYMENT_REQUEST',
       title: 'New payment request',
-      body: `${requested_by || 'A waiter'} sent ${table_name} a ${method} request for UGX ${Number(amount).toLocaleString()}.`,
+      body: `${requested_by || 'A waiter'} sent ${table_name} a payment request for UGX ${Number(amount).toLocaleString()}.`,
       referenceId: newQueueId,
       referenceType: 'cashier_queue',
       link: '/cashier',
@@ -689,7 +1088,7 @@ router.get('/my-payment-requests', authenticatePaymentRequestStaff, async (req, 
 // ─────────────────────────────────────────────────────────────────────────────
 router.patch(
   '/payment-requests/:id/payment-method',
-  authenticatePaymentRequestStaff,
+  requireCashier,
   async (req, res) => {
     const queueId = Number(req.params.id);
     const method = String(req.body?.method || '').trim();
@@ -697,7 +1096,7 @@ router.patch(
     const requestedCreditName = typeof creditInfo.name === 'string' ? creditInfo.name.trim() : '';
     const requestedCreditPhone = typeof creditInfo.phone === 'string' ? creditInfo.phone.trim() : '';
     const requestedCreditPayBy = typeof creditInfo.pay_by === 'string' ? creditInfo.pay_by.trim() : '';
-    const actor = req.paymentRequestActor;
+    const actor = req.cashier;
     const methods = new Set(['Cash', 'Card', 'Momo-MTN', 'Momo-Airtel', 'Credit']);
     let updatedTableName = null;
 
@@ -737,7 +1136,7 @@ router.patch(
         return res.status(409).json({ error: 'This payment request is not linked to an editable staff order.' });
       }
       const orderResult = await client.query(
-        `SELECT id, staff_id, staff_name, items
+        `SELECT id, items
          FROM public.orders
          WHERE id = ANY($1::int[])
          ORDER BY id
@@ -745,10 +1144,9 @@ router.patch(
         [orderIds]
       );
       const ordersById = new Map(orderResult.rows.map(order => [Number(order.id), order]));
-      if (orderIds.some(id => !ordersById.has(id)
-        || !isPaymentRequestOwnedByActor(ordersById.get(id), actor))) {
+      if (orderIds.some(id => !ordersById.has(id))) {
         await client.query('ROLLBACK');
-        return res.status(403).json({ error: 'You can only edit payment requests for your own orders.' });
+        return res.status(409).json({ error: 'The source order for this payment request is no longer available.' });
       }
 
       const queueItem = parseQueueItem(request.item);
@@ -760,7 +1158,7 @@ router.patch(
       if (queueItemOrderId !== null
         && (!Number.isInteger(queueItemOrderId) || !ordersById.has(queueItemOrderId))) {
         await client.query('ROLLBACK');
-        return res.status(403).json({ error: 'You can only edit payment requests for your own orders.' });
+        return res.status(409).json({ error: 'The source order for this payment request is no longer available.' });
       }
       if (request.is_item === true && Number.isInteger(Number(queueItem?._unitIndex))) {
         const orderId = queueItemOrderId;
@@ -895,7 +1293,14 @@ router.patch(
         );
       }
 
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['cashier-queue', 'credits', 'orders', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+        payload: { source: 'cashier-request-update', queueId },
+        eventKey: `cashier-request-update:${queueId}`,
+      });
       await client.query('COMMIT');
+      await invalidateCacheGroups(['cashier-queue', 'credits', 'orders', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary']);
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
       console.error('Payment request method update failed:', error);
@@ -907,8 +1312,8 @@ router.patch(
     try {
       await notificationService.sendToRoles(['CASHIER'], {
         type: 'CASHIER_PAYMENT_REQUEST',
-        title: 'Payment request updated',
-        body: `${actor.name || 'A staff member'} updated the payment method for ${updatedTableName || 'a table'} to ${method} (UGX ${Number(updatedRequest.amount).toLocaleString()}).`,
+        title: 'Cashier payment method selected',
+        body: `${actor.name || 'The cashier'} selected ${method} for ${updatedTableName || 'a table'} (UGX ${Number(updatedRequest.amount).toLocaleString()}).`,
         referenceId: queueId,
         referenceType: 'cashier_queue',
         link: '/cashier',
@@ -926,9 +1331,8 @@ router.patch(
 // ─────────────────────────────────────────────────────────────────────────────
 router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
   const { id } = req.params;
-  const { transaction_id, split_payments } = req.body || {};
+  const { payment_lines } = req.body || {};
   const confirmed_by = req.cashier.name;
-  const transactionId = String(transaction_id || '').trim();
 
   console.log(`🔵 CONFIRMING payment for queue item #${id} by ${confirmed_by || 'Cashier'}`);
 
@@ -945,21 +1349,90 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       });
     }
 
-    if (q.method === "Credit") {
-      return res.status(400).json({
-        error: "Credit payments require manager approval — use Request Approval instead"
-      });
-    }
-
     if (q.status === 'Confirmed') {
       return res.json({ success: true, message: "Already confirmed" });
     }
 
-    if (q.method === "Momo-MTN" || q.method === "Momo-Airtel") {
-      if (!/^[A-Za-z0-9-]{4,100}$/.test(transactionId)) {
-        return res.status(400).json({ error: "Enter a valid transaction ID for Momo payments" });
-      }
+    q.item = parseQueueItem(q.item);
+    const sourceOrderIds = [...new Set([
+      ...getQueueOrderIds(q.order_ids || []),
+      Number(q.item?._orderId),
+    ].filter((orderId) => Number.isInteger(orderId) && orderId > 0))];
+    const sourceOrdersResult = sourceOrderIds.length
+      ? await pool.query(
+        'SELECT id, items FROM public.orders WHERE id = ANY($1::int[])',
+        [sourceOrderIds]
+      )
+      : { rows: [] };
+    const sourceOrders = new Map(sourceOrdersResult.rows.map((row) => {
+      let items = row.items;
+      if (typeof items === 'string') items = JSON.parse(items || '[]');
+      return [Number(row.id), Array.isArray(items) ? items : []];
+    }));
+    let pourPricing;
+    try {
+      pourPricing = prepareCashierPourPricing({
+        queue: q,
+        sourceOrders,
+        priceEntries: req.body?.manual_pour_prices,
+        cashier: req.cashier,
+      });
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
     }
+    const amountDue = pourPricing?.amount ?? Number(q.amount);
+
+    let payments;
+    try {
+      payments = normalizeCashierPaymentLines(payment_lines, amountDue);
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+    if (q.method === 'Credit') {
+      return res.status(409).json({
+        error: 'Update the cashier-selected payment method before confirming this previously marked credit request.',
+      });
+    }
+    if (q.method !== payments[0].method) {
+      return res.status(409).json({ error: 'Save the cashier-selected payment method before confirming.' });
+    }
+    if (q.status !== 'Pending') {
+      return res.status(409).json({ error: 'This request is no longer waiting for cashier processing.' });
+    }
+    const servingInventoryError = await consumeConfiguredServingSales({
+      queue: q,
+      sourceOrders,
+      businessDate: req.businessDate,
+      createdBy: confirmed_by,
+    });
+    if (servingInventoryError) {
+      return res.status(409).json({ error: servingInventoryError });
+    }
+    if (payments.length > 1) {
+      const result = await confirmSplitCashierPayment({
+        queueId: Number(id),
+        payments,
+        confirmedBy: confirmed_by,
+        confirmedByStaffId: req.cashier.id,
+        businessDate: req.businessDate,
+        manualPourPrices: req.body?.manual_pour_prices,
+        cashier: req.cashier,
+      });
+      if (result.alreadyConfirmed) return res.json({ success: true, message: 'Already confirmed' });
+      return res.json({
+        success: true,
+        split: true,
+        method: 'Split',
+        new_order_id: result.orderIds[0] || null,
+        new_order_ids: result.orderIds,
+        payments,
+        amount: result.amount,
+      });
+    }
+    const payment = payments[0];
+    const paymentMethod = payment.method;
+    const orderPaymentMethod = paymentMethod.toLowerCase();
+    const transactionId = payment.transaction_id || '';
     if (q.is_item === true && Number.isInteger(Number(q.item?._unitIndex))) {
       const sourceOrderId = Number(q.item?._orderId);
       const sourceIndex = Number(q.item?._orderItemIndex);
@@ -988,26 +1461,29 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     const revenueBreakdown = await getSaleRevenueBreakdown(parseOrderIds(q.order_ids || []), {
       item: q.item,
       isItem: q.is_item,
-      amount: q.amount,
+      amount: amountDue,
+      pourOverrides: pourPricing?.overrides,
+      sourceOrders,
     });
     await createSalesJournalEntry({
-      amount: q.amount,
-      paymentMethod: q.method,
+      amount: amountDue,
+      paymentMethod,
       revenueBreakdown,
       description: `Cashier sale · ${q.table_name || 'WALK-IN'}`,
       sourceTransaction: `cashier_queue:${id}`,
       postedBy: confirmed_by || 'Cashier',
+      postedByStaffId: req.cashier.id,
       entryDate: req.businessDate,
     });
 
     await pool.query(
       `UPDATE cashier_queue
-       SET status = 'Confirmed', confirmed_by = $1, confirmed_at = NOW(), transaction_id = $2, business_date = $3::date
-       WHERE id = $4`,
-      [confirmed_by || "Cashier", transactionId || null, req.businessDate, id]
+       SET status = 'Confirmed', amount = $7, method = $2, payment_details = $3::jsonb,
+           confirmed_by = $1, confirmed_by_staff_id = $4, confirmed_at = NOW(), transaction_id = $5,
+           business_date = $6::date
+       WHERE id = $8`,
+      [confirmed_by || "Cashier", paymentMethod, JSON.stringify(payments), req.cashier.id, transactionId || null, req.businessDate, amountDue, id]
     );
-
-    const paymentMethod = q.method.toLowerCase();
 
     let waiterName = null;
     if (q.order_ids && q.order_ids.length) {
@@ -1026,10 +1502,10 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
        VALUES ($1, $2, $3, 'Paid', true, true, $4, $5, $6::jsonb, $7,
                NOW(), NOW(), NOW(), false, false, $8::date, $8::date)
        RETURNING id`,
-      [q.table_name, paymentMethod, q.amount, waiterName, q.staff_id || null, JSON.stringify(q.order_ids || []), transactionId || null, req.businessDate]
+      [q.table_name, orderPaymentMethod, amountDue, waiterName, q.staff_id || null, JSON.stringify(q.order_ids || []), transactionId || null, req.businessDate]
     );
     const newOrderId = newOrderRes.rows[0].id;
-    console.log(`✅ Created paid order #${newOrderId} for UGX ${q.amount} via ${paymentMethod}, staff_name="${waiterName}"`);
+    console.log(`✅ Created paid order #${newOrderId} for UGX ${amountDue} via ${orderPaymentMethod}, staff_name="${waiterName}"`);
 
     // ── 2. Stamp _rowPaid on confirmed items in original orders ─────────────
     // MUST happen before the archive check so the check sees up-to-date items.
@@ -1049,7 +1525,19 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
         let updated = false;
         const unitPaidItems = [];
         const updatedItems = items.map((item, itemIndex) => {
-          let newItem = { ...item };
+          let newItem = applyCashierPourPrice(
+            item,
+            pourPricing?.overrides.get(getCashierPourPriceKey(Number(orderId), itemIndex))
+          );
+          if (Array.isArray(item.unitStates)) {
+            item.unitStates.forEach((state, unitIndex) => {
+              if (!state) return;
+              newItem = applyCashierPourPrice(
+                newItem,
+                pourPricing?.overrides.get(getCashierPourPriceKey(Number(orderId), itemIndex, unitIndex))
+              );
+            });
+          }
           let itemUpdated = false;
           const isSelectedUnit = q.is_item === true
             && q.item?.name === item.name
@@ -1059,12 +1547,12 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
 
           if (isSelectedUnit) {
             const unitIndex = Number(q.item._unitIndex);
-            const unitStates = getOrderItemUnitStates(item);
+            const unitStates = getOrderItemUnitStates(newItem);
             const state = unitStates[unitIndex];
             if (!state || state.paid === true || state.voidProcessed === true
               || state.voidRequested === true || state.paymentRequested !== true
               || Number(state.cashierQueueId) !== Number(id)) return newItem;
-            const paidAmount = getOrderItemUnitPayableAmount(item, unitIndex);
+            const paidAmount = getOrderItemUnitPayableAmount(newItem, unitIndex);
             if (paidAmount <= 0) return newItem;
             unitStates[unitIndex] = {
               ...state,
@@ -1077,7 +1565,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
               paymentRequested: false,
               cashierQueueId: null,
               paidAt: new Date().toISOString(),
-              paymentMethod,
+              paymentMethod: orderPaymentMethod,
               transactionId: transactionId || null,
             };
             const activeUnits = unitStates.filter(unit => unit?.voidProcessed !== true);
@@ -1086,9 +1574,9 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             newItem.paidAmount = getOrderItemPaidAmount(newItem);
             updated = true;
             itemUpdated = true;
-            const unitGrossAmount = getOrderItemOriginalAmount(item) / unitStates.length;
+            const unitGrossAmount = getOrderItemOriginalAmount(newItem) / unitStates.length;
             const unitPaidItem = {
-              ...item,
+              ...newItem,
               quantity: 1,
               price: unitGrossAmount,
               originalUnitPrice: unitGrossAmount,
@@ -1104,7 +1592,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
               _approvedUnitSale: true,
               paid_at: new Date().toISOString(),
               payment_confirmed: true,
-              payment_method: paymentMethod,
+              payment_method: orderPaymentMethod,
               transaction_id: transactionId || null,
               paymentRequested: false,
             };
@@ -1117,14 +1605,14 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             && (q.item._orderId === undefined || Number(q.item._orderId) === Number(orderId))
             && (q.item._orderItemIndex === undefined || q.item._orderItemIndex === itemIndex)) {
             // Single-item payment: only stamp the matching item
-            if (item._rowPaid !== true && getOrderItemPayableAmount(item) > 0) {
+            if (newItem._rowPaid !== true && getOrderItemPayableAmount(newItem) > 0) {
               updated = true;
               itemUpdated = true;
               newItem._rowPaid          = true;
-              newItem.paidAmount        = getOrderItemPayableAmount(item);
+              newItem.paidAmount        = getOrderItemPayableAmount(newItem);
               newItem.paid_at           = new Date().toISOString();
               newItem.payment_confirmed = true;
-              newItem.payment_method    = paymentMethod;
+              newItem.payment_method    = orderPaymentMethod;
               newItem.transaction_id   = transactionId || null;
             }
             if (item.paymentRequested === true) {
@@ -1133,23 +1621,25 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
               newItem.paymentRequested = false;
             }
           } else if (!q.is_item && Array.isArray(item.unitStates)) {
-            const unitStates = getOrderItemUnitStates(item);
+            const unitStates = getOrderItemUnitStates(newItem);
             unitStates.forEach((state, unitIndex) => {
               if (!state || state.paid === true || state.voidProcessed === true
                 || state.voidRequested === true || state.creditRequested === true) return;
-              const paidAmount = getOrderItemUnitPayableAmount(item, unitIndex);
+              const paidAmount = getOrderItemUnitPayableAmount(newItem, unitIndex);
               if (paidAmount <= 0) return;
               unitStates[unitIndex] = {
                 ...state,
                 paid: true,
                 paidAmount,
                 paidAt: new Date().toISOString(),
-                paymentMethod,
+                paymentMethod: orderPaymentMethod,
                 transactionId: transactionId || null,
               };
-              const unitGrossAmount = getOrderItemOriginalAmount(item) / unitStates.length;
+              const unitGrossAmount = isManualPourItem(newItem)
+                ? getOrderItemUnitPayableAmount(newItem, unitIndex)
+                : getOrderItemOriginalAmount(newItem) / unitStates.length;
               const paidUnitItem = {
-                ...item,
+                ...newItem,
                 quantity: 1,
                 price: unitGrossAmount,
                 originalUnitPrice: unitGrossAmount,
@@ -1165,8 +1655,17 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
                 _approvedUnitSale: true,
                 paid_at: new Date().toISOString(),
                 payment_confirmed: true,
-                payment_method: paymentMethod,
+                payment_method: orderPaymentMethod,
                 transaction_id: transactionId || null,
+                ...(isManualPourItem(newItem) ? {
+                  cashierPriceOverride: true,
+                  cashierPricePending: false,
+                  drink_serving: {
+                    ...newItem.drink_serving,
+                    unit_selling_price: unitGrossAmount,
+                    total_selling_amount: unitGrossAmount,
+                  },
+                } : {}),
               };
               confirmedItems.push(paidUnitItem);
               unitPaidItems.push(paidUnitItem);
@@ -1181,7 +1680,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             // Whole-order payment: stamp every non-credit, non-voided, unpaid item
             if (
               item._rowPaid !== true &&
-              getOrderItemPayableAmount(item) > 0 &&
+              getOrderItemPayableAmount(newItem) > 0 &&
               !item.creditRequested &&
               item.status !== 'VOIDED' &&
               !(item.payment_method || '').toUpperCase().includes('CREDIT')
@@ -1189,10 +1688,10 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
               updated = true;
               itemUpdated = true;
               newItem._rowPaid          = true;
-              newItem.paidAmount        = getOrderItemPayableAmount(item);
+              newItem.paidAmount        = getOrderItemPayableAmount(newItem);
               newItem.paid_at           = new Date().toISOString();
               newItem.payment_confirmed = true;
-              newItem.payment_method    = paymentMethod;
+              newItem.payment_method    = orderPaymentMethod;
               newItem.transaction_id   = transactionId || null;
             }
             if (item.paymentRequested === true) {
@@ -1210,7 +1709,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             && newItem._rowPaid === true && item._rowPaid !== true) {
             const itemPaymentAmount = Math.max(
               0,
-              getOrderItemPayableAmount(item) - getOrderItemPaidAmount(item)
+              getOrderItemPayableAmount(newItem) - getOrderItemPaidAmount(item)
             );
             confirmedItems.push({
               ...newItem,
@@ -1249,15 +1748,32 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       }
     }
     if (confirmedItems.length === 0 && q.is_item && q.item && !q.order_ids?.length) {
+      let paidItem = applyCashierPourPrice(
+        q.item,
+        pourPricing?.overrides.get(getCashierPourPriceKey(
+          q.item._orderId ?? null,
+          q.item._orderItemIndex ?? null
+        ))
+      );
+      if (Number.isInteger(Number(q.item._unitIndex))) {
+        paidItem = applyCashierPourPrice(
+          paidItem,
+          pourPricing?.overrides.get(getCashierPourPriceKey(
+            q.item._orderId ?? null,
+            q.item._orderItemIndex ?? null,
+            Number(q.item._unitIndex)
+          ))
+        );
+      }
       confirmedItems.push({
-        ...q.item,
+        ...paidItem,
         _rowPaid: true,
-        paidAmount: Number(q.amount),
-        line_total: Number(q.amount),
-        payableAmount: Number(q.amount),
+        paidAmount: Number(amountDue),
+        line_total: Number(amountDue),
+        payableAmount: Number(amountDue),
         paid_at: new Date().toISOString(),
         payment_confirmed: true,
-        payment_method: paymentMethod,
+        payment_method: orderPaymentMethod,
         transaction_id: transactionId || null,
         paymentRequested: false,
       });
@@ -1321,21 +1837,21 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       ? getOrderPayableTotal(confirmedItems)
       : q.is_item && q.item
         ? getOrderItemPayableAmount(q.item)
-        : Number(q.amount);
+        : Number(amountDue);
     await updateDailySummary({
-      amount: q.amount,
+        amount: amountDue,
       grossAmount,
-      method: paymentMethod,
+      method: orderPaymentMethod,
       orderCount: 0,
       date: req.businessDate,
     });
 
     await logActivity(pool, 'SALE',
-      `${q.table_name || 'Table'} — UGX ${Number(q.amount).toLocaleString()} ${q.method} confirmed by ${confirmed_by || 'Cashier'}`,
-      { queue_id: id, method: q.method, amount: q.amount, new_order_id: newOrderId }
+      `${q.table_name || 'Table'} — UGX ${Number(amountDue).toLocaleString()} ${paymentMethod} confirmed by ${confirmed_by || 'Cashier'}`,
+      { queue_id: id, method: paymentMethod, amount: amountDue, new_order_id: newOrderId }
     );
 
-    res.json({ success: true, new_order_id: newOrderId });
+    res.json({ success: true, new_order_id: newOrderId, method: paymentMethod, amount: amountDue });
   } catch (err) {
     console.error("cashier confirm failed:", err);
     res.status(500).json({ error: err.message });
@@ -1345,6 +1861,33 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/cashier-ops/cashier-queue
 // ─────────────────────────────────────────────────────────────────────────────
+router.get('/reports', requireCashier, async (req, res) => {
+  const today = currentBusinessDate();
+  const startDate = req.query.startDate || today;
+  const endDate = req.query.endDate || today;
+  const cashierId = Number(req.cashier.id);
+  if (!Number.isInteger(cashierId) || cashierId <= 0) {
+    return res.status(401).json({ error: 'Authenticated cashier identity is unavailable.' });
+  }
+  if (!isValidReportDate(startDate) || !isValidReportDate(endDate) || startDate > endDate) {
+    return res.status(400).json({ error: 'Provide a valid reporting date range.' });
+  }
+
+  try {
+    const report = await buildCashierReport(pool, {
+      cashierId,
+      cashierName: req.cashier.name,
+      startDate,
+      endDate,
+    });
+    res.set('Cache-Control', 'private, no-store');
+    return res.json(report);
+  } catch (error) {
+    console.error('Cashier report failed:', error);
+    return res.status(500).json({ error: 'Unable to load cashier report.' });
+  }
+});
+
 router.get("/cashier-queue", requireCashier, async (req, res) => {
   try {
     const result = await pool.query(
@@ -1374,7 +1917,59 @@ router.get("/cashier-queue", requireCashier, async (req, res) => {
        LIMIT 500`,
       [req.query.date || req.businessDate]
     );
-    res.json(result.rows);
+    const sourceOrderIds = [...new Set(result.rows.flatMap((row) => getQueueOrderIds(row.order_ids)))];
+    const sourceOrderResult = sourceOrderIds.length
+      ? await pool.query(
+        'SELECT id, items FROM public.orders WHERE id = ANY($1::int[])',
+        [sourceOrderIds]
+      )
+      : { rows: [] };
+    const sourceOrders = new Map(sourceOrderResult.rows.map((row) => {
+      let items = row.items;
+      if (typeof items === 'string') items = JSON.parse(items || '[]');
+      if (!Array.isArray(items)) throw new Error(`Order ${row.id} has invalid item data.`);
+      return [Number(row.id), items];
+    }));
+    const queueRows = result.rows.map((row) => {
+      if (row.is_public_order) return row;
+      const queueItem = parseQueueItem(row.item);
+      const queue = { ...row, item: queueItem };
+      const orderItems = getQueueOrderIds(row.order_ids).flatMap((orderId) => (
+        (sourceOrders.get(orderId) || []).map((item, itemIndex) => ({
+          ...item,
+          _orderId: orderId,
+          _orderItemIndex: itemIndex,
+        }))
+      ));
+      const selectedOrderItems = row.is_item
+        ? orderItems.filter((item) => (
+          (queueItem?._orderId == null || Number(queueItem._orderId) === Number(item._orderId))
+          && (queueItem?._orderItemIndex == null
+            || Number(queueItem._orderItemIndex) === Number(item._orderItemIndex))
+          && (!queueItem?.name || queueItem.name === item.name)
+        ))
+        : orderItems;
+      const pourTargets = collectCashierPourTargets(queue, sourceOrders);
+      return {
+        ...row,
+        item: queueItem,
+        order_items: selectedOrderItems.length
+          ? selectedOrderItems
+          : queueItem ? [{ ...queueItem }] : [],
+        manual_pour_items: pourTargets.map((target) => ({
+          ...target.item,
+          order_id: target.orderId,
+          item_index: target.itemIndex,
+          unit_index: target.unitIndex,
+          quantity: target.quantity,
+          paid_amount: target.paidAmount,
+          estimated_due: target.dueCents / 100,
+          volume_ml: Number(target.item.serving_volume_ml ?? target.item.drink_serving?.volume_ml) || null,
+          price_key: getCashierPourPriceKey(target.orderId, target.itemIndex, target.unitIndex),
+        })),
+      };
+    });
+    res.json(queueRows);
   } catch (err) {
     console.error("cashier-queue fetch failed:", err);
     res.status(500).json({ error: "Failed to fetch queue" });
@@ -1665,9 +2260,10 @@ router.patch("/cashier-queue/:id/reject", requireCashier, async (req, res) => {
 
     await pool.query(
       `UPDATE cashier_queue
-       SET status = 'Rejected', confirmed_by = $1, confirmed_at = NOW()
-       WHERE id = $2`,
-      [reason || "Rejected by cashier", id]
+       SET status = 'Rejected', confirmed_by = $1, confirmed_by_staff_id = $2,
+           reject_reason = $3, confirmed_at = NOW()
+       WHERE id = $4`,
+      [req.cashier.name, req.cashier.id, reason || "Rejected by cashier", id]
     );
 
     if (ids.length > 0) {
@@ -1984,6 +2580,58 @@ router.get("/credits", async (req, res) => {
   }
 });
 
+router.get("/my-credits", authenticatePaymentRequestStaff, async (req, res) => {
+  const actor = req.paymentRequestActor;
+  try {
+    const result = await pool.query(
+      `SELECT c.*,
+              COALESCE(c.amount - c.amount_paid, c.amount) AS balance,
+              COALESCE(
+                NULLIF(BTRIM(cq.requested_by), ''),
+                NULLIF(BTRIM(c.waiter_name), ''),
+                NULLIF(BTRIM(o.staff_name), '')
+              ) AS owner_name,
+              COALESCE(cq.staff_id, o.staff_id) AS owner_staff_id,
+              COALESCE(
+                json_agg(
+                  json_build_object(
+                    'id', cs.id,
+                    'amount_paid', cs.amount_paid,
+                    'method', cs.method,
+                    'transaction_id', cs.transaction_id,
+                    'notes', cs.notes,
+                    'settled_by', cs.settled_by,
+                    'created_at', cs.created_at,
+                    'business_date', cs.business_date
+                  ) ORDER BY cs.created_at DESC
+                ) FILTER (WHERE cs.id IS NOT NULL),
+                '[]'
+              ) AS settlements
+       FROM public.credits c
+       LEFT JOIN public.credit_settlements cs ON cs.credit_id = c.id
+       LEFT JOIN public.cashier_queue cq ON cq.id = c.cashier_queue_id
+       LEFT JOIN public.orders o ON o.id = c.order_id
+       WHERE COALESCE(cq.staff_id, o.staff_id) = $1
+          OR (
+            COALESCE(cq.staff_id, o.staff_id) IS NULL
+            AND LOWER(COALESCE(
+              NULLIF(BTRIM(cq.requested_by), ''),
+              NULLIF(BTRIM(c.waiter_name), ''),
+              NULLIF(BTRIM(o.staff_name), ''),
+              ''
+            )) = LOWER($2)
+          )
+       GROUP BY c.id, cq.requested_by, cq.staff_id, o.staff_name, o.staff_id
+       ORDER BY c.created_at DESC`,
+      [actor.id, actor.name]
+    );
+    return res.json(result.rows);
+  } catch (error) {
+    console.error('Staff credits fetch failed:', error);
+    return res.status(500).json({ error: 'Failed to load your credits.' });
+  }
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/cashier-ops/staff/credit-settlements
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2014,11 +2662,15 @@ router.get("/staff/credit-settlements", async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /api/cashier-ops/credits/:id/settle
 // ─────────────────────────────────────────────────────────────────────────────
-router.patch("/credits/:id/settle", async (req, res) => {
+router.patch("/credits/:id/settle", requireCashier, async (req, res) => {
   const { id } = req.params;
-  const { settled_by, method, transaction_id, notes, amount_paid } = req.body || {};
+  const { method, transaction_id, notes, amount_paid } = req.body || {};
 
   const paymentMethod = (method && method.trim()) ? method.trim() : "Cash";
+  const transactionId = String(transaction_id || '').trim();
+  if (paymentMethod.startsWith('Momo-') && !isMomoTransactionIdLastFour(transactionId)) {
+    return res.status(400).json({ error: 'Enter the last 4 digits of the mobile money transaction ID.' });
+  }
   console.log(`🔵 Settling credit #${id} with method: ${paymentMethod}, amount: ${amount_paid}`);
 
   try {
@@ -2035,9 +2687,9 @@ router.patch("/credits/:id/settle", async (req, res) => {
     // Insert settlement record
     await pool.query(
       `INSERT INTO credit_settlements 
-         (credit_id, amount_paid, method, transaction_id, notes, settled_by)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [id, paid_amount, paymentMethod, transaction_id || null, notes || null, settled_by]
+         (credit_id, amount_paid, method, transaction_id, notes, settled_by, settled_by_staff_id, business_date)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date)`,
+      [id, paid_amount, paymentMethod, transactionId || null, notes || null, req.cashier.name, req.cashier.id, req.businessDate]
     );
 
     // Update credit record
@@ -2053,7 +2705,7 @@ router.patch("/credits/:id/settle", async (req, res) => {
            status = $6,
            updated_at = NOW()
        WHERE id = $7`,
-      [is_full, paymentMethod, transaction_id || null, total_paid, credit_total - total_paid, newStatus, id]
+      [is_full, paymentMethod, transactionId || null, total_paid, credit_total - total_paid, newStatus, id]
     );
 
     // Update linked order item — mark paid but keep payment_method = 'Credit'

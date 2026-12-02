@@ -219,7 +219,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
           columns: ['Metric', 'Value'],
           rows: [
             ['Orders', report.summary?.total_orders ?? 0],
-            ['Sales', money(report.summary?.total_sales)],
+            ['Total order value', money(report.summary?.total_order_value ?? report.summary?.total_sales)],
             ['Sales less waived comps', money(salesAfterWaivedComps(report.summary?.total_sales, report.summary?.complimentary_waived_amount))],
             ['Complimentary quantity', report.summary?.complimentary_quantity ?? 0],
             ['Fully waived quantity', report.summary?.fully_waived_quantity ?? 0],
@@ -237,7 +237,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
             ['Gross profit', money(report.summary?.gross_profit)],
             ['Inventory consumption', money(report.summary?.consumption_value)],
             ['Waste', money(report.summary?.waste)],
-            ['Collected', money(report.summary?.amount_collected)],
+            ['Actual revenue collected', money(report.summary?.actual_revenue_collected ?? report.summary?.amount_collected)],
             ['Outstanding', money(report.summary?.outstanding_balance)],
           ],
         },
@@ -282,7 +282,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
         [],
         ['Metric', 'Value'],
         ['Orders', Number(report.summary?.total_orders || 0)],
-        ['Sales (UGX)', Number(report.summary?.total_sales || 0)],
+        ['Total order value (UGX)', Number(report.summary?.total_order_value ?? report.summary?.total_sales ?? 0)],
         ['Sales less waived comps (UGX)', salesAfterWaivedComps(report.summary?.total_sales, report.summary?.complimentary_waived_amount)],
         ['Complimentary quantity', Number(report.summary?.complimentary_quantity || 0)],
         ['Fully waived quantity', Number(report.summary?.fully_waived_quantity || 0)],
@@ -293,7 +293,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
         ['Voided sales value (UGX)', Number(report.summary?.voided_total || 0)],
         ['Voided COGS (UGX)', Number(report.summary?.voided_cogs || 0)],
         ['Voided COGS items to review', Number(report.summary?.voided_cogs_review_count || 0)],
-        ['Collected (UGX)', Number(report.summary?.amount_collected || 0)],
+        ['Actual revenue collected (UGX)', Number(report.summary?.actual_revenue_collected ?? report.summary?.amount_collected ?? 0)],
         ['Outstanding (UGX)', Number(report.summary?.outstanding_balance || 0)],
       ];
       const menuRows = [
@@ -403,7 +403,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
           columns: ['Metric', 'Value'],
           rows: [
             ['Orders', totals.total_orders],
-            ['Sales', money(totals.total_sales)],
+            ['Total order value', money(totals.total_order_value ?? totals.total_sales)],
             ['Sales less waived comps', money(salesAfterWaivedComps(totals.total_sales, totals.complimentary_waived_amount))],
             ['Complimentary quantity', totals.complimentary_quantity],
             ['Fully waived quantity', totals.fully_waived_quantity],
@@ -813,7 +813,8 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
           </table></div> : <>
             <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[
               ['Orders', summary.total_orders],
-              ['Sales', money(summary.total_sales)],
+              ['Total order value', money(summary.total_order_value ?? summary.total_sales)],
+              ['Actual revenue collected', money(summary.actual_revenue_collected ?? summary.amount_collected)],
               ['Sales less waived comps', money(salesAfterWaivedComps(summary.total_sales, summary.complimentary_waived_amount))],
               ['Complimentary quantity', summary.complimentary_quantity || 0],
               ['Fully waived quantity', summary.fully_waived_quantity || 0],

@@ -6,9 +6,68 @@ export function orderItemUnitPriceSql(item = 'item') {
   )`;
 }
 
+function hasMeasuredServingSql(item) {
+  return `(LOWER(COALESCE(${item}->>'serving_type', '')) NOT IN ('shot', 'wine_glass')
+    AND COALESCE(
+    NULLIF(${item}->>'serving_volume_ml', '')::numeric,
+    NULLIF(${item}->'drink_serving'->>'volume_ml', '')::numeric,
+    0
+  ) > 0)`;
+}
+
+export function orderItemCashierAdjustedUnitPriceSql(item = 'item') {
+  const baseUnitPrice = orderItemUnitPriceSql(item);
+  const isMeasuredServing = hasMeasuredServingSql(item);
+  const lineUnitPrice = `CASE
+    WHEN ${isMeasuredServing}
+    THEN CASE WHEN COALESCE(${item}->>'cashierPriceOverride', 'false') = 'true'
+      THEN ${baseUnitPrice} ELSE 0 END
+    ELSE ${baseUnitPrice}
+  END`;
+  return `CASE
+    WHEN jsonb_typeof(${item}->'unitStates') = 'array'
+      AND jsonb_array_length(${item}->'unitStates') > 0
+    THEN COALESCE((
+      SELECT AVG(CASE
+        WHEN ${isMeasuredServing}
+        THEN COALESCE(NULLIF(priced_unit.value->>'cashierPricePerPour', '')::numeric, 0)
+        ELSE COALESCE(
+          NULLIF(priced_unit.value->>'cashierPricePerPour', '')::numeric,
+          ${baseUnitPrice}
+        )
+      END)
+      FROM jsonb_array_elements(${item}->'unitStates') AS priced_unit(value)
+    ), ${lineUnitPrice})
+    ELSE ${lineUnitPrice}
+  END`;
+}
+
 function servingLineAmountSql(item) {
-  return `${orderItemUnitPriceSql(item)}
-    * COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1)`;
+  const unitPrice = orderItemUnitPriceSql(item);
+  const isMeasuredServing = hasMeasuredServingSql(item);
+  const adjustedUnitPrice = orderItemCashierAdjustedUnitPriceSql(item);
+  const unitStateTotal = `COALESCE((
+    SELECT SUM(CASE
+      WHEN COALESCE(serving_unit.value->>'voidProcessed', 'false') = 'true' THEN 0
+      WHEN ${isMeasuredServing}
+      THEN COALESCE(NULLIF(serving_unit.value->>'cashierPricePerPour', '')::numeric, 0)
+      ELSE COALESCE(
+        NULLIF(serving_unit.value->>'cashierPricePerPour', '')::numeric,
+        ${unitPrice}
+      )
+    END)
+    FROM jsonb_array_elements(CASE
+      WHEN jsonb_typeof(${item}->'unitStates') = 'array' THEN ${item}->'unitStates'
+      ELSE '[]'::jsonb
+    END) AS serving_unit(value)
+  ), 0)`;
+
+  return `CASE
+    WHEN jsonb_typeof(${item}->'unitStates') = 'array'
+      AND jsonb_array_length(${item}->'unitStates') > 0
+    THEN ${unitStateTotal}
+    ELSE ${adjustedUnitPrice} * COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1)
+  END`;
 }
 
 function originalAmountSql(item) {
@@ -38,14 +97,25 @@ function originalAmountSql(item) {
 function storedLineAmountSql(item) {
   return `COALESCE(
     CASE WHEN jsonb_typeof(${item}->'drink_serving') = 'object'
-      THEN LEAST(
-        ${servingLineAmountSql(item)},
-        COALESCE(
-          NULLIF(${item}->>'line_total', '')::numeric,
-          NULLIF(${item}->>'lineTotal', '')::numeric,
-          ${servingLineAmountSql(item)}
+      THEN CASE
+        WHEN EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(CASE
+            WHEN jsonb_typeof(${item}->'unitStates') = 'array' THEN ${item}->'unitStates'
+            ELSE '[]'::jsonb
+          END) AS priced_unit(value)
+          WHERE NULLIF(priced_unit.value->>'cashierPricePerPour', '') IS NOT NULL
         )
-      )
+        THEN ${servingLineAmountSql(item)}
+        ELSE LEAST(
+          ${servingLineAmountSql(item)},
+          COALESCE(
+            NULLIF(${item}->>'line_total', '')::numeric,
+            NULLIF(${item}->>'lineTotal', '')::numeric,
+            ${servingLineAmountSql(item)}
+          )
+        )
+      END
     END,
     NULLIF(${item}->>'line_total', '')::numeric,
     NULLIF(${item}->>'lineTotal', '')::numeric,
@@ -87,4 +157,64 @@ export function orderItemPayableAmountSql(item = 'item') {
     )
     ELSE ${storedLineAmountSql(item)}
   END`;
+}
+
+export function orderItemSalesRecognizedSql(item = 'item') {
+  return `(
+    COALESCE(${item}->>'payment_confirmed', 'false') = 'true'
+    OR COALESCE(${item}->>'_rowPaid', 'false') = 'true'
+    OR COALESCE(NULLIF(${item}->>'paidAmount', '')::numeric, 0) > 0
+    OR COALESCE(NULLIF(${item}->>'partial_amount_paid', '')::numeric, 0) > 0
+    OR COALESCE(NULLIF(${item}->>'amount_paid', '')::numeric, 0) > 0
+    OR COALESCE(${item}->>'creditApproved', 'false') = 'true'
+    OR COALESCE(${item}->>'_approvedCreditSale', 'false') = 'true'
+    OR EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(CASE
+        WHEN jsonb_typeof(${item}->'unitStates') = 'array' THEN ${item}->'unitStates'
+        ELSE '[]'::jsonb
+      END) AS recognized_unit(value)
+      WHERE (
+        COALESCE(recognized_unit.value->>'paid', 'false') = 'true'
+        OR COALESCE(recognized_unit.value->>'creditApproved', 'false') = 'true'
+        OR COALESCE(NULLIF(recognized_unit.value->>'paidAmount', '')::numeric, 0) > 0
+      )
+        AND COALESCE(recognized_unit.value->>'voidProcessed', 'false') <> 'true'
+    )
+  )`;
+}
+
+export function orderItemCollectedAmountSql(item = 'item') {
+  const payable = orderItemPayableAmountSql(item);
+  const unitCollected = `COALESCE((
+    SELECT SUM(CASE
+      WHEN COALESCE(unit_state.value->>'voidProcessed', 'false') = 'true' THEN 0
+      WHEN COALESCE(unit_state.value->>'paid', 'false') = 'true'
+      THEN COALESCE(
+        NULLIF(unit_state.value->>'paidAmount', '')::numeric,
+        ${payable} / GREATEST(COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1), 1)
+      )
+      ELSE COALESCE(NULLIF(unit_state.value->>'paidAmount', '')::numeric, 0)
+    END)
+    FROM jsonb_array_elements(CASE
+      WHEN jsonb_typeof(${item}->'unitStates') = 'array' THEN ${item}->'unitStates'
+      ELSE '[]'::jsonb
+    END) AS unit_state(value)
+  ), 0)`;
+  const itemPaid = `COALESCE(
+    NULLIF(${item}->>'paidAmount', '')::numeric,
+    NULLIF(${item}->>'partial_amount_paid', '')::numeric,
+    NULLIF(${item}->>'amount_paid', '')::numeric,
+    CASE
+      WHEN COALESCE(${item}->>'_rowPaid', 'false') = 'true'
+        OR COALESCE(${item}->>'payment_confirmed', 'false') = 'true'
+      THEN ${payable}
+      ELSE 0
+    END
+  )`;
+
+  return `LEAST(${payable}, GREATEST(0, CASE
+    WHEN jsonb_typeof(${item}->'unitStates') = 'array' THEN ${unitCollected}
+    ELSE ${itemPaid}
+  END))`;
 }

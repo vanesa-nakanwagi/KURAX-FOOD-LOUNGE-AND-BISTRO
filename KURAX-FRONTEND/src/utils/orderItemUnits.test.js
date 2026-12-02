@@ -33,6 +33,39 @@ test("allocates rounded unit balances without losing the line total", () => {
   assert.equal(amount, 30);
 });
 
+test("measured pour unit expansion preserves cashier prices and leaves unpriced units at zero", () => {
+  const rows = expandOrderItemUnits({
+    name: "Wine",
+    quantity: 2,
+    price: 0,
+    serving_volume_ml: 50,
+    drink_serving: { volume_ml: 50, unit_selling_price: 0 },
+    unitStates: [{ cashierPricePerPour: 8000 }, {}],
+  });
+
+  assert.equal(rows[0].price, 8000);
+  assert.equal(rows[0].payableAmount, 8000);
+  assert.equal(rows[1].price, 0);
+  assert.equal(rows[1].payableAmount, 0);
+});
+
+test("configured wine glass unit expansion retains the saved serving price", () => {
+  const rows = expandOrderItemUnits({
+    name: "Four Cousins Sweet White 1.5L (Wine Glass)",
+    serving_type: "wine_glass",
+    serving_volume_ml: 150,
+    quantity: 2,
+    price: 10000,
+    originalLineAmount: 20000,
+    payableAmount: 20000,
+  });
+
+  assert.equal(rows[0].price, 10000);
+  assert.equal(rows[0].payableAmount, 10000);
+  assert.equal(rows[1].price, 10000);
+  assert.equal(rows[1].payableAmount, 10000);
+});
+
 test("expands credit state only onto the requested unit", () => {
   const rows = expandOrderItemUnits({
     name: "Mineral Water",

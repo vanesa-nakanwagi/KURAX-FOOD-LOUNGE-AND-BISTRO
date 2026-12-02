@@ -5,6 +5,8 @@ import { getCounterCash } from '../helpers/pettyCash.js';
 import logActivity from '../utils/logsActivity.js';
 import { hasValidRetrospectiveCounts } from '../helpers/dayClosureValidation.js';
 import { getLiveBusinessDate } from '../helpers/businessDateFormat.js';
+import { invalidateCacheGroups } from '../utils/cache.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 
 const router = express.Router();
 
@@ -372,7 +374,24 @@ router.post('/close-day', async (req, res) => {
       }
     });
 
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['day-status', 'daily-summary', 'accountant-today', 'cashier-queue', 'credits', 'orders', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'day-close', businessDate: closingDate },
+      eventKey: `day-close:${closingDate}`,
+    });
     await client.query('COMMIT');
+    await invalidateCacheGroups([
+      'day-status',
+      'daily-summary',
+      'accountant-today',
+      'cashier-queue',
+      'credits',
+      'orders',
+      'monthly-profit',
+      'accounting-reports',
+      'historical-summary',
+    ]);
 
     res.json({
       success: true,
@@ -633,8 +652,26 @@ router.post('/reopen-day', async (req, res) => {
         meta: { date: targetDate, reason, restored_from: closedDay }
       });
       
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['day-status', 'daily-summary', 'accountant-today', 'cashier-queue', 'credits', 'orders', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+        payload: { source: 'day-reopen', businessDate: targetDate },
+        eventKey: `day-reopen:${targetDate}`,
+      });
       await client.query('COMMIT');
-      
+
+      await invalidateCacheGroups([
+        'day-status',
+        'daily-summary',
+        'accountant-today',
+        'cashier-queue',
+        'credits',
+        'orders',
+        'monthly-profit',
+        'accounting-reports',
+        'historical-summary',
+      ]);
+
       res.json({
         success: true,
         message: `Day ${targetDate} has been successfully reopened. Staff can now resume work.`,
@@ -780,8 +817,26 @@ router.post('/start-new-day', async (req, res) => {
         meta: { date: targetDate, notes }
       });
       
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['day-status', 'daily-summary', 'accountant-today', 'cashier-queue', 'credits', 'orders', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+        payload: { source: 'day-start', businessDate: targetDate },
+        eventKey: `day-start:${targetDate}`,
+      });
       await client.query('COMMIT');
-      
+
+      await invalidateCacheGroups([
+        'day-status',
+        'daily-summary',
+        'accountant-today',
+        'cashier-queue',
+        'credits',
+        'orders',
+        'monthly-profit',
+        'accounting-reports',
+        'historical-summary',
+      ]);
+
       res.json({
         success: true,
         message: `Brand new day ${targetDate} has been started. All totals are zero.`,

@@ -238,21 +238,19 @@ export default function Menu() {
       ─── LAYOUT STRATEGY ────────────────────────────────────────────────────────
       The page is split into two layers:
 
-      1. FIXED HEADER ZONE  — TopSection (fixed to viewport via its own CSS) +
-                              the category tabs bar which we also fix right below it.
-                              Neither of these scrolls.
+      1. FIXED HEADER ZONE  — TopSection and the category tabs remain outside the
+                              scrollable content and stay visible.
 
       2. SCROLLABLE CONTENT — A single <div> with overflow-y-auto that holds the
                               page header, the menu grid, etc.
                               Only THIS div scrolls, so window.scrollY stays 0
                               and the fixed TopSection never disappears.
 
-      The category bar sits in its own `fixed` strip immediately below TopSection.
-      A matching spacer `pt-` on the scrollable content compensates for both bars
-      so nothing is hidden underneath them.
+      The category bar occupies its own row below TopSection, so the content
+      starts beneath both without a measured spacer.
       ────────────────────────────────────────────────────────────────────────────
     */
-    <div className="font-['Outfit'] bg-[#f4f3ef] text-zinc-900 h-screen flex flex-col overflow-hidden">
+    <div className="font-['Outfit'] bg-[#f4f3ef] text-zinc-900 h-[100svh] flex flex-col overflow-hidden">
 
       {/* ── 1. TOPSECTION (renders its own fixed bar + spacer internally) ── */}
       <TopSection searchPlaceholder="Search flavors..." />
@@ -260,8 +258,8 @@ export default function Menu() {
       {/* ── 2. CATEGORY TABS — fixed strip right below TopSection ── */}
       {!isSearching && (
         <div className="flex-shrink-0 bg-[#f4f3ef]/95 backdrop-blur-xl border-b border-zinc-200 z-40">
-          <div className="w-full flex justify-center overflow-x-auto no-scrollbar">
-            <div className="flex justify-start sm:justify-center gap-4 md:gap-8 lg:gap-16 px-4 md:px-6 py-3 md:py-4 min-w-max mx-auto">
+          <div className="w-full flex justify-start sm:justify-center overflow-x-auto no-scrollbar">
+            <div className="flex justify-start sm:justify-center gap-4 md:gap-8 lg:gap-16 px-4 md:px-6 py-3 md:py-4 min-w-max mx-0 sm:mx-auto">
               {categories.map((cat) => (
                 <button
                   key={cat}

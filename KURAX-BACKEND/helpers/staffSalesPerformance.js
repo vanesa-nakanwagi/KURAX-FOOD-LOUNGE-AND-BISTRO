@@ -1,4 +1,5 @@
 import {
+  isManualMeasuredPour,
   getOrderItemUnitCount,
   getOrderItemUnitStates,
 } from './complimentaryItems.js';
@@ -33,9 +34,13 @@ export function getStaffPerformanceOrderSummary(order, paymentStatus = 'all') {
   const matches = [];
   let activeAmount = 0;
   let items_count = 0;
+  let hasCashierPourPrice = false;
+  let hasMeasuredPour = false;
 
   items.forEach(item => {
     if (String(item.status || '').toUpperCase() === 'VOIDED' || item.voidProcessed === true) return;
+    const isMeasuredPour = isManualMeasuredPour(item);
+    hasMeasuredPour = hasMeasuredPour || isMeasuredPour;
     const amount = item._reportAmount !== undefined
       ? Number(item._reportAmount) || 0
       : Number(item.line_total ?? item.lineTotal) ||
@@ -47,14 +52,27 @@ export function getStaffPerformanceOrderSummary(order, paymentStatus = 'all') {
     const unitStates = hasUnitStates ? getOrderItemUnitStates(item) : [{}];
     const unitCount = hasUnitStates ? getOrderItemUnitCount(item) : 1;
     const amountPerUnit = Math.round((amount / unitCount + Number.EPSILON) * 100) / 100;
+    if (isMeasuredPour && item.cashierPriceOverride === true) hasCashierPourPrice = true;
+    const unitAmounts = unitStates.map((state, index) => {
+      const enteredPrice = state.cashierPricePerPour;
+      if (enteredPrice !== null && enteredPrice !== undefined && String(enteredPrice).trim() !== ''
+        && Number.isFinite(Number(enteredPrice)) && Number(enteredPrice) >= 0) {
+        hasCashierPourPrice = true;
+        return Math.round((Number(enteredPrice) + Number.EPSILON) * 100) / 100;
+      }
+      if (isMeasuredPour) {
+        return item.cashierPriceOverride === true ? amountPerUnit : 0;
+      }
+      return index === unitCount - 1
+        ? Math.round((amount - amountPerUnit * (unitCount - 1) + Number.EPSILON) * 100) / 100
+        : amountPerUnit;
+    });
     const itemMatches = new Map();
     let matchedUnits = 0;
 
     unitStates.forEach((state, index) => {
       if (state.voidProcessed === true) return;
-      const unitAmount = index === unitCount - 1
-        ? Math.round((amount - amountPerUnit * (unitCount - 1) + Number.EPSILON) * 100) / 100
-        : amountPerUnit;
+      const unitAmount = unitAmounts[index];
       activeAmount += unitAmount;
       const isCredit = hasUnitStates
         ? state.creditRequested === true
@@ -100,7 +118,7 @@ export function getStaffPerformanceOrderSummary(order, paymentStatus = 'all') {
     && order.total !== undefined
     && Number.isFinite(storedOrderTotal)
     && storedOrderTotal >= 0;
-  if (hasStoredOrderTotal && activeAmount > 0) {
+  if (hasStoredOrderTotal && activeAmount > 0 && !hasCashierPourPrice && !hasMeasuredPour) {
     total_sales *= storedOrderTotal / activeAmount;
   }
 

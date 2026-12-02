@@ -39,6 +39,8 @@ import smtpRoutes from './routes/smtpRoutes.js';
 import { ensureSmtpSettingsTable } from './helpers/smtp.js';
 import systemBusinessDateRoutes from './routes/systemBusinessDateRoutes.js';
 import { getSystemBusinessContext } from './helpers/systemBusinessDate.js';
+import { closeRedis, initRedis } from './config/redis.js';
+import { ensureCacheOutboxSchema, startCacheOutboxWorker, stopCacheOutboxWorker } from './helpers/cacheOutbox.js';
 
 if (!isValidShishaPinEncryptionKey()) {
   console.warn('Shisha PIN encryption is disabled: configure SHISHA_PIN_ENCRYPTION_KEY as 64 hexadecimal characters.');
@@ -233,8 +235,12 @@ process.on('uncaughtException', (err) => {
 async function startServer() {
   await pool.query('SELECT NOW()');
   console.log('Database connected');
+  await initRedis();
   await ensureDatabaseSchema();
   console.log('Database schema verified/bootstrapped');
+  await ensureCacheOutboxSchema();
+  startCacheOutboxWorker();
+  console.log('Cache invalidation outbox verified/worker started');
   await initProductionTables();
   console.log('Staff PIN and production tracking schema verified/initialized');
   await initCreditTables();
@@ -254,8 +260,26 @@ async function startServer() {
 
 startServer().catch(async (error) => {
   console.error('Database or schema initialization failed:', error.message);
+  await closeRedis();
+  stopCacheOutboxWorker();
   await pool.end().catch((closeError) => {
     console.error('Database pool shutdown failed:', closeError.message);
   });
   process.exitCode = 1;
 });
+
+let shuttingDown = false;
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} received; closing Redis and PostgreSQL connections.`);
+  await closeRedis();
+  await pool.end().catch((error) => {
+    console.error('Database pool shutdown failed:', error.message);
+  });
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

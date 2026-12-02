@@ -104,3 +104,84 @@ test('staff sales reconcile discounted line amounts to the stored order total', 
     payment_breakdown: { paid: 2 },
   });
 });
+
+test('staff performance uses the cashier-entered pour price instead of the stale system order total', () => {
+  const summary = getStaffPerformanceOrderSummary({
+    status: 'paid',
+    payment_method: 'Cash',
+    total: 5000,
+    items: [{
+      name: 'Measured pour',
+      price: 5000,
+      line_total: 5000,
+      quantity: 1,
+      unitStates: [{
+        paid: true,
+        paidAmount: 6000,
+        cashierPricePerPour: 6000,
+      }],
+    }],
+  });
+
+  assert.deepEqual(summary, {
+    orders_count: 1,
+    items_count: 1,
+    total_sales: 6000,
+    payment_breakdown: { cash: 1 },
+  });
+});
+
+test('staff performance excludes system-priced estimates for measured pours until cashier pricing', () => {
+  const summary = getStaffPerformanceOrderSummary({
+    status: 'served',
+    total: 15000,
+    items: [
+      { name: 'Meal', price: 10000, line_total: 10000, quantity: 1 },
+      {
+        name: 'Measured pour',
+        price: 5000,
+        line_total: 5000,
+        quantity: 1,
+        serving_volume_ml: 50,
+        drink_serving: { volume_ml: 50, unit_selling_price: 5000 },
+      },
+    ],
+  });
+
+  assert.equal(summary.total_sales, 10000);
+});
+
+test('staff performance includes configured shot and wine glass sales at their saved prices', () => {
+  const summary = getStaffPerformanceOrderSummary({
+    status: 'paid',
+    payment_method: 'Cash',
+    total: 25000,
+    items: [
+      {
+        name: 'Spirit (Shot)',
+        serving_type: 'shot',
+        serving_volume_ml: 50,
+        price: 10000,
+        line_total: 10000,
+        quantity: 1,
+        _rowPaid: true,
+      },
+      {
+        name: 'Wine (Wine Glass)',
+        serving_type: 'wine_glass',
+        serving_volume_ml: 150,
+        price: 15000,
+        line_total: 15000,
+        quantity: 1,
+        _rowPaid: true,
+      },
+    ],
+  });
+
+  assert.deepEqual(summary, {
+    orders_count: 1,
+    items_count: 2,
+    total_sales: 25000,
+    payment_breakdown: { cash: 2 },
+  });
+});

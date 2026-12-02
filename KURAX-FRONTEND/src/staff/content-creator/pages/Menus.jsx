@@ -47,6 +47,67 @@ function menuAuthHeaders() {
   }
 }
 
+function InventoryBottleAutocomplete({ label, items, value, onChange, disabled }) {
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const selected = items.find(item => String(item.id) === String(value));
+  const filteredItems = items.filter(item =>
+    String(item.item_name || '').toLowerCase().includes(query.trim().toLowerCase())
+  );
+
+  useEffect(() => {
+    if (selected) setQuery(selected.item_name);
+  }, [selected?.id, selected?.item_name]);
+
+  return (
+    <div className="relative space-y-1.5">
+      <label className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">{label}</label>
+      <input
+        type="search"
+        value={query}
+        disabled={disabled}
+        onFocus={() => setOpen(true)}
+        onChange={event => {
+          setQuery(event.target.value);
+          onChange('');
+          setOpen(true);
+        }}
+        onBlur={() => window.setTimeout(() => setOpen(false), 120)}
+        placeholder="Search Bar inventory..."
+        autoComplete="off"
+        className="w-full bg-white border border-gray-300 p-3 rounded-xl focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30 outline-none text-sm text-gray-900 disabled:bg-gray-100"
+      />
+      {open && !disabled && (
+        <div className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-gray-200 bg-white py-1 shadow-lg">
+          {filteredItems.length ? filteredItems.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => {
+                onChange(String(item.id));
+                setQuery(item.item_name);
+                setOpen(false);
+              }}
+              className="block w-full px-3 py-2 text-left text-sm text-gray-800 hover:bg-yellow-50"
+            >
+              {item.item_name}
+            </button>
+          )) : (
+            <p className="px-3 py-2 text-sm text-gray-500">No matching bottles found</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function isBarInventoryItem(item) {
+  const category = String(item.category || '').trim().toLowerCase();
+  const station = String(item.station || '').trim().toLowerCase();
+  return ['bar', 'barman'].includes(category) || ['bar', 'barman'].includes(station);
+}
+
 const CATEGORIES = ["Fast Foods", "Local Foods", "Drinks & Cocktails"];
 
 // Station routing options
@@ -75,6 +136,9 @@ export default function Menus() {
   // 👇 New states for visual feedback
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [statusMessage, setStatusMessage] = useState({ text: '', type: '' }) // type: 'success' | 'error'
+  const [barInventoryItems, setBarInventoryItems] = useState([]);
+  const [inventoryLoading, setInventoryLoading] = useState(false);
+  const [inventoryError, setInventoryError] = useState('');
 
   const [formData, setFormData] = useState({
     name: '',
@@ -88,10 +152,47 @@ export default function Menus() {
     website_extra_fee: '0',
     category: 'Fast Foods',
     station: 'Kitchen',
+    shot_inventory_item_id: '',
+    shot_volume_ml: '',
+    shot_price: '',
+    wine_inventory_item_id: '',
+    wine_glass_volume_ml: '',
+    wine_glass_price: '',
     image_file: null,
     published: false,
     website_published: false
   })
+
+  useEffect(() => {
+    if (!formVisible) return undefined;
+    const controller = new AbortController();
+    setInventoryLoading(true);
+    setInventoryError('');
+    fetch(`${API_URL}/api/inventory/items`, {
+      headers: menuAuthHeaders(),
+      signal: controller.signal,
+    })
+      .then(async response => {
+        if (!response.ok) throw new Error('Could not load Bar inventory bottles.');
+        return response.json();
+      })
+      .then(items => {
+        const uniqueItems = new Map();
+        (Array.isArray(items) ? items : []).filter(isBarInventoryItem).forEach(item => {
+          if (item?.id != null && !uniqueItems.has(String(item.id))) {
+            uniqueItems.set(String(item.id), item);
+          }
+        });
+        setBarInventoryItems([...uniqueItems.values()]);
+      })
+      .catch(error => {
+        if (error.name !== 'AbortError') setInventoryError(error.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setInventoryLoading(false);
+      });
+    return () => controller.abort();
+  }, [formVisible]);
 
   const handleChange = (e) => {
     const { name, value, type, checked, files } = e.target
@@ -134,6 +235,12 @@ export default function Menus() {
       website_extra_fee: '0',
       category: 'Fast Foods',
       station: 'Kitchen',
+      shot_inventory_item_id: '',
+      shot_volume_ml: '',
+      shot_price: '',
+      wine_inventory_item_id: '',
+      wine_glass_volume_ml: '',
+      wine_glass_price: '',
       image_file: null,
       published: false,
       current_image_url: '',
@@ -163,6 +270,12 @@ export default function Menus() {
     data.append('website_extra_fee', Number(formData.website_extra_fee || 0));
     data.append('category', formData.category);
     data.append('station', formData.station);
+    data.append('shot_inventory_item_id', formData.shot_inventory_item_id);
+    data.append('shot_volume_ml', formData.shot_volume_ml);
+    data.append('shot_price', formData.shot_price);
+    data.append('wine_inventory_item_id', formData.wine_inventory_item_id);
+    data.append('wine_glass_volume_ml', formData.wine_glass_volume_ml);
+    data.append('wine_glass_price', formData.wine_glass_price);
     data.append('published', formData.published);
     data.append('website_published', formData.website_published);
     data.append('image_url', formData.current_image_url || '');
@@ -221,6 +334,12 @@ export default function Menus() {
       website_extra_fee: String(menu.website_extra_fee || 0),
       category: menu.category,
       station: menu.station,
+      shot_inventory_item_id: menu.shot_inventory_item_id || '',
+      shot_volume_ml: menu.shot_volume_ml || '',
+      shot_price: menu.shot_price || '',
+      wine_inventory_item_id: menu.wine_inventory_item_id || '',
+      wine_glass_volume_ml: menu.wine_glass_volume_ml || '',
+      wine_glass_price: menu.wine_glass_price || '',
       published: menu.published,
       image_file: null,
       current_image_url: menu.image_url,
@@ -385,6 +504,89 @@ export default function Menus() {
                     />
                   </div>
                 </div>
+
+                <section className="space-y-4 rounded-2xl border border-blue-200 bg-blue-50/60 p-4">
+                  <div>
+                    <h3 className="text-xs font-black uppercase tracking-widest text-blue-900">Shot Configuration</h3>
+                    <p className="mt-1 text-[11px] text-blue-800">Configure the bottle, serving volume, and shot price.</p>
+                  </div>
+                  {inventoryError && <p role="alert" className="text-xs text-red-700">{inventoryError}</p>}
+                  {inventoryLoading && <p className="text-xs text-gray-500">Loading Bar bottles...</p>}
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <InventoryBottleAutocomplete
+                      label="Select Bottle"
+                      items={barInventoryItems}
+                      value={formData.shot_inventory_item_id}
+                      disabled={inventoryLoading}
+                      onChange={value => setFormData(prev => ({ ...prev, shot_inventory_item_id: value }))}
+                    />
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Shot Volume (ML)
+                      <input
+                        type="number"
+                        name="shot_volume_ml"
+                        min="0.001"
+                        step="0.001"
+                        value={formData.shot_volume_ml}
+                        onChange={handleChange}
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Shot Selling Price (UGX)
+                      <input
+                        type="number"
+                        name="shot_price"
+                        min="1"
+                        step="1"
+                        value={formData.shot_price}
+                        onChange={handleChange}
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                  </div>
+                </section>
+
+                <section className="space-y-4 rounded-2xl border border-purple-200 bg-purple-50/60 p-4">
+                  <div>
+                    <h3 className="text-xs font-black uppercase tracking-widest text-purple-900">Wine-by-the-Glass Configuration</h3>
+                    <p className="mt-1 text-[11px] text-purple-800">Configure the wine bottle, glass volume, and glass price.</p>
+                  </div>
+                  {inventoryError && <p role="alert" className="text-xs text-red-700">{inventoryError}</p>}
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <InventoryBottleAutocomplete
+                      label="Select Wine Bottle"
+                      items={barInventoryItems}
+                      value={formData.wine_inventory_item_id}
+                      disabled={inventoryLoading}
+                      onChange={value => setFormData(prev => ({ ...prev, wine_inventory_item_id: value }))}
+                    />
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Glass Volume (ML)
+                      <input
+                        type="number"
+                        name="wine_glass_volume_ml"
+                        min="0.001"
+                        step="0.001"
+                        value={formData.wine_glass_volume_ml}
+                        onChange={handleChange}
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Glass Selling Price (UGX)
+                      <input
+                        type="number"
+                        name="wine_glass_price"
+                        min="1"
+                        step="1"
+                        value={formData.wine_glass_price}
+                        onChange={handleChange}
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                  </div>
+                </section>
 
                 <section className="space-y-4 rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
                   <label className="flex items-start gap-3">

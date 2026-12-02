@@ -779,7 +779,7 @@ export default function AccountantLayout() {
   return (
     <div className={`flex h-dvh min-h-0 flex-row overflow-hidden ${bgClass} font-[Outfit] transition-colors duration-300`}>
       {/* Sidebar - Sticky/fixed so it doesn't scroll */}
-      <div className="sticky top-0 h-dvh flex-shrink-0">
+      <div className="sticky top-0 z-50 h-dvh flex-shrink-0 md:z-auto">
         <SideBar
           activeSection={isInventoryRoute ? "INVENTORY" : activeSection}
           setActiveSection={setActiveSection}

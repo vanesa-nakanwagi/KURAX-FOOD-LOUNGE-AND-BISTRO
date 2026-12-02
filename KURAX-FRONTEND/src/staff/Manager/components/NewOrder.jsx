@@ -87,7 +87,7 @@ export default function NewOrder() {
 
   const addToCart = (item) => {
     setCart(prev => {
-      const cartKey = item.drink_serving ? `${item.id}:serving:${item.serving_volume_ml}` : String(item.id);
+      const cartKey = String(item.id);
       const existingItem = prev.find(i => (i.cartKey || i.id) === cartKey);
       if (existingItem) {
         return prev.map(i => (i.cartKey || i.id) === cartKey ? { ...i, quantity: i.quantity + 1 } : i);
@@ -250,7 +250,7 @@ export default function NewOrder() {
 
 function CartModal({ 
   isOpen, onClose, cart, updateQuantity, updateNote, removeFromCart, 
-  clearCart, tableName, handleSelectTable, cartTotal, 
+  clearCart, tableName, handleSelectTable, cartTotal,
   handleProcessOrder, activeTables, theme 
 }) {
   const [tableSearch, setTableSearch] = useState("");
@@ -316,6 +316,11 @@ function CartModal({
                       <h4 className="font-black uppercase text-base tracking-tight">{item.name}</h4>
                       <button onClick={() => removeFromCart(item.id)} className="text-zinc-400 hover:text-rose-500 transition-colors"><Trash2 size={20} /></button>
                     </div>
+                    {item.serving_type && (
+                      <p className="text-xs font-bold text-yellow-500 mt-1">
+                        {item.serving_type === 'shot' ? 'Shot' : 'Wine glass'} · {item.serving_volume_ml} ml
+                      </p>
+                    )}
                     <div className="flex items-center gap-4 mt-4">
                       <div className="flex items-center gap-4 px-3 py-2 rounded-xl bg-zinc-500/10">
                         <button onClick={() => updateQuantity(item.id, -1)} className="p-1 hover:text-yellow-500"><Minus size={16}/></button>
@@ -349,7 +354,9 @@ function CartModal({
               </div>
             </div>
             <div className="text-right">
-              <span className="text-xs font-black text-zinc-500 uppercase tracking-[0.2em]">Total Amount</span>
+              <span className="text-xs font-black text-zinc-500 uppercase tracking-[0.2em]">
+                Total Amount
+              </span>
               <div className="text-3xl font-black text-yellow-500 mt-1">UGX {cartTotal.toLocaleString()}</div>
             </div>
           </div>

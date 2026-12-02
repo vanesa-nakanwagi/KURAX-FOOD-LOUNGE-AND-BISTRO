@@ -1,4 +1,5 @@
 import express from 'express';
+import { randomUUID } from 'node:crypto';
 import pool from '../db.js';
 import { createJournalEntry } from '../helpers/accounting.js';
 import { shishaInventoryFilterSql } from '../helpers/inventoryFilters.js';
@@ -16,6 +17,8 @@ import {
   normalizeInventoryUnit,
   UnitConversionError,
 } from '../helpers/inventoryUnits.js';
+import { authorizationContext, buildCacheKey, cacheSuccessfulResponse, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 
 const router = express.Router();
 
@@ -31,6 +34,40 @@ const RECIPE_VIEW_ROLES = new Set([
   'MANAGER',
   'SUPERVISOR',
 ]);
+
+async function invalidateInventoryCaches(additionalGroups = []) {
+  await invalidateCacheGroups([
+    'inventory-dashboard',
+    'inventory-stock',
+    'inventory-reports',
+    'inventory-costing',
+    'menu-list',
+    'menus',
+    'accounting-reports',
+    'historical-summary',
+    'monthly-profit',
+    ...additionalGroups,
+  ]);
+}
+
+async function enqueueInventoryInvalidation(client, source, identifier = '') {
+  await enqueueCacheInvalidation({
+    queryable: client,
+    groups: [
+      'inventory-dashboard',
+      'inventory-stock',
+      'inventory-reports',
+      'inventory-costing',
+      'menu-list',
+      'menus',
+      'accounting-reports',
+      'historical-summary',
+      'monthly-profit',
+    ],
+    payload: { source, identifier: String(identifier) },
+    eventKey: `inventory-${source}:${identifier || randomUUID()}`,
+  });
+}
 
 async function authenticateAccountant(req, res, next) {
   const token = req.headers.authorization?.startsWith('Bearer ')
@@ -627,7 +664,9 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
         reference,
       })]
     );
+    await enqueueInventoryInvalidation(client, 'item-update', result.rows[0].id);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     return res.json(await buildItemSummary(result.rows[0]));
   } catch (error) {
     await client.query('ROLLBACK');
@@ -715,7 +754,9 @@ router.delete('/items/:id', authenticateAccountant, async (req, res) => {
         reference,
       })]
     );
+    await enqueueInventoryInvalidation(client, 'item-delete', itemId);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     return res.json({ message: 'Inventory item deleted and accounting updated.' });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -976,8 +1017,9 @@ router.post('/purchases', async (req, res) => {
         { accountCode: getPaymentAccount(paymentMethod), accountName: 'Cash / Bank / AP', credit: totalAmount },
       ],
     });
-
+    await enqueueInventoryInvalidation(client, 'purchase', purchase.rows[0].id);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     res.status(201).json({ purchase: purchase.rows[0], items: purchaseLines, total_amount: Number(totalAmount) });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -1003,7 +1045,7 @@ router.post('/purchases/:id/reverse', authenticateAccountant, async (req, res) =
       `SELECT pr.*, s.name AS supplier_name
        FROM public.purchase_receipts pr
        LEFT JOIN public.suppliers s ON s.id = pr.supplier_id
-       WHERE pr.id = $1
+       WHERE pr.id = $1 AND pr.purchase_type = 'INVENTORY'
        FOR UPDATE OF pr`,
       [purchaseId]
     );
@@ -1186,7 +1228,9 @@ router.post('/purchases/:id/reverse', authenticateAccountant, async (req, res) =
         JSON.stringify({ original_id: original.id, original_reference: original.reference, reason, reversal_date: reversalDate }),
       ]
     );
+    await enqueueInventoryInvalidation(client, 'purchase-reversal', reversal.id);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     res.json({ success: true, reversal_reference: reference, reversal_date: reversalDate });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -1210,7 +1254,7 @@ router.post('/purchases/:id/reconcile-reversed-stock', authenticateAccountant, a
   try {
     await client.query('BEGIN');
     const receiptResult = await client.query(
-      `SELECT * FROM public.purchase_receipts WHERE id = $1 FOR UPDATE`,
+      `SELECT * FROM public.purchase_receipts WHERE id = $1 AND purchase_type = 'INVENTORY' FOR UPDATE`,
       [purchaseId]
     );
     const receipt = receiptResult.rows[0];
@@ -1356,8 +1400,9 @@ router.post('/purchases/:id/reconcile-reversed-stock', authenticateAccountant, a
         ]
       );
     }
-
+    await enqueueInventoryInvalidation(client, 'stale-stock-reconcile');
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     return res.json({
       success: true,
       message: 'Stale stock was cleared and the inventory item deactivated. Record the corrected purchase as a new receipt.',
@@ -1387,6 +1432,7 @@ router.get('/purchases', async (req, res) => {
        LEFT JOIN public.suppliers s ON s.id = pr.supplier_id
        LEFT JOIN public.journal_entries je ON je.reference = 'INV-PUR-' || pr.id::text
        LEFT JOIN public.journal_entries reversal ON reversal.reversal_of = je.id
+       WHERE pr.purchase_type = 'INVENTORY'
        ORDER BY pr.business_date DESC, pr.id DESC`
     );
     res.json(result.rows);
@@ -1516,7 +1562,9 @@ router.post('/transfers', async (req, res) => {
       transferItems.push({ item_name: item.item_name, quantity: stockQuantity, unit });
     }
 
+    await enqueueInventoryInvalidation(client, 'transfer', transfer.rows[0].id);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     res.status(201).json({ transfer: transfer.rows[0], items: transferItems });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -1724,7 +1772,9 @@ router.post('/recipes', async (req, res) => {
     }
 
     const activeRecipe = await activateRecipeVersion(client, recipe, req.inventoryActor.name);
+    await enqueueInventoryInvalidation(client, 'recipe-save', activeRecipe.id);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     res.status(existingResult.rows[0] ? 200 : 201).json({ recipe: activeRecipe, ingredients });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
@@ -1792,7 +1842,9 @@ router.put('/recipes/:id', async (req, res) => {
       [Number(id)]
     );
     const recipe = await activateRecipeVersion(client, currentRecipe, req.inventoryActor.name);
+    await enqueueInventoryInvalidation(client, 'recipe-update', recipe.id);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     res.json(recipe);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
@@ -1846,8 +1898,9 @@ router.delete('/recipes/:id', async (req, res) => {
         history_preserved: true,
       })]
     );
-
+    await enqueueInventoryInvalidation(client, 'recipe-delete', recipeId);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
     res.json({ id: recipeId, status: 'INACTIVE' });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
@@ -2080,7 +2133,9 @@ router.post('/waste', async (req, res) => {
         ],
       });
     }
+    await enqueueInventoryInvalidation(client, 'waste', wasteEntry.rows[0].id);
     await client.query('COMMIT');
+    await invalidateInventoryCaches();
 
     res.status(201).json(wasteEntry.rows[0]);
   } catch (error) {
@@ -2115,13 +2170,18 @@ router.post('/stock-counts', async (req, res) => {
 
   if (!itemId) return res.status(400).json({ error: 'Item is required.' });
 
+  const client = await pool.connect();
   try {
-    const item = (await pool.query(`SELECT * FROM public.inventory_items WHERE id = $1`, [itemId])).rows[0];
-    if (!item) return res.status(404).json({ error: 'Inventory item not found.' });
+    await client.query('BEGIN');
+    const item = (await client.query(`SELECT * FROM public.inventory_items WHERE id = $1 FOR UPDATE`, [itemId])).rows[0];
+    if (!item) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Inventory item not found.' });
+    }
 
     const systemQuantity = Number(item.current_quantity || 0);
     const variance = physicalQuantity - systemQuantity;
-    const countRecord = await pool.query(
+    const countRecord = await client.query(
       `INSERT INTO public.stock_counts (item_id, location_id, system_quantity, physical_quantity, variance, reason, business_date, counted_by, approved_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
@@ -2130,27 +2190,37 @@ router.post('/stock-counts', async (req, res) => {
 
     if (Math.abs(variance) > 0.0001) {
       const adjustmentType = variance > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT';
-      await pool.query(
+      await client.query(
         `INSERT INTO public.inventory_adjustments (item_id, location_id, adjustment_type, quantity, reason, business_date, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
         [item.id, locationId || item.location_id, adjustmentType, Math.abs(variance), payload.reason || 'Stock count variance', payload.business_date || currentBusinessDate(), req.user?.name || 'Accountant']
       );
 
-        await pool.query(
+        await client.query(
           `UPDATE public.inventory_items SET current_quantity = current_quantity + $1, inventory_value = (current_quantity + $1) * unit_cost, updated_at = NOW() WHERE id = $2`,
         [variance, item.id]
       );
 
-      await pool.query(
+      await client.query(
         `INSERT INTO public.inventory_transactions (item_id, reference_number, transaction_type, quantity, unit, unit_cost, total_value, source_location_id, destination_location_id, station, business_date, created_by, notes)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
         [item.id, `ADJ-${countRecord.rows[0].id}`, adjustmentType, Math.abs(variance), normalizeUnit(item.unit || 'kg'), Number(item.unit_cost || 0), Math.abs(variance) * Number(item.unit_cost || 0), locationId || item.location_id, null, item.station || 'KITCHEN', payload.business_date || currentBusinessDate(), req.user?.name || 'Accountant', 'Stock count variance']
       );
     }
-
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['inventory-dashboard', 'inventory-stock', 'inventory-reports', 'accounting-reports', 'historical-summary', 'monthly-profit'],
+      payload: { source: 'stock-count', itemId, countId: countRecord.rows[0].id },
+      eventKey: `stock-count:${countRecord.rows[0].id}`,
+    });
+    await client.query('COMMIT');
+    await invalidateInventoryCaches();
     res.status(201).json(countRecord.rows[0]);
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
     res.status(500).json({ error: error.message });
+  } finally {
+    client.release();
   }
 });
 
@@ -2172,43 +2242,62 @@ router.get('/adjustments', async (req, res) => {
 
 router.get('/dashboard', async (req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT
-        COALESCE(SUM(ii.current_quantity * ii.unit_cost), 0) AS total_inventory_value,
-        COALESCE(SUM(CASE WHEN il.name = 'MAIN STORE' THEN ii.current_quantity * ii.unit_cost ELSE 0 END), 0) AS main_store_value,
-        COALESCE(SUM(CASE WHEN il.name = 'KITCHEN' THEN ii.current_quantity * ii.unit_cost ELSE 0 END), 0) AS kitchen_value,
-        COALESCE(SUM(CASE WHEN il.name = 'BAR' THEN ii.current_quantity * ii.unit_cost ELSE 0 END), 0) AS bar_value,
-        COALESCE(SUM(CASE WHEN il.name = 'BARISTA' THEN ii.current_quantity * ii.unit_cost ELSE 0 END), 0) AS barista_value,
-        COUNT(*) AS total_items,
-        COUNT(*) FILTER (WHERE ii.current_quantity <= ii.minimum_stock_level) AS low_stock_items,
-        COUNT(*) FILTER (WHERE ii.current_quantity <= 0) AS out_of_stock_items,
-        COUNT(*) FILTER (WHERE ii.current_quantity < 0) AS negative_stock_items
-      FROM public.inventory_items ii
-      LEFT JOIN public.inventory_locations il ON il.id = ii.location_id
-      WHERE ii.is_active = true
-        AND ${shishaInventoryFilterSql('ii')}
-    `);
-
-    const purchaseTotal = await pool.query(
-      `SELECT COALESCE(SUM(pr.total_amount) FILTER (WHERE je.status IS DISTINCT FROM 'Reversed'), 0) AS total_purchases
-       FROM public.purchase_receipts pr
-       LEFT JOIN public.journal_entries je ON je.reference = 'INV-PUR-' || pr.id::text`
-    );
-    const consumptionTotal = await pool.query(`SELECT COALESCE(SUM(quantity * unit_cost), 0) AS total_consumption FROM public.inventory_transactions WHERE transaction_type = 'CONSUMPTION'`);
-    const wasteTotal = await pool.query(`SELECT COALESCE(SUM(quantity * unit_cost), 0) AS total_waste FROM public.inventory_transactions WHERE transaction_type = 'WASTE'`);
-
-    res.json({
-      ...result.rows[0],
-      total_purchases: Number(purchaseTotal.rows[0]?.total_purchases || 0),
-      total_consumption: Number(consumptionTotal.rows[0]?.total_consumption || 0),
-      total_waste: Number(wasteTotal.rows[0]?.total_waste || 0),
+    const key = buildCacheKey({
+      resource: 'inventory-dashboard',
+      businessDate: req.businessDate || '',
+      authorization: authorizationContext(req),
+      filters: {},
     });
+    const response = await getOrLoad({
+      key,
+      ttlSeconds: 30,
+      groups: ['inventory-dashboard', 'inventory-stock', 'inventory-reports'],
+      load: async () => {
+        const result = await pool.query(`
+          SELECT
+            COALESCE(SUM(ii.current_quantity * ii.unit_cost), 0) AS total_inventory_value,
+            COALESCE(SUM(CASE WHEN il.name = 'MAIN STORE' THEN ii.current_quantity * ii.unit_cost ELSE 0 END), 0) AS main_store_value,
+            COALESCE(SUM(CASE WHEN il.name = 'KITCHEN' THEN ii.current_quantity * ii.unit_cost ELSE 0 END), 0) AS kitchen_value,
+            COALESCE(SUM(CASE WHEN il.name = 'BAR' THEN ii.current_quantity * ii.unit_cost ELSE 0 END), 0) AS bar_value,
+            COALESCE(SUM(CASE WHEN il.name = 'BARISTA' THEN ii.current_quantity * ii.unit_cost ELSE 0 END), 0) AS barista_value,
+            COUNT(*) AS total_items,
+            COUNT(*) FILTER (WHERE ii.current_quantity <= ii.minimum_stock_level) AS low_stock_items,
+            COUNT(*) FILTER (WHERE ii.current_quantity <= 0) AS out_of_stock_items,
+            COUNT(*) FILTER (WHERE ii.current_quantity < 0) AS negative_stock_items
+          FROM public.inventory_items ii
+          LEFT JOIN public.inventory_locations il ON il.id = ii.location_id
+          WHERE ii.is_active = true
+            AND ${shishaInventoryFilterSql('ii')}
+        `);
+
+        const purchaseTotal = await pool.query(
+          `SELECT COALESCE(SUM(pr.total_amount) FILTER (WHERE je.status IS DISTINCT FROM 'Reversed'), 0) AS total_purchases
+           FROM public.purchase_receipts pr
+           LEFT JOIN public.journal_entries je ON je.reference = 'INV-PUR-' || pr.id::text
+           WHERE pr.purchase_type = 'INVENTORY'`
+        );
+        const consumptionTotal = await pool.query(`SELECT COALESCE(SUM(quantity * unit_cost), 0) AS total_consumption FROM public.inventory_transactions WHERE transaction_type = 'CONSUMPTION'`);
+        const wasteTotal = await pool.query(`SELECT COALESCE(SUM(quantity * unit_cost), 0) AS total_waste FROM public.inventory_transactions WHERE transaction_type = 'WASTE'`);
+
+        return {
+          ...result.rows[0],
+          total_purchases: Number(purchaseTotal.rows[0]?.total_purchases || 0),
+          total_consumption: Number(consumptionTotal.rows[0]?.total_consumption || 0),
+          total_waste: Number(wasteTotal.rows[0]?.total_waste || 0),
+        };
+      },
+    });
+    res.json(response);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-router.get('/reports/inventory-activity', async (req, res) => {
+router.get('/reports/inventory-activity', cacheSuccessfulResponse({
+  resource: 'inventory-report-activity',
+  ttlSeconds: 120,
+  groups: ['inventory-reports', 'inventory-dashboard'],
+}), async (req, res) => {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
   const startDate = req.query.startDate || today;
   const endDate = req.query.endDate || today;
@@ -2329,7 +2418,11 @@ router.get('/reports/inventory-activity', async (req, res) => {
   }
 });
 
-router.get('/reports/cogs', async (req, res) => {
+router.get('/reports/cogs', cacheSuccessfulResponse({
+  resource: 'inventory-report-cogs',
+  ttlSeconds: 120,
+  groups: ['inventory-reports', 'inventory-dashboard'],
+}), async (req, res) => {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
   const startDate = req.query.startDate || `${today.slice(0, 7)}-01`;
   const endDate = req.query.endDate || today;
@@ -2507,7 +2600,11 @@ router.get('/reports/cogs', async (req, res) => {
   }
 });
 
-router.get('/reports/low-stock', async (req, res) => {
+router.get('/reports/low-stock', cacheSuccessfulResponse({
+  resource: 'inventory-report-low-stock',
+  ttlSeconds: 120,
+  groups: ['inventory-reports', 'inventory-stock', 'inventory-dashboard'],
+}), async (req, res) => {
   try {
     const station = ROLE_STATIONS[req.inventoryActor.role];
     const result = await pool.query(
@@ -2529,7 +2626,11 @@ router.get('/reports/low-stock', async (req, res) => {
 
 router.use('/transactions', authenticateRecipeUser);
 
-router.get('/reports/menu-items-without-recipes', async (req, res) => {
+router.get('/reports/menu-items-without-recipes', cacheSuccessfulResponse({
+  resource: 'inventory-report-menu-items-without-recipes',
+  ttlSeconds: 120,
+  groups: ['inventory-reports', 'inventory-costing', 'menus'],
+}), async (req, res) => {
   try {
     const station = ROLE_STATIONS[req.inventoryActor.role];
     const result = await pool.query(

@@ -15,6 +15,7 @@ import PettyCashPanel from "./PettyCashPanel";
 import DeliveryModal from "./DeliveryModal";
 import DeliveriesPanel from "./DeliveriesPanel";
 import CreditLedgerPanel from "./CreditLedgerPanel";
+import CashierReports from "./CashierReports";
 import CashierTablesPanel from "./CashierTablesPanel";
 import ComplimentaryRequestsPanel from "./ComplimentaryRequestsPanel";
 import { useData } from "../../customer/components/context/DataContext";
@@ -45,6 +46,7 @@ function methodStyle(method) {
     case "Momo-MTN":    return { color: "text-purple-600",   icon: <Smartphone size={24} /> };
     case "Momo-Airtel": return { color: "text-purple-600",   icon: <Smartphone size={24} /> };
     case "Credit":      return { color: "text-purple-600",   icon: <BookOpen size={24} /> };
+    case "Split":       return { color: "text-amber-600",    icon: <ArrowRightLeft size={24} /> };
     default:            return { color: "text-zinc-600",     icon: <Banknote size={24} /> };
   }
 }
@@ -53,6 +55,14 @@ function formatFullAmount(n) {
   const num = Number(n || 0);
   return `UGX ${num.toLocaleString()}`;
 }
+
+const CASHIER_PAYMENT_OPTIONS = [
+  { value: "Cash", label: "Cash" },
+  { value: "Card", label: "Card" },
+  { value: "Momo-MTN", label: "MTN Momo" },
+  { value: "Momo-Airtel", label: "Airtel Momo" },
+  { value: "Credit", label: "Credit" },
+];
 
 // ─── STAT CARD  ────────────────────────────────────────────────
 function StatCard({ icon, label, value, color, note, trend }) {
@@ -66,6 +76,7 @@ function StatCard({ icon, label, value, color, note, trend }) {
     "text-yellow-600":  "bg-yellow-50",
     "text-orange-600":  "bg-orange-50",
   };
+
   const iconBg = colorBgMap[color] || "bg-zinc-100";
 
   return (
@@ -157,8 +168,17 @@ export default function CashierDashboard() {
 
   const [processingOrder,    setProcessingOrder]    = useState(null);
   const [momoTransactionId,  setMomoTransactionId]  = useState("");
+  const [cashierPaymentLines, setCashierPaymentLines] = useState([]);
+  const [cashierPourPrices, setCashierPourPrices] = useState({});
+  const [creditName, setCreditName] = useState("");
+  const [creditPhone, setCreditPhone] = useState("");
+  const [creditPayBy, setCreditPayBy] = useState("");
   const [rejecting,          setRejecting]          = useState(false);
   const [rejectNote,         setRejectNote]         = useState("");
+
+  const updateCashierPourPrice = (key, value) => {
+    setCashierPourPrices((prices) => ({ ...prices, [key]: value }));
+  };
   const [confirming,         setConfirming]         = useState(false);
   const [animatingIds,       setAnimatingIds]       = useState([]);
   const [requestingApproval, setRequestingApproval] = useState(false);
@@ -179,7 +199,7 @@ export default function CashierDashboard() {
   const [qLoading,           setQLoading]           = useState(true);
   
   const [pettyCashOutTotal,  setPettyCashOutTotal]  = useState(0);
-  const [pettyCashInTotal,   setPettyCashInTotal]   = useState(0);
+  const [cashCounterFromSummary, setCashCounterFromSummary] = useState(null);
 
   const [deliveryOrder,      setDeliveryOrder]      = useState(null);
   const [deliveryRefreshKey, setDeliveryRefreshKey] = useState(0);
@@ -205,6 +225,10 @@ export default function CashierDashboard() {
     return () => clearTimeout(t);
   }, []);
 
+  useEffect(() => {
+    setCashCounterFromSummary(null);
+  }, [today]);
+
   const cashRevenue = Number(todaySummary?.total_cash ?? 0);
   const cardRevenue = Number(todaySummary?.total_card ?? 0);
   const momoMTN = Number(todaySummary?.total_mtn ?? 0);
@@ -213,8 +237,8 @@ export default function CashierDashboard() {
   const creditSettledToday = Number(todaySummary?.credit_settlements_today ?? 0);
 
   const totalMobileMoney = momoMTN + momoAirtel;
-  const cashOnCounter = Math.max(0, cashRevenue - pettyCashInTotal);
   const netCashAfterPetty = cashRevenue - pettyCashOutTotal;
+  const cashOnCounter = Math.max(0, cashCounterFromSummary ?? netCashAfterPetty);
 
   const creditNeedsForwarding = useMemo(
     () => credits.filter(c => c.status === "PendingCashier").length,
@@ -232,77 +256,111 @@ export default function CashierDashboard() {
 
 
   const fetchAll = useCallback(async () => {
-    try {
-      const [qRes, cRes, hRes, pRes, discountRes] = await Promise.all([
+    const [qResult, cResult, hResult, pResult, discountResult] = await Promise.allSettled([
         fetch(`${API_URL}/api/cashier-ops/cashier-queue`, { headers: cashierAuthHeaders() }),
         fetch(`${API_URL}/api/credits`),
         fetch(`${API_URL}/api/cashier-ops/cashier-history`),
-        fetch(`${API_URL}/api/summaries/petty-cash?date=${today}`),
+        fetch(`${API_URL}/api/summaries/petty-cash?date=${today}`, {
+          headers: cashierAuthHeaders(),
+          cache: "no-store",
+        }),
         fetch(`${API_URL}/api/discounts/config`, { headers: cashierAuthHeaders(), cache: "no-store" }),
-      ]);
+    ]);
 
-      if (qRes.ok) {
-        setQueueError("");
-        const rows = await qRes.json();
-        setLiveQueue(rows.map(o => ({
-          id:            o.id,
-          table_name:    o.table_name,
-          label:         o.label || `Order #${o.id}`,
-          requested_by:  o.requested_by || o.waiter_name || "Waiter",
-          method:        o.method || "Cash",
-          amount:        Number(o.amount) || 0,
-          status:        o.status || "Pending",
-          created_at:    o.created_at,
-          age_minutes:   Math.floor((Date.now() - new Date(o.created_at)) / 60000),
-          credit_name:   o.credit_name,
-          credit_phone:  o.credit_phone,
-          credit_pay_by: o.credit_pay_by,
-          is_item:       o.is_item,
-          is_public_order: o.is_public_order === true,
-          public_order_ref: o.public_order_ref,
-          preparation_status: o.preparation_status || "NotSent",
-          customer_name: o.customer_name,
-          customer_email: o.customer_email,
-          mobile_money_number: o.mobile_money_number,
-          payment_provider: o.payment_provider,
-          delivery_type: o.delivery_type,
-          city: o.city,
-          location_desc: o.location_desc,
-          order_items: Array.isArray(o.order_items) ? o.order_items : [],
-          item: o.item,
-          transaction_id: o.transaction_id,
-          order_ids: o.order_ids,
-          public_payment_status: o.public_payment_status,
-          public_reject_reason: o.public_reject_reason,
-        })));
-      } else {
-        const error = await qRes.json().catch(() => ({}));
-        setQueueError(error.error || "Unable to load cashier payment queue.");
+    if (qResult.status === "rejected") {
+      console.error("Cashier payment queue request failed:", qResult.reason);
+      setQueueError("Unable to reach the cashier payment queue. Please retry.");
+    } else {
+      const qRes = qResult.value;
+      try {
+        if (qRes.ok) {
+          setQueueError("");
+          const rows = await qRes.json();
+          setLiveQueue(rows.map(o => ({
+            id:            o.id,
+            table_name:    o.table_name,
+            label:         o.label || `Order #${o.id}`,
+            requested_by:  o.requested_by || o.waiter_name || "Waiter",
+            method:        o.method || null,
+            amount:        Number(o.amount) || 0,
+            status:        o.status || "Pending",
+            created_at:    o.created_at,
+            age_minutes:   Math.floor((Date.now() - new Date(o.created_at)) / 60000),
+            credit_name:   o.credit_name,
+            credit_phone:  o.credit_phone,
+            credit_pay_by: o.credit_pay_by,
+            is_item:       o.is_item,
+            is_public_order: o.is_public_order === true,
+            public_order_ref: o.public_order_ref,
+            preparation_status: o.preparation_status || "NotSent",
+            customer_name: o.customer_name,
+            customer_email: o.customer_email,
+            mobile_money_number: o.mobile_money_number,
+            payment_provider: o.payment_provider,
+            delivery_type: o.delivery_type,
+            city: o.city,
+            location_desc: o.location_desc,
+            order_items: Array.isArray(o.order_items) ? o.order_items : [],
+            manual_pour_items: Array.isArray(o.manual_pour_items) ? o.manual_pour_items : [],
+            item: o.item,
+            transaction_id: o.transaction_id,
+            order_ids: o.order_ids,
+            public_payment_status: o.public_payment_status,
+            public_reject_reason: o.public_reject_reason,
+          })));
+        } else {
+          const error = await qRes.json().catch(() => ({}));
+          setQueueError(error.error || "Unable to load cashier payment queue.");
+        }
+      } catch (error) {
+        console.error("Cashier payment queue response failed:", error);
+        setQueueError("Unable to load cashier payment queue.");
       }
-      if (cRes.ok) setCredits(await cRes.json());
-      if (hRes.ok) setHistory(await hRes.json());
-      if (discountRes.ok) {
-        const settings = await discountRes.json();
+    }
+
+    const readOptionalData = async (label, result) => {
+      if (result.status === "rejected") {
+        console.error(`${label} request failed:`, result.reason);
+        return null;
+      }
+      if (!result.value.ok) return null;
+      try {
+        return await result.value.json();
+      } catch (error) {
+        console.error(`${label} response failed:`, error);
+        return null;
+      }
+    };
+    const [creditsData, historyData, pettyCashData, discountSettings] = await Promise.all([
+      readOptionalData("Credits", cResult),
+      readOptionalData("Cashier history", hResult),
+      readOptionalData("Petty cash", pResult),
+      readOptionalData("Discount settings", discountResult),
+    ]);
+
+    if (creditsData !== null) setCredits(creditsData);
+    if (historyData !== null) setHistory(historyData);
+    if (discountSettings) {
         setSpecialDiscountSettings({
-          max_discount_type: settings.max_discount_type || "percentage",
-          max_discount_value: Number(settings.max_discount_value ?? settings.max_discount_percent) || 0,
+          max_discount_type: discountSettings.max_discount_type || "percentage",
+          max_discount_value: Number(discountSettings.max_discount_value ?? discountSettings.max_discount_percent) || 0,
         });
       } else {
-        const error = await discountRes.json().catch(() => ({}));
-        console.error("Discount settings unavailable:", error.error || discountRes.statusText);
+        console.error("Discount settings unavailable.");
         setSpecialDiscountSettings({ max_discount_type: "percentage", max_discount_value: 0 });
       }
-      if (pRes.ok) {
-        const summary = await pRes.json();
-        setPettyCashInTotal(Number(summary.total_in) || 0);
-        setPettyCashOutTotal(Number(summary.total_out) || 0);
-      }
-    } catch (e) {
-      console.error("Cashier fetch failed:", e);
-      setQueueError("Unable to reach the cashier payment queue. Please retry.");
-    } finally {
-      setQLoading(false);
+    if (pettyCashData) {
+      setPettyCashOutTotal(Number(pettyCashData.total_out) || 0);
+      const serverCounterCash = Number(pettyCashData.cash_on_counter);
+      setCashCounterFromSummary(
+        pettyCashData.cash_on_counter === null || pettyCashData.cash_on_counter === undefined
+          || !Number.isFinite(serverCounterCash)
+          ? null
+          : serverCounterCash
+      );
     }
+
+    setQLoading(false);
   }, [today]);
 
   useEffect(() => {
@@ -319,6 +377,11 @@ export default function CashierDashboard() {
       .some(key => latestRequest[key] !== processingOrder[key]);
     if (!changed) return;
     if (latestRequest.method !== processingOrder.method) setMomoTransactionId("");
+    if (Number(latestRequest.amount) !== Number(processingOrder.amount)) {
+      setCashierPaymentLines((lines) => lines.length === 1
+        ? [{ ...lines[0], amount: String(latestRequest.amount) }]
+        : lines);
+    }
     setProcessingOrder(latestRequest);
   }, [liveQueue, processingOrder]);
 
@@ -349,12 +412,41 @@ export default function CashierDashboard() {
     }
     setProcessingOrder(order);
     setMomoTransactionId("");
+    setCashierPourPrices(Object.fromEntries(
+      (order.manual_pour_items || []).map((item) => [item.price_key, ""])
+    ));
+    const isExistingCredit = !order.is_public_order && order.method === "Credit";
+    setCashierPaymentLines(order.is_public_order ? [] : [{
+      method: isExistingCredit ? "Credit" : "",
+      amount: order.manual_pour_items?.length ? "" : String(Number(order.amount) || 0),
+      transaction_id: "",
+    }]);
+    setCreditName(isExistingCredit ? order.credit_name || "" : "");
+    setCreditPhone(isExistingCredit ? order.credit_phone || "" : "");
+    setCreditPayBy(isExistingCredit ? order.credit_pay_by || "" : "");
     setRejecting(false);
     setRejectNote("");
     setShowSpecialDiscount(false);
     setSpecialDiscountType("percentage");
     setSpecialDiscountValue("");
     setSpecialDiscountReason("");
+  };
+
+  const updatePaymentLine = (index, key, value) => {
+    setCashierPaymentLines((lines) => lines.map((line, lineIndex) => (
+      lineIndex === index ? { ...line, [key]: value } : line
+    )));
+  };
+
+  const addPaymentLine = () => {
+    setCashierPaymentLines((lines) => {
+      if (lines.length >= 4 || lines.some((line) => line.method === "Credit")) return lines;
+      return [...lines, { method: "", amount: "", transaction_id: "" }];
+    });
+  };
+
+  const removePaymentLine = (index) => {
+    setCashierPaymentLines((lines) => lines.filter((_, lineIndex) => lineIndex !== index));
   };
 
   const handleApplySpecialDiscount = async () => {
@@ -394,6 +486,9 @@ export default function CashierDashboard() {
       setLiveQueue((current) => current.map((item) => item.id === processingOrder.id
         ? { ...item, ...updated }
         : item));
+      setCashierPaymentLines((lines) => lines.length === 1
+        ? [{ ...lines[0], amount: String(updated.amount) }]
+        : lines);
       setShowSpecialDiscount(false);
       setSpecialDiscountValue("");
       setSpecialDiscountReason("");
@@ -407,9 +502,15 @@ export default function CashierDashboard() {
 
   const handleFinalConfirm = async () => {
     const order = processingOrder;
-    const isMomo = order.method === "Momo-MTN" || order.method === "Momo-Airtel";
-    const isSplit = order.split_payments && order.split_payments.length > 0;
-    if (!isSplit && isMomo && !momoTransactionId.trim()) return;
+    const payments = cashierPaymentLines.map((payment) => ({
+      method: payment.method,
+      amount: Number(payment.amount),
+      transaction_id: String(payment.transaction_id || "").trim() || null,
+    }));
+    if (!order.is_public_order && !canConfirm) {
+      alert("Select valid payment methods and make the payment amounts equal the amount due.");
+      return;
+    }
 
     const confirmed = window.confirm(
       order.is_public_order
@@ -428,9 +529,29 @@ export default function CashierDashboard() {
     try {
       const payload = {
         confirmed_by: cashierName,
-        transaction_id: momoTransactionId.trim() || null,
+        transaction_id: order.is_public_order ? momoTransactionId.trim() || null : null,
       };
-      if (isSplit) payload.split_payments = order.split_payments;
+      if (!order.is_public_order) {
+        const methodResponse = await fetch(
+          `${API_URL}/api/cashier-ops/payment-requests/${order.id}/payment-method`,
+          {
+            method: "PATCH",
+            headers: cashierAuthHeaders(true),
+            body: JSON.stringify({ method: payments[0]?.method }),
+          }
+        );
+        const methodResult = await methodResponse.json().catch(() => ({}));
+        if (!methodResponse.ok) {
+          alert(methodResult.error || "Could not save the cashier-selected payment method.");
+          setConfirming(false);
+          setAnimatingIds(prev => prev.filter(id => id !== order.id));
+          return;
+        }
+        payload.payment_lines = payments;
+        if (order.manual_pour_items?.length) {
+          payload.manual_pour_prices = cashierPourPriceEntries;
+        }
+      }
       const endpoint = order.is_public_order
         ? `${API_URL}/api/public-orders/payment-requests/${order.id}/confirm`
         : `${API_URL}/api/cashier-ops/cashier-queue/${order.id}/confirm`;
@@ -464,23 +585,43 @@ export default function CashierDashboard() {
           && !(item.payment_method || "").toUpperCase().includes("CREDIT")
           && getOrderItemPayableAmount(item) > 0
         );
+        const pricedPourKeys = new Set(cashierPourPriceEntries.map((entry) => (
+          `${entry.order_id ?? "detached"}:${entry.item_index ?? -1}`
+        )));
+        const receiptItems = [
+          ...payableItems.filter((item) => !pricedPourKeys.has(
+            `${item._orderId ?? "detached"}:${item._orderItemIndex ?? -1}`
+          )).map(item => ({
+            name: `${item.name || item.package_name || item.title || "Order item"}${item._unitCount > 1 ? ` · Unit ${item._unitIndex + 1}` : ""}`,
+            quantity: Number(item.quantity || 1),
+            total: getOrderItemPayableAmount(item),
+          })),
+          ...manualPourItems.map((item, index) => ({
+            name: `${item.name || "Measured pour"}${item.volume_ml ? ` · ${item.volume_ml} ml` : ""}${item.unit_index != null ? ` · Unit ${item.unit_index + 1}` : ""}`,
+            quantity: Number(item.quantity || 1),
+            total: Number(cashierPourPriceEntries[index]?.unit_price || 0) * Number(item.quantity || 1),
+          })),
+        ];
+        const confirmedAmount = Number(result.amount ?? cashierAmountDue);
         setConfirmedReceipt({
           reference: order.public_order_ref || `POS-${result.new_order_id || order.id}`,
           date: new Date().toISOString(),
           table: order.table_name || (order.is_public_order ? "Online order" : ""),
           customer: order.customer_name,
           staff: order.requested_by,
-          items: payableItems.length
-            ? payableItems.map(item => ({
-              name: `${item.name || item.package_name || item.title || "Order item"}${item._unitCount > 1 ? ` · Unit ${item._unitIndex + 1}` : ""}`,
-              quantity: Number(item.quantity || 1),
-              total: getOrderItemPayableAmount(item),
-            }))
-            : [{ name: order.label || "Order payment", quantity: 1, total: order.amount }],
-          total: order.amount,
-          amountReceived: order.amount,
-          paymentMethod: order.method,
-          transactionId: order.transaction_id || momoTransactionId.trim(),
+          items: receiptItems.length
+            ? receiptItems
+            : [{ name: order.label || "Order payment", quantity: 1, total: confirmedAmount }],
+          total: confirmedAmount,
+          amountReceived: confirmedAmount,
+          paymentMethod: order.is_public_order
+            ? order.method
+            : payments.length > 1
+              ? payments.map(payment => `${payment.method} ${formatFullAmount(payment.amount)}`).join(" + ")
+              : payments[0]?.method,
+          transactionId: order.is_public_order
+            ? order.transaction_id || momoTransactionId.trim()
+            : payments.map(payment => payment.transaction_id).filter(Boolean).join(", "),
           confirmedBy: cashierName,
         });
       }
@@ -495,15 +636,19 @@ export default function CashierDashboard() {
   };
 
   const handleForwardCredit = async (order) => {
-    if (order.method !== "Credit") {
-      alert(" This is not a credit request!");
+    if (cashierPaymentLines.length !== 1 || cashierPaymentLines[0]?.method !== "Credit") {
+      alert("Select Credit as the payment method before forwarding for approval.");
       return;
     }
-    if (!order.credit_name || order.credit_name.trim() === "") {
+    if (!creditAmountMatchesDue) {
+      alert("The credit amount must equal the full amount due.");
+      return;
+    }
+    if (!creditName.trim()) {
       alert(" Client name is required for credit requests!");
       return;
     }
-    if (!order.credit_phone || order.credit_phone.trim() === "") {
+    if (!creditPhone.trim()) {
       alert(" Client phone number is required for credit requests!");
       return;
     }
@@ -511,8 +656,33 @@ export default function CashierDashboard() {
       alert(" Invalid credit amount.");
       return;
     }
+    if (order.manual_pour_items?.length) {
+      alert("Set prices for measured pours before forwarding a credit request. Credit approval for cashier-priced pours is not supported yet.");
+      return;
+    }
     setRequestingApproval(true);
     try {
+      const methodResponse = await fetch(
+        `${API_URL}/api/cashier-ops/payment-requests/${order.id}/payment-method`,
+        {
+          method: "PATCH",
+          headers: cashierAuthHeaders(true),
+          body: JSON.stringify({
+            method: "Credit",
+            credit_info: {
+              name: creditName.trim(),
+              phone: creditPhone.trim(),
+              pay_by: creditPayBy.trim(),
+            },
+          }),
+        }
+      );
+      const methodResult = await methodResponse.json().catch(() => ({}));
+      if (!methodResponse.ok) {
+        alert(methodResult.error || "Could not save the credit details.");
+        setRequestingApproval(false);
+        return;
+      }
       const res = await fetch(`${API_URL}/api/cashier-ops/cashier-queue/${order.id}/request-approval`, {
         method: "PATCH",
         headers: cashierAuthHeaders(true),
@@ -527,7 +697,7 @@ export default function CashierDashboard() {
         refreshData();
         setProcessingOrder(null);
         setRequestingApproval(false);
-        alert(`Credit request forwarded to manager!\n\nClient: ${order.credit_name}\nAmount: ${formatFullAmount(order.amount)}`);
+        alert(`Credit request forwarded to manager!\n\nClient: ${creditName.trim()}\nAmount: ${formatFullAmount(order.amount)}`);
         return;
       }
       const error = await res.json();
@@ -540,7 +710,8 @@ export default function CashierDashboard() {
   };
 
   const handleReject = async () => {
-    if (processingOrder?.method === "Credit") {
+    if (processingOrder?.method === "Credit"
+      || cashierPaymentLines.some((payment) => payment.method === "Credit")) {
       alert(" Cashier cannot reject a credit request. Forward it to the manager for approval or rejection.");
       setProcessingOrder(null);
       setRejecting(false);
@@ -620,9 +791,65 @@ export default function CashierDashboard() {
     ? [...normalQueue, ...closedHistory]
     : closedHistory;
 
-  const isMomoProcessing = processingOrder?.method === "Momo-MTN" || processingOrder?.method === "Momo-Airtel";
-  const isCredit = processingOrder?.method === "Credit";
-  const discountBillAmount = Number(processingOrder?.amount || 0);
+  const isPublicMomo = processingOrder?.is_public_order
+    && (processingOrder.method === "Momo-MTN" || processingOrder.method === "Momo-Airtel");
+  const manualPourItems = !processingOrder?.is_public_order
+    && Array.isArray(processingOrder?.manual_pour_items)
+    ? processingOrder.manual_pour_items
+    : [];
+  const cashierPourPricesComplete = manualPourItems.every((item) => {
+    const price = Number(cashierPourPrices[item.price_key]);
+    return Number.isFinite(price) && price > 0;
+  });
+  const cashierPourPriceEntries = cashierPourPricesComplete
+    ? manualPourItems.map((item) => ({
+      order_id: item.order_id,
+      item_index: item.item_index,
+      unit_index: item.unit_index,
+      unit_price: Number(cashierPourPrices[item.price_key]),
+    }))
+    : [];
+  const originalPourDueCents = manualPourItems.reduce(
+    (total, item) => total + Math.round(Number(item.estimated_due || 0) * 100),
+    0
+  );
+  const repricedPourDueCents = cashierPourPricesComplete
+    ? manualPourItems.reduce((total, item) => (
+      total
+      + Math.round(Number(cashierPourPrices[item.price_key]) * Number(item.quantity || 1) * 100)
+      - Math.round(Number(item.paid_amount || 0) * 100)
+    ), 0)
+    : null;
+  const calculatedCashierDueCents = manualPourItems.length
+    ? Math.round(Number(processingOrder?.amount || 0) * 100) - originalPourDueCents + repricedPourDueCents
+    : Math.round(Number(processingOrder?.amount || 0) * 100);
+  const cashierAmountDue = manualPourItems.length
+    ? cashierPourPricesComplete && calculatedCashierDueCents > 0
+      ? calculatedCashierDueCents / 100
+      : null
+    : Number(processingOrder?.amount || 0);
+
+  useEffect(() => {
+    if (!processingOrder || !manualPourItems.length || !Number.isFinite(cashierAmountDue)) return;
+    setCashierPaymentLines((lines) => lines.length === 1
+      ? [{ ...lines[0], amount: String(cashierAmountDue) }]
+      : lines);
+  }, [processingOrder?.id, cashierAmountDue, manualPourItems.length]);
+
+  const isCredit = !processingOrder?.is_public_order
+    && cashierPaymentLines.length === 1
+    && cashierPaymentLines[0]?.method === "Credit";
+  const creditAmountMatchesDue = isCredit
+    && Math.round(Number(cashierPaymentLines[0].amount) * 100)
+      === Math.round(Number(cashierAmountDue || 0) * 100);
+  const selectedMethod = processingOrder?.is_public_order
+    ? processingOrder.method
+    : isCredit
+      ? "Credit"
+      : cashierPaymentLines.length > 1
+        ? "Split"
+        : cashierPaymentLines[0]?.method || "";
+  const discountBillAmount = Number(cashierAmountDue ?? processingOrder?.amount ?? 0);
   const discountValueNumber = Number(specialDiscountValue);
   const discountPreviewAmount = Number.isFinite(discountValueNumber)
     ? Number((specialDiscountType === "percentage"
@@ -638,8 +865,28 @@ export default function CashierDashboard() {
     && discountPreviewAmount < discountBillAmount
     && discountPreviewAmount <= maximumDiscountAmount
     && specialDiscountReason.trim().length >= 3;
-  const canConfirm = !isMomoProcessing ||
-    (/^[A-Za-z0-9-]{4,100}$/.test(momoTransactionId.trim()));
+  const paymentTotalCents = cashierPaymentLines.reduce((total, payment) => (
+    total + Math.round(Number(payment.amount) * 100)
+  ), 0);
+  const usedPaymentMethods = cashierPaymentLines.map((payment) => payment.method);
+  const validCashierPayments = cashierPaymentLines.length > 0
+    && cashierPaymentLines.length <= 4
+    && cashierPaymentLines.every((payment) => {
+      const amountCents = Math.round(Number(payment.amount) * 100);
+      return ["Cash", "Card", "Momo-MTN", "Momo-Airtel"].includes(payment.method)
+        && Number.isSafeInteger(amountCents)
+        && amountCents > 0
+        && (!payment.method.startsWith("Momo-")
+          || /^\d{4}$/.test(String(payment.transaction_id || "").trim()));
+    })
+    && new Set(usedPaymentMethods).size === usedPaymentMethods.length;
+  const canConfirm = processingOrder?.is_public_order
+    ? !isPublicMomo || /^\d{4}$/.test(momoTransactionId.trim())
+    : !isCredit
+      && (!manualPourItems.length || cashierPourPricesComplete)
+      && validCashierPayments
+      && cashierAmountDue != null
+      && paymentTotalCents === Math.round(Number(cashierAmountDue || 0) * 100);
 
   return (
     <div className="flex h-screen bg-white font-[Outfit] text-zinc-800 overflow-hidden">
@@ -757,6 +1004,8 @@ export default function CashierDashboard() {
             </div>
           )}
 
+          {activeSection === "REPORTS" && <CashierReports />}
+
           {activeSection === "CLOSED" && (
             <div className="mb-10 flex gap-6 border-b border-black/10 overflow-x-auto pb-1">
               {["PENDING", "DELAYED", "CLOSED"].map(s => (
@@ -783,7 +1032,7 @@ export default function CashierDashboard() {
                   label="Cash on Counter"
                   value={dayClosed ? 0 : cashOnCounter}
                   color="text-emerald-600"
-                  note={pettyCashInTotal > 0 ? `-${formatFullAmount(pettyCashInTotal)} to petty` : null}
+                  note={pettyCashOutTotal > 0 ? `-${formatFullAmount(pettyCashOutTotal)} petty expenses` : null}
                 />
                 <StatCard
                   icon={<CreditCard size={18} className="text-blue-600" />}
@@ -890,7 +1139,7 @@ export default function CashierDashboard() {
           {activeSection === "COMPS" && <ComplimentaryRequestsPanel />}
 
           {activeSection === "CREDITS" && (
-            <div className="space-y-6 animate-in fade-in duration-500">
+            <div className="space-y-6 animate-in slide-in-from-bottom-6 duration-500">
               <div>
                 <h2 className="text-2xl font-black text-black uppercase tracking-tighter">Credit Ledger</h2>
                 <p className="text-purple-600 text-[14px] italic font-medium mt-1">
@@ -947,7 +1196,7 @@ export default function CashierDashboard() {
           )}
 
           {activeSection === "PETTY CASH" && (
-            <div className="space-y-6 animate-in slide-in-from-bottom-6 duration-500">
+            <div className="space-y-6 animate-in fade-in duration-500">
               <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
                 <div>
                   <h2 className="text-2xl font-black text-black uppercase">Petty Cash</h2>
@@ -966,9 +1215,8 @@ export default function CashierDashboard() {
                 staffName={cashierName}
                 grossCash={cashRevenue}
                 theme="light"
-                onTotalChange={(outTotal, inTotal) => {
+                onTotalChange={(outTotal) => {
                   setPettyCashOutTotal(outTotal);
-                  setPettyCashInTotal(inTotal);
                 }}
               />
             </div>
@@ -1016,26 +1264,26 @@ export default function CashierDashboard() {
 
             <div className="flex justify-center mb-6">
               <div className={`p-6 rounded-full ${
-                processingOrder.method === "Momo-MTN"    ? "bg-purple-100 text-purple-600" :
-                processingOrder.method === "Momo-Airtel" ? "bg-purple-100 text-purple-600" :
-                processingOrder.method === "Card"        ? "bg-blue-100 text-blue-600"     :
-                processingOrder.method === "Credit"      ? "bg-purple-100 text-purple-600" :
-                                                           "bg-emerald-100 text-emerald-600"}`}>
-                {processingOrder.method === "Cash"   ? <Banknote size={40} />   :
-                 processingOrder.method === "Card"   ? <CreditCard size={40} /> :
-                 processingOrder.method === "Credit" ? <BookOpen size={40} />   :
-                 <Smartphone size={40} />}
+                selectedMethod === "Momo-MTN" || selectedMethod === "Momo-Airtel" || selectedMethod === "Credit"
+                  ? "bg-purple-100 text-purple-600"
+                  : selectedMethod === "Card" ? "bg-blue-100 text-blue-600"
+                    : selectedMethod === "Split" ? "bg-amber-100 text-amber-700"
+                      : selectedMethod === "Cash" ? "bg-emerald-100 text-emerald-600"
+                        : "bg-zinc-100 text-zinc-500"}`}>
+                {selectedMethod === "Cash" ? <Banknote size={40} />
+                  : selectedMethod === "Card" ? <CreditCard size={40} />
+                    : selectedMethod === "Credit" ? <BookOpen size={40} />
+                      : selectedMethod === "Split" ? <ArrowRightLeft size={40} />
+                        : String(selectedMethod || "").startsWith("Momo-") ? <Smartphone size={40} />
+                          : <CircleDollarSign size={40} />}
               </div>
             </div>
 
             <div className="text-center mb-2">
-              <span className={`text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full ${
-                processingOrder.method === "Cash"        ? "bg-emerald-100 text-emerald-600" :
-                processingOrder.method === "Card"        ? "bg-blue-100 text-blue-600"       :
-                processingOrder.method === "Momo-MTN"    ? "bg-purple-100 text-purple-600"   :
-                processingOrder.method === "Momo-Airtel" ? "bg-purple-100 text-purple-600"   :
-                "bg-purple-100 text-purple-600"}`}>
-                {processingOrder.method === "Momo-MTN" ? "MTN" : processingOrder.method === "Momo-Airtel" ? "Airtel" : processingOrder.method}
+              <span className="rounded-full bg-zinc-100 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-zinc-700">
+                {selectedMethod === "Momo-MTN" ? "MTN Momo"
+                  : selectedMethod === "Momo-Airtel" ? "Airtel Momo"
+                    : selectedMethod || "Choose payment method"}
               </span>
             </div>
 
@@ -1044,7 +1292,7 @@ export default function CashierDashboard() {
                 ? "Forward Credit to Manager"
                 : processingOrder.is_public_order && processingOrder.preparation_status === "NotSent"
                   ? "Confirm Payment & Send to Stations"
-                  : "Confirm Payment"}
+                  : processingOrder.is_public_order ? "Confirm Payment" : "Select Tender & Confirm"}
             </h3>
 
             <div className="bg-zinc-50 border border-black/10 rounded-3xl p-6 mb-6 text-center">
@@ -1052,9 +1300,138 @@ export default function CashierDashboard() {
                 {processingOrder.label || "Amount Due"}
               </span>
               <span className="text-3xl font-black text-black italic tracking-tighter break-words">
-                {formatFullAmount(processingOrder.amount)}
+              {cashierAmountDue == null
+                ? <span className="text-xl">Enter measured-pour prices</span>
+                : formatFullAmount(cashierAmountDue)}
               </span>
             </div>
+
+            {!processingOrder.is_public_order && (
+              <>
+              {manualPourItems.length > 0 && (
+                <section className="mb-6 space-y-3 rounded-2xl border border-purple-200 bg-purple-50/60 p-4">
+                  <div>
+                    <p className="text-[10px] font-black uppercase tracking-widest text-purple-900">Set actual price for each measured pour</p>
+                    <p className="mt-1 text-[10px] text-zinc-600">Enter the amount to charge for each pour. Other items keep their existing prices.</p>
+                  </div>
+                  {manualPourItems.map((item) => (
+                    <label key={item.price_key} className="block rounded-xl border border-purple-200 bg-white p-3 text-[9px] font-bold uppercase text-zinc-600">
+                      <span className="flex flex-wrap justify-between gap-2">
+                        <span>{item.name || "Measured pour"}{item.volume_ml ? ` · ${item.volume_ml} ml` : ""}{item.unit_index != null ? ` · Unit ${item.unit_index + 1}` : ""}{Number(item.quantity || 1) > 1 ? ` · ${item.quantity} pours` : ""}</span>
+                      </span>
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={cashierPourPrices[item.price_key] || ""}
+                        onChange={(event) => updateCashierPourPrice(item.price_key, event.target.value)}
+                        placeholder="Actual price per pour (UGX)"
+                        className="mt-2 w-full rounded-lg border border-purple-200 bg-white p-2 text-xs font-bold text-zinc-900"
+                      />
+                    </label>
+                  ))}
+                  <p className="text-right text-[10px] font-black text-purple-900">
+                    {cashierAmountDue == null
+                      ? "Enter a positive price for each pour to calculate the amount due."
+                      : `Updated amount due: ${formatFullAmount(cashierAmountDue)}`}
+                  </p>
+                </section>
+              )}
+              <section className="mb-6 space-y-3 rounded-2xl border border-yellow-200 bg-yellow-50/60 p-4">
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-widest text-yellow-900">Payment method · cashier</p>
+                  <p className="mt-1 text-[10px] text-zinc-600">For split payments, allocations must add up exactly to the amount due.</p>
+                </div>
+                {cashierPaymentLines.map((payment, index) => {
+                  const otherMethods = new Set(cashierPaymentLines
+                    .filter((_, lineIndex) => lineIndex !== index)
+                    .map((line) => line.method));
+                  const options = CASHIER_PAYMENT_OPTIONS.filter((option) => (
+                    (option.value !== "Credit" || cashierPaymentLines.length === 1)
+                    && (!otherMethods.has(option.value) || option.value === payment.method)
+                  ));
+                  return (
+                    <div key={`payment-${index}`} className="space-y-2 rounded-xl border border-yellow-200 bg-white p-3">
+                      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
+                        <label className="min-w-0 text-[9px] font-bold uppercase text-zinc-600">
+                          Method
+                          <select
+                            value={payment.method}
+                            onChange={(event) => updatePaymentLine(index, "method", event.target.value)}
+                            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white p-2 text-xs font-bold text-zinc-900"
+                          >
+                            <option value="">Select</option>
+                            {options.map((option) => (
+                              <option key={option.value} value={option.value}>{option.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="min-w-0 text-[9px] font-bold uppercase text-zinc-600">
+                          Amount (UGX)
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            readOnly={payment.method === "Credit"}
+                            value={payment.amount}
+                            onChange={(event) => updatePaymentLine(index, "amount", event.target.value)}
+                            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white p-2 text-xs font-bold text-zinc-900"
+                          />
+                        </label>
+                        {cashierPaymentLines.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removePaymentLine(index)}
+                            className="rounded-lg border border-red-200 p-2 text-red-600"
+                            aria-label="Remove payment line"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </div>
+                      {payment.method?.startsWith("Momo-") && (
+                        <label className="block text-[9px] font-bold uppercase text-zinc-600">
+                          Last 4 digits of {payment.method === "Momo-MTN" ? "MTN" : "Airtel"} transaction ID
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={4}
+                            pattern="[0-9]{4}"
+                            value={payment.transaction_id}
+                            onChange={(event) => updatePaymentLine(index, "transaction_id", event.target.value.replace(/\D/g, "").slice(0, 4))}
+                            placeholder="4 digits"
+                            className="mt-1 w-full rounded-lg border border-purple-200 bg-white p-2 text-xs font-bold uppercase tracking-wider text-zinc-900"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  );
+                })}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={addPaymentLine}
+                    disabled={cashierPaymentLines.length >= 4 || cashierPaymentLines.some((payment) => payment.method === "Credit")}
+                    className="inline-flex items-center gap-2 rounded-lg border border-yellow-300 bg-white px-3 py-2 text-[9px] font-black uppercase text-yellow-900 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <PlusCircle size={13} /> Add payment method
+                  </button>
+                  <p className={`text-[10px] font-black ${cashierAmountDue != null && paymentTotalCents === Math.round(Number(cashierAmountDue) * 100) ? "text-emerald-700" : "text-amber-800"}`}>
+                    {cashierAmountDue != null && paymentTotalCents === Math.round(Number(cashierAmountDue) * 100)
+                      ? "Total matches amount due"
+                      : cashierAmountDue == null
+                        ? "Set the measured-pour prices first"
+                        : `Remaining: ${formatFullAmount((Math.round(Number(cashierAmountDue) * 100) - paymentTotalCents) / 100)}`}
+                  </p>
+                </div>
+                {isCredit && (
+                  <p className="rounded-lg bg-purple-50 p-2 text-[10px] font-semibold text-purple-700">
+                    Credit is submitted separately for manager approval and cannot be split with another payment method.
+                  </p>
+                )}
+              </section>
+              </>
+            )}
 
             {!processingOrder.is_public_order
               && !isCredit
@@ -1190,56 +1567,69 @@ export default function CashierDashboard() {
 
             {isCredit && (
               <div className="bg-purple-50 border border-purple-200 rounded-3xl p-5 mb-6 space-y-2">
-                <p className="text-[9px] font-black text-purple-600 uppercase tracking-widest mb-3">Client Info (REQUIRED)</p>
-                <div className="flex items-center gap-2">
-                  <User size={12} className="text-zinc-500 shrink-0" />
-                  <span className={`text-sm font-black truncate ${processingOrder.credit_name ? "text-black" : "text-red-600"}`}>
-                    {processingOrder.credit_name || " Missing - Required!"}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Phone size={12} className="text-zinc-500 shrink-0" />
-                  <span className={`text-sm truncate ${processingOrder.credit_phone ? "text-zinc-700" : "text-red-600"}`}>
-                    {processingOrder.credit_phone || " Missing - Required!"}
-                  </span>
-                </div>
-                {processingOrder.credit_pay_by && (
-                  <div className="flex items-center gap-2">
-                    <Calendar size={12} className="text-zinc-500 shrink-0" />
-                    <span className="text-sm text-zinc-700 truncate">{processingOrder.credit_pay_by}</span>
-                  </div>
-                )}
-                <div className="mt-3 pt-3 border-t border-purple-200 bg-yellow-50 rounded-xl p-3">
+                <p className="text-[9px] font-black text-purple-600 uppercase tracking-widest mb-3">Client details · required</p>
+                <label className="block text-[9px] font-bold uppercase text-zinc-600">
+                  Client full name
+                  <input
+                    value={creditName}
+                    onChange={(event) => setCreditName(event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-purple-200 bg-white p-3 text-sm font-semibold text-zinc-900"
+                    placeholder="Client full name"
+                  />
+                </label>
+                <label className="block text-[9px] font-bold uppercase text-zinc-600">
+                  Client phone
+                  <input
+                    type="tel"
+                    value={creditPhone}
+                    onChange={(event) => setCreditPhone(event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-purple-200 bg-white p-3 text-sm font-semibold text-zinc-900"
+                    placeholder="Phone number"
+                  />
+                </label>
+                <label className="block text-[9px] font-bold uppercase text-zinc-600">
+                  Pay-by date or note (optional)
+                  <input
+                    value={creditPayBy}
+                    onChange={(event) => setCreditPayBy(event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-purple-200 bg-white p-3 text-sm font-semibold text-zinc-900"
+                    placeholder="Date or note"
+                  />
+                </label>
+                <div className="mt-3 border-t border-purple-200 bg-yellow-50 rounded-xl p-3">
                   <p className="text-[9px] font-black text-yellow-600 uppercase tracking-widest text-center">
-                    ⚠️ Client name and phone number are required before forwarding
+                    Client name and phone number are required before forwarding
                   </p>
                   <p className="text-[8px] text-purple-600 text-center mt-1">
-                    Manager approval required · Forwarding creates a credit record in the ledger
+                    Manager approval required · Credit cannot be split with another payment method
                   </p>
                 </div>
               </div>
             )}
 
-            {isMomoProcessing && !rejecting && (
+            {isPublicMomo && !rejecting && (
               <div className="mb-6">
                 <p className="mb-3 text-center text-xs font-semibold text-amber-800">
                     {processingOrder.is_public_order && processingOrder.preparation_status === "NotSent"
-                      ? "Verify the payment, enter its transaction ID, then confirm to send the order to its stations."
+                      ? "Verify the payment, enter its last 4 transaction ID digits, then confirm to send the order to its stations."
                     : processingOrder.is_public_order
-                      ? "Verify the payment and enter its transaction ID to confirm payment for the website order."
-                      : "Verify the payment and enter its transaction ID. The staff order has already been sent to its stations."}
+                      ? "Verify the payment and enter its last 4 transaction ID digits to confirm payment for the website order."
+                      : "Verify the payment and enter its last 4 transaction ID digits. The staff order has already been sent to its stations."}
                   </p>
                 <p className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mb-2">
-                  {processingOrder.method === "Momo-MTN" ? "MTN" : "Airtel"} Transaction ID
+                  Last 4 digits of {processingOrder.method === "Momo-MTN" ? "MTN" : "Airtel"} Transaction ID
                   <span className="text-red-500 ml-1">*</span>
                 </p>
                 <input
                   autoFocus
                   type="text"
-                  placeholder="ENTER TRANSACTION ID"
+                  inputMode="numeric"
+                  maxLength={4}
+                  pattern="[0-9]{4}"
+                  placeholder="ENTER LAST 4 DIGITS"
                   className="w-full bg-white border border-purple-300 p-5 rounded-2xl text-black font-black outline-none focus:border-purple-500 text-center uppercase tracking-widest text-sm"
                   value={momoTransactionId}
-                  onChange={e => setMomoTransactionId(e.target.value)}
+                  onChange={e => setMomoTransactionId(e.target.value.replace(/\D/g, "").slice(0, 4))}
                 />
               </div>
             )}
@@ -1259,9 +1649,9 @@ export default function CashierDashboard() {
                   <>
                     <button
                       onClick={() => handleForwardCredit(processingOrder)}
-                      disabled={requestingApproval || !processingOrder.credit_name || !processingOrder.credit_phone}
+                      disabled={requestingApproval || !creditName.trim() || !creditPhone.trim() || !creditAmountMatchesDue}
                       className={`w-full py-5 rounded-2xl font-black uppercase text-xs flex items-center justify-center gap-2 transition-all
-                        ${(!processingOrder.credit_name || !processingOrder.credit_phone)
+                        ${(!creditName.trim() || !creditPhone.trim() || !creditAmountMatchesDue)
                           ? "bg-zinc-100 text-zinc-400 cursor-not-allowed"
                           : "bg-purple-600 text-white hover:bg-purple-700 active:scale-[0.98]"
                         }`}
@@ -1382,6 +1772,10 @@ export default function CashierDashboard() {
 // ─── LIVE ORDER CARD (full amounts) ──────────────────────────────────────────
 function LiveOrderCard({ order, onConfirm, onDelivery }) {
   const isCredit = order.method === "Credit";
+  const awaitingManager = isCredit && order.status === "PendingManagerApproval";
+  const paymentLabel = order.is_public_order
+    ? order.method
+    : isCredit ? "Credit" : "Cashier selection";
   return (
     <div className={`border rounded-[2.5rem] p-4 sm:p-6 transition-all
       ${isCredit
@@ -1412,10 +1806,12 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
         </div>
         <div className="text-right shrink-0">
           <p className={`text-[10px] font-black uppercase tracking-widest mb-1 ${isCredit ? "text-purple-600" : "text-zinc-500"}`}>
-            {order.method === "Momo-MTN" ? "MTN" : order.method === "Momo-Airtel" ? "Airtel" : order.method}
+            {paymentLabel === "Momo-MTN" ? "MTN" : paymentLabel === "Momo-Airtel" ? "Airtel" : paymentLabel}
           </p>
           <p className="text-base sm:text-xl font-black text-black italic tracking-tighter whitespace-nowrap">
-            {formatFullAmount(order.amount)}
+            {order.manual_pour_items?.length && Number(order.amount) === 0
+              ? "Price set at cashier"
+              : formatFullAmount(order.amount)}
           </p>
         </div>
       </div>
@@ -1433,8 +1829,8 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
           </p>
           <p className="mt-2 text-[10px] font-black uppercase tracking-wide text-amber-800">
             {order.preparation_status === "NotSent"
-              ? "Verify payment and enter the transaction ID before sending to stations"
-              : "Verify payment and enter the transaction ID"}
+              ? "Verify payment and enter the last 4 transaction ID digits before sending to stations"
+              : "Verify payment and enter the last 4 transaction ID digits"}
           </p>
         </div>
       )}
@@ -1442,15 +1838,15 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
         {isCredit ? (
           <>
             <button
-              onClick={onConfirm}
-              disabled={!order.credit_name || !order.credit_phone}
+              onClick={awaitingManager ? undefined : onConfirm}
+              disabled={awaitingManager || !order.credit_name || !order.credit_phone}
               className={`flex-1 py-3 font-black text-[10px] uppercase rounded-xl transition-all flex items-center justify-center gap-2
-                ${(!order.credit_name || !order.credit_phone)
+                ${(awaitingManager || !order.credit_name || !order.credit_phone)
                   ? "bg-zinc-100 text-zinc-400 cursor-not-allowed"
                   : "bg-purple-600 text-white hover:bg-purple-700"
                 }`}
             >
-              <Send size={13} /> Forward to Manager
+              <Send size={13} /> {awaitingManager ? "Awaiting Manager Review" : "Forward to Manager"}
             </button>
             <button
               onClick={onDelivery}
@@ -1467,7 +1863,7 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
             >
               {order.is_public_order && order.preparation_status === "NotSent"
                 ? "Confirm Payment & Send to Stations"
-                : "Confirm Payment"}
+                : order.is_public_order ? "Confirm Payment" : "Select Payment Method"}
             </button>
             <button
               onClick={onDelivery}
@@ -1560,6 +1956,16 @@ function HistoryCard({ item }) {
           </p>
           {item.transaction_id && (
             <p className="text-[9px] text-zinc-400 font-mono mt-0.5 truncate">TXN: {item.transaction_id}</p>
+          )}
+          {Array.isArray(item.payment_details) && item.payment_details.length > 1 && (
+            <div className="mt-1 space-y-0.5">
+              {item.payment_details.map((payment, index) => (
+                <p key={`${payment.method}-${index}`} className="text-[9px] font-semibold text-zinc-500">
+                  {payment.method}: {formatFullAmount(payment.amount)}
+                  {payment.transaction_id ? ` · TXN ${payment.transaction_id}` : ""}
+                </p>
+              ))}
+            </div>
           )}
           {isPartiallySettled && item.remaining_amount > 0 && (
             <p className="text-[9px] text-yellow-600 font-mono mt-0.5">

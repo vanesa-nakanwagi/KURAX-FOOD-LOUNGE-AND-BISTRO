@@ -123,36 +123,48 @@ export default function ReconciliationOverview({
 }) {
   const [methodFilter, setMethodFilter] = useState("All methods");
   const [statusFilter, setStatusFilter] = useState("All statuses");
-  const [monthlySummary, setMonthlySummary] = useState(null);
-  const [monthlySummaryLoading, setMonthlySummaryLoading] = useState(false);
-  const [monthlySummaryError, setMonthlySummaryError] = useState("");
+  const [financialSummary, setFinancialSummary] = useState(null);
+  const [financialSummaryLoading, setFinancialSummaryLoading] = useState(false);
+  const [financialSummaryError, setFinancialSummaryError] = useState("");
+  const [chartPeriodMode, setChartPeriodMode] = useState("month");
+  const [selectedDay, setSelectedDay] = useState(TODAY);
 
   useEffect(() => {
     let active = true;
-    const loadMonthlySummary = async () => {
-      setMonthlySummary(null);
-      setMonthlySummaryError("");
-      setMonthlySummaryLoading(true);
+    const loadFinancialSummary = async () => {
+      setFinancialSummary(null);
+      setFinancialSummaryError("");
+      setFinancialSummaryLoading(true);
       try {
+        const periodQuery = chartPeriodMode === "day"
+          ? `day=${encodeURIComponent(selectedDay)}`
+          : `month=${encodeURIComponent(selectedMonth)}`;
+        const endpoint = chartPeriodMode === "day"
+          ? "/api/manager/target-progress"
+          : "/api/summaries/monthly-profit";
         const response = await fetch(
-          `${API_URL}/api/manager/target-progress?month=${encodeURIComponent(selectedMonth)}`
+          `${API_URL}${endpoint}?${periodQuery}`
         );
-        if (!response.ok) throw new Error(`Monthly financial summary request failed (${response.status}).`);
+        if (!response.ok) throw new Error(`Financial summary request failed (${response.status}).`);
         const data = await response.json();
-        if (active) setMonthlySummary(data);
+        if (active) setFinancialSummary(data);
       } catch (requestError) {
-        console.error("Failed to load accountant monthly financial chart:", requestError);
-        if (active) setMonthlySummaryError("Unable to load the monthly financial chart.");
+        console.error("Failed to load accountant financial chart:", requestError);
+        if (active) {
+          setFinancialSummaryError(
+            `Unable to load the ${chartPeriodMode === "day" ? "daily" : "monthly"} financial chart.`
+          );
+        }
       } finally {
-        if (active) setMonthlySummaryLoading(false);
+        if (active) setFinancialSummaryLoading(false);
       }
     };
 
-    loadMonthlySummary();
+    loadFinancialSummary();
     return () => {
       active = false;
     };
-  }, [selectedMonth]);
+  }, [chartPeriodMode, selectedDay, selectedMonth]);
 
   const physicalAvailable = hasPhysicalCount && !dayClosed;
   const creditRows = useMemo(() => {
@@ -228,27 +240,37 @@ export default function ReconciliationOverview({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
-      {monthlySummaryLoading ? (
+      {financialSummaryLoading ? (
         <div className="rounded-2xl border border-gray-200 bg-white p-8 text-center text-sm font-bold text-gray-500">
-          Loading monthly financial chart...
+          Loading {chartPeriodMode === "day" ? "daily" : "monthly"} financial chart...
         </div>
-      ) : monthlySummaryError ? (
+      ) : financialSummaryError ? (
         <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
-          {monthlySummaryError}
+          {financialSummaryError}
         </div>
-      ) : monthlySummary ? (
+      ) : financialSummary ? (
         <MonthlyFinancialBreakdown
           month={selectedMonth}
-          target={monthlySummary.target}
-          grossSales={monthlySummary.grossSales}
-          complimentaryPaid={monthlySummary.complimentaryPaid}
-          complimentaryWaived={monthlySummary.complimentaryWaived}
-          creditSettlements={monthlySummary.creditSettlements}
-          creditBalance={monthlySummary.creditBalance}
-          expenses={monthlySummary.expenses}
-          currentCash={monthlySummary.currentCash}
-          remaining={monthlySummary.remaining}
-          percentage={monthlySummary.percentage}
+          target={financialSummary.target}
+          grossSales={financialSummary.grossSales}
+          collectedSales={financialSummary.collectedSales}
+          outstandingBalance={financialSummary.outstandingBalance}
+          voidedSales={financialSummary.voidedSales}
+          cancelledSales={financialSummary.cancelledSales}
+          salesBreakdown={financialSummary.salesBreakdown}
+          settlementBreakdown={financialSummary.settlementBreakdown}
+          complimentaryPaid={financialSummary.complimentaryPaid}
+          complimentaryWaived={financialSummary.complimentaryWaived}
+          creditSettlements={financialSummary.creditSettlements}
+          creditBalance={financialSummary.creditBalance}
+          expenses={financialSummary.expenses}
+          currentCash={financialSummary.currentCash}
+          remaining={financialSummary.remaining}
+          percentage={financialSummary.percentage}
+          periodMode={chartPeriodMode}
+          selectedDate={selectedDay}
+          onPeriodModeChange={setChartPeriodMode}
+          onSelectedDateChange={setSelectedDay}
         />
       ) : null}
 

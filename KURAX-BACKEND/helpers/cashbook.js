@@ -8,6 +8,7 @@ import {
   resolvePaymentDebitAccountCode,
   reverseJournalEntry,
 } from './accounting.js';
+import { enqueueCacheInvalidation } from './cacheOutbox.js';
 
 export const CASHBOOK_CATEGORIES = {
   Receipt: ['Customer Payment', 'Deposit Received', 'Other Income', 'Other Receipt'],
@@ -188,7 +189,9 @@ async function validateAccounts(transaction) {
 }
 
 function isSupplierPayableAccount(account) {
-  return account?.category === 'Liability' && /payable/i.test(String(account.account_type || ''));
+  return account?.code === '2001'
+    && account.category === 'Liability'
+    && /payable/i.test(String(account.account_type || ''));
 }
 
 async function applyPurchaseReceiptPayment(queryable, transaction) {
@@ -205,6 +208,12 @@ async function applyPurchaseReceiptPayment(queryable, transaction) {
          LOWER(COALESCE(pr.payment_method, '')) LIKE '%credit%'
          OR LOWER(COALESCE(pr.payment_method, '')) LIKE '%payable%'
          OR LOWER(COALESCE(pr.payment_method, '')) LIKE '%supplier%'
+       )
+       AND EXISTS (
+         SELECT 1 FROM public.general_ledger purchase_line
+         WHERE purchase_line.journal_entry_id = purchase_entry.id
+           AND purchase_line.account_code = '2001'
+           AND purchase_line.credit > 0
        )
      FOR UPDATE OF pr`,
     [transaction.purchase_receipt_id]
@@ -275,6 +284,12 @@ export async function allocateCashbookSupplierReceipt(transactionId, purchaseRec
       purchase_receipt_id: receiptId,
       purchase_reference: allocation.reference,
       amount: Number(transaction.amount),
+    });
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today', 'monthly-profit'],
+      payload: { source: 'cashbook-supplier-allocation', transactionId },
+      eventKey: `cashbook-supplier-allocation:${transactionId}:${receiptId}`,
     });
     await client.query('COMMIT');
     return { transaction: updatedResult.rows[0], allocation, duplicate: false };
@@ -514,6 +529,12 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
          OR LOWER(COALESCE(pr.payment_method, '')) LIKE '%payable%'
          OR LOWER(COALESCE(pr.payment_method, '')) LIKE '%supplier%'
        )
+       AND EXISTS (
+         SELECT 1 FROM public.general_ledger purchase_line
+         WHERE purchase_line.journal_entry_id = purchase_entry.id
+           AND purchase_line.account_code = '2001'
+           AND purchase_line.credit > 0
+       )
      ORDER BY pr.business_date, pr.id`
   );
 
@@ -538,7 +559,7 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
   };
 }
 
-export async function createCashbookTransaction(input, actor) {
+export async function createCashbookTransaction(input, actor, queryable = null) {
   const transaction = normalizeCashbookTransaction(input);
   if (transaction.transaction_date > todayInKampala()) {
     throw Object.assign(new Error('A transaction cannot be dated in the future.'), { statusCode: 400 });
@@ -551,9 +572,10 @@ export async function createCashbookTransaction(input, actor) {
     && !transaction.purchase_receipt_id) {
     throw Object.assign(new Error('Select the supplier invoice being paid.'), { statusCode: 400 });
   }
-  const client = await pool.connect();
+  const ownsTransaction = !queryable;
+  const client = queryable || await pool.connect();
   try {
-    await client.query('BEGIN');
+    if (ownsTransaction) await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`cashbook-request:${transaction.request_id}`]);
     const existing = await client.query(
       'SELECT * FROM public.cashbook_transactions WHERE request_id = $1 FOR UPDATE',
@@ -574,7 +596,7 @@ export async function createCashbookTransaction(input, actor) {
       if (!samePayload) {
         throw Object.assign(new Error('This request ID was already used for a different transaction.'), { statusCode: 409 });
       }
-      await client.query('COMMIT');
+      if (ownsTransaction) await client.query('COMMIT');
       return { transaction: current, duplicate: true };
     }
 
@@ -619,13 +641,19 @@ export async function createCashbookTransaction(input, actor) {
       journal_reference: posted.journal.reference,
       journal_entry_id: posted.journal.id,
     });
-    await client.query('COMMIT');
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today', 'monthly-profit'],
+      payload: { source: 'cashbook-create', transactionId: created.id },
+      eventKey: `cashbook-create:${created.id}`,
+    });
+    if (ownsTransaction) await client.query('COMMIT');
     return { ...posted, duplicate: false };
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (ownsTransaction) await client.query('ROLLBACK');
     throw error;
   } finally {
-    client.release();
+    if (ownsTransaction) client.release();
   }
 }
 
@@ -700,6 +728,12 @@ export async function updateCashbookTransaction(transactionId, input, actor) {
       journal_reference: posted.journal.reference,
       journal_entry_id: posted.journal.id,
     });
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today', 'monthly-profit'],
+      payload: { source: 'cashbook-update', transactionId },
+      eventKey: `cashbook-update:${transactionId}`,
+    });
     await client.query('COMMIT');
     return posted.transaction;
   } catch (error) {
@@ -756,6 +790,12 @@ export async function reverseCashbookTransaction(transactionId, reversalDate, re
       reversal_reference: reversal.reversal.reference,
       reversal_date: reversal.effectiveDate,
       reason: String(reason || '').trim(),
+    });
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today', 'monthly-profit'],
+      payload: { source: 'cashbook-reverse', transactionId },
+      eventKey: `cashbook-reverse:${transactionId}:${reversal.reversal.id}`,
     });
     await client.query('COMMIT');
     return { transaction: updatedResult.rows[0], ...reversal };
@@ -864,6 +904,12 @@ export async function saveCashbookReconciliation(input, actor) {
       counted_balance: countedBalance,
       discrepancy,
       note: note || null,
+    });
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today'],
+      payload: { source: 'cashbook-reconciliation', reconciliationId: reconciliation.id },
+      eventKey: `cashbook-reconciliation:${reconciliation.id}`,
     });
     await client.query('COMMIT');
     return reconciliation;

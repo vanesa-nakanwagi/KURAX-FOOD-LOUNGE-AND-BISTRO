@@ -13,6 +13,7 @@ const [{ default: pool }, { default: paymentRoutes }, { createSessionToken }, { 
 notificationService.sendToRoles = async () => ({ sent: 1, failed: 0 });
 
 const actor = { id: 12, name: 'Waiter One', role: 'WAITER' };
+const cashier = { id: 90, name: 'Cashier One', role: 'CASHIER' };
 
 function makeRequestHarness({
   queueStatus = 'Pending',
@@ -85,7 +86,10 @@ function makeRequestHarness({
     if (sql.includes('SELECT id, name, role, is_active FROM public.staff')) {
       return { rows: [{ ...actor, is_active: true }] };
     }
+    if (sql.includes('SELECT * FROM cashier_queue WHERE id = $1')) return { rows: [{ ...queue }] };
     if (sql.includes('FROM public.cashier_queue cq')) return { rows: [{ ...queue }] };
+    if (sql.includes('FROM public.credits c')) return { rows: [{ id: 8, owner_staff_id: actor.id }] };
+    if (sql.includes('INSERT INTO cashier_queue')) return { rows: [{ id: 56 }] };
     return { rows: [] };
   };
   pool.connect = async () => client;
@@ -122,7 +126,103 @@ test('authenticated staff can load their active cashier requests', async () => {
   });
 });
 
-test('staff updates the existing cashier queue request and item unit in place', async () => {
+test('staff can only load credit records owned by their authenticated account', async () => {
+  const { app, calls } = makeRequestHarness();
+  const token = createSessionToken({ ...actor, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const unauthorized = await fetch(`${url}/api/cashier-ops/my-credits`);
+    assert.equal(unauthorized.status, 401);
+
+    const response = await fetch(`${url}/api/cashier-ops/my-credits`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const result = await response.json();
+    const query = calls.find(call => call.sql.includes('FROM public.credits c'));
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(result, [{ id: 8, owner_staff_id: actor.id }]);
+    assert.equal(query.params[0], actor.id);
+    assert.match(query.sql, /COALESCE\(cq\.staff_id, o\.staff_id\) = \$1/);
+  });
+});
+
+test('staff request method is ignored and split allocation must wait for cashier', async () => {
+  const { app, calls } = makeRequestHarness();
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/send-to-cashier`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        table_name: 'TABLE 1',
+        amount: 30000,
+        method: 'Momo-MTN',
+        credit_info: { name: 'Customer One', phone: '0700000000' },
+      }),
+    });
+    const result = await response.json();
+    const insert = calls.find(call => call.sql.includes('INSERT INTO cashier_queue'));
+
+    assert.equal(response.status, 200);
+    assert.equal(result.queue_id, 56);
+    assert.match(insert.sql, /VALUES\s*\(\$1::jsonb, \$2, \$3, NULL,/);
+    assert.equal(insert.params[3], 30000);
+
+    const splitResponse = await fetch(`${url}/api/cashier-ops/send-to-cashier`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        table_name: 'TABLE 1',
+        amount: 30000,
+        split_payments: [{ method: 'Cash', amount: 10000 }, { method: 'Momo-MTN', amount: 20000 }],
+      }),
+    });
+    assert.equal(splitResponse.status, 400);
+    assert.equal(calls.filter(call => call.sql.includes('INSERT INTO cashier_queue')).length, 1);
+  });
+});
+
+test('zero-value cashier requests are allowed only for measured pours awaiting pricing', async () => {
+  const { app, calls } = makeRequestHarness();
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/send-to-cashier`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_ids: [1],
+        table_name: 'TABLE 1',
+        amount: 0,
+        is_item: true,
+        item: {
+          name: 'Wine',
+          _orderId: 1,
+          _orderItemIndex: 0,
+          serving_volume_ml: 50,
+          drink_serving: { volume_ml: 50, unit_selling_price: 0 },
+        },
+      }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(calls.find(call => call.sql.includes('INSERT INTO cashier_queue')).params[3], 0);
+
+    const rejected = await fetch(`${url}/api/cashier-ops/send-to-cashier`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_ids: [1],
+        table_name: 'TABLE 1',
+        amount: 0,
+      }),
+    });
+    assert.equal(rejected.status, 409);
+    assert.equal(calls.filter(call => call.sql.includes('INSERT INTO cashier_queue')).length, 1);
+  });
+});
+
+test('staff cannot change payment methods', async () => {
   const { app, calls, queue, order } = makeRequestHarness();
   const token = createSessionToken({ ...actor, scope: 'restaurant' });
 
@@ -134,18 +234,17 @@ test('staff updates the existing cashier queue request and item unit in place', 
     });
     const result = await response.json();
 
-    assert.equal(response.status, 200);
-    assert.equal(result.queue_id, 55);
-    assert.equal(queue.method, 'Cash');
+    assert.equal(response.status, 403);
+    assert.notEqual(result.queue_id, 55);
+    assert.equal(queue.method, 'Momo-MTN');
     assert.equal(order.items[0].unitStates[0].paymentRequested, true);
-    assert.equal(calls.some(call => call.sql.includes('INSERT INTO public.cashier_queue')), false);
-    assert.equal(calls.some(call => call.sql.includes('UPDATE public.cashier_queue')), true);
+    assert.equal(calls.some(call => call.sql.includes('UPDATE public.cashier_queue')), false);
   });
 });
 
-test('staff cannot edit a pending request belonging to another staff member', async () => {
-  const { app, calls } = makeRequestHarness({ ownerId: 99 });
-  const token = createSessionToken({ ...actor, scope: 'restaurant' });
+test('cashier selects a method and updates the existing request in place', async () => {
+  const { app, calls, queue, order } = makeRequestHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
 
   await withServer(app, async (url) => {
     const response = await fetch(`${url}/api/cashier-ops/payment-requests/55/payment-method`, {
@@ -153,14 +252,41 @@ test('staff cannot edit a pending request belonging to another staff member', as
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ method: 'Cash' }),
     });
-    assert.equal(response.status, 403);
-    assert.equal(calls.some(call => call.sql.includes('UPDATE public.cashier_queue')), false);
+
+    assert.equal(response.status, 200);
+    assert.equal(queue.method, 'Cash');
+    assert.equal(order.items[0].unitStates[0].paymentRequested, true);
+    assert.equal(calls.some(call => call.sql.includes('INSERT INTO public.cashier_queue')), false);
+    assert.equal(calls.some(call => call.sql.includes('UPDATE public.cashier_queue')), true);
   });
 });
 
-test('switching a pending request to Credit keeps one cashier queue row', async () => {
+test('cashier confirmation rejects payment allocations that do not equal the amount due', async () => {
+  const { app, calls } = makeRequestHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/cashier-queue/55/confirm`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        payment_lines: [
+          { method: 'Cash', amount: 5000 },
+          { method: 'Momo-MTN', amount: 9000, transaction_id: '1234' },
+        ],
+      }),
+    });
+    const result = await response.json();
+
+    assert.equal(response.status, 400);
+    assert.match(result.error, /must total/);
+    assert.equal(calls.some(call => call.sql === 'BEGIN'), false);
+  });
+});
+
+test('cashier selecting Credit stores the details and keeps one cashier queue row', async () => {
   const { app, calls, order } = makeRequestHarness();
-  const token = createSessionToken({ ...actor, scope: 'restaurant' });
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
 
   await withServer(app, async (url) => {
     const response = await fetch(`${url}/api/cashier-ops/payment-requests/55/payment-method`, {
@@ -182,7 +308,7 @@ test('switching a pending request to Credit keeps one cashier queue row', async 
 
 test('a credit request awaiting manager review can be updated and returned to cashier', async () => {
   const { app, calls, queue, order } = makeRequestHarness({ queueStatus: 'PendingManagerApproval' });
-  const token = createSessionToken({ ...actor, scope: 'restaurant' });
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
 
   await withServer(app, async (url) => {
     const response = await fetch(`${url}/api/cashier-ops/payment-requests/55/payment-method`, {

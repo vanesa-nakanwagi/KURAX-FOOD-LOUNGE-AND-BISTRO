@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { useData } from "../../../customer/components/context/DataContext";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
+import { CreditedItemsPanel } from "../../waiter/components/ManageTables";
 import {
   Utensils, Plus, ChevronUp, ChevronDown, CheckCircle,
   AlertTriangle, Clock, Receipt, Banknote,
@@ -8,7 +9,7 @@ import {
   CheckCircle2, XCircle, CircleDollarSign
 } from "lucide-react";
 import API_URL from "../../../config/api";
-import CashierRequestsPanel from "../../components/CashierRequestsPanel";
+import { filterCreditsForStaff } from "../../../utils/creditSummary";
 import {
   getActiveOrderItems,
   getPaidOrderItems,
@@ -41,6 +42,10 @@ function fmtUGX(n) {
   return `UGX ${Number(n || 0).toLocaleString()}`;
 }
 
+function isMeasuredPour(item) {
+  return Number(item?.serving_volume_ml ?? item?.drink_serving?.volume_ml) > 0;
+}
+
 // ─── CREDIT STATUS HELPER ────────────────────────────────────────────────────
 function getCreditStatusDisplay(credit) {
   const status = credit.status;
@@ -69,6 +74,12 @@ function SupervisorOrderCard({ order, theme, onServeItem, onAddItems, onComplime
   const allNonVoidedItems = (order.items || []).filter(i => i.status !== "VOIDED" && !i.voidProcessed);
   const nonVoidedItems = getActiveOrderItems(order.items || []);
   const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemPayableAmount(item), 0);
+  const hasUnpricedMeasuredPour = nonVoidedItems.some(item => (
+    !item._rowPaid && isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
+  ));
+  const remainingTotalLabel = hasUnpricedMeasuredPour
+    ? remainingTotal > 0 ? `${fmtUGX(remainingTotal)} + pour price at cashier` : "Pour price at cashier"
+    : fmtUGX(remainingTotal);
   const allItemsPaid = allNonVoidedItems.length > 0 && allNonVoidedItems.every(item => item._rowPaid === true);
   const allItemsServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item =>
     item.served === true || isItemFullyPaid(item)
@@ -126,7 +137,7 @@ function SupervisorOrderCard({ order, theme, onServeItem, onAddItems, onComplime
               {order.tableName}
             </span>
             <p className="text-[9px] sm:text-[10px] font-bold text-zinc-500">
-              {nonVoidedItems.length} items · {fmtUGX(remainingTotal)}
+              {nonVoidedItems.length} items · {remainingTotalLabel}
               {order.waiterName && <span className="ml-2 text-zinc-400">· {order.waiterName}</span>}
             </p>
           </div>
@@ -446,6 +457,8 @@ export default function SupervisorDashboard({ onAddItems }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [pendingVoids, setPendingVoids] = useState([]);
   const [pendingCredits, setPendingCredits] = useState([]);
+  const [creditsData, setCreditsData] = useState([]);
+  const [paidOrders, setPaidOrders] = useState([]);
   const [loading, setLoading] = useState(false);
 
   // ── Fetch pending approvals ──
@@ -471,6 +484,61 @@ export default function SupervisorDashboard({ onAddItems }) {
   useEffect(() => {
     fetchPending();
   }, [fetchPending, refreshData]);
+
+  const fetchCredits = useCallback(async () => {
+    const token = staffUser?.token || savedUser?.token;
+    if (!token || !currentStaffId) {
+      setCreditsData([]);
+      return;
+    }
+    try {
+      const response = await fetch(`${API_URL}/api/cashier-ops/my-credits`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        setCreditsData([]);
+        console.error("Failed to fetch supervisor credits:", response.status);
+        return;
+      }
+      setCreditsData(filterCreditsForStaff(await response.json(), currentStaffName, currentStaffId));
+    } catch (error) {
+      setCreditsData([]);
+      console.error("Failed to fetch supervisor credits:", error);
+    }
+  }, [staffUser?.token, savedUser?.token, currentStaffId, currentStaffName]);
+
+  useEffect(() => {
+    fetchCredits();
+  }, [fetchCredits, refreshData]);
+
+  const fetchPaidOrders = useCallback(async () => {
+    const token = staffUser?.token || savedUser?.token;
+    if (!token || !currentStaffId) {
+      setPaidOrders([]);
+      return;
+    }
+    try {
+      const query = new URLSearchParams({
+        staff_id: String(currentStaffId),
+        date: selectedBusinessDate,
+      });
+      const response = await fetch(`${API_URL}/api/orders?${query}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = await response.json();
+      setPaidOrders((Array.isArray(result) ? result : []).filter(order =>
+        !isManagerCreatedOrder(order) && isOrderOwnedByStaff(order, currentStaffId, currentStaffName)
+      ));
+    } catch (error) {
+      setPaidOrders([]);
+      console.error("Failed to fetch supervisor-owned orders:", error);
+    }
+  }, [staffUser?.token, savedUser?.token, currentStaffId, currentStaffName, selectedBusinessDate]);
+
+  useEffect(() => {
+    fetchPaidOrders();
+  }, [fetchPaidOrders, refreshData]);
 
   // ── Approval handlers ──
   const handleApprove = async (type, id) => {
@@ -615,11 +683,18 @@ export default function SupervisorDashboard({ onAddItems }) {
 
   // ── Counts for tabs ──
   const totalPaidItems = useMemo(() => {
-    return getPaidOrderItems(staffOrders).length;
-  }, [staffOrders]);
+    return getPaidOrderItems(paidOrders).length;
+  }, [paidOrders]);
 
   const counts = useMemo(() => {
-    const acc = { Live: 0, Served: 0, Paid: totalPaidItems, Credits: pendingCredits.length, Voided: pendingVoids.length };
+    const acc = {
+      Live: 0,
+      Served: 0,
+      Paid: totalPaidItems,
+      Credits: creditsData.length,
+      Approvals: pendingCredits.length,
+      Voided: pendingVoids.length,
+    };
     const allGroups = Object.values(groupedTableOrders);
     allGroups.forEach(g => {
       const activeItems = getActiveOrderItems(g.items || []);
@@ -632,7 +707,7 @@ export default function SupervisorDashboard({ onAddItems }) {
       if (isServed) acc.Served++;
     });
     return acc;
-  }, [groupedTableOrders, pendingCredits, pendingVoids, totalPaidItems]);
+  }, [groupedTableOrders, pendingCredits, pendingVoids, totalPaidItems, creditsData.length]);
 
   // ── Render ──
   return (
@@ -669,12 +744,13 @@ export default function SupervisorDashboard({ onAddItems }) {
         )}
         {/* Tabs */}
         <div className="flex flex-wrap gap-1 p-1 bg-white/5 rounded-xl sm:rounded-2xl border border-white/5 w-fit mb-4">
-          {["Live", "Served", "Cashier", "Paid", "Credits", "Voided"].map(tab => {
+          {["Live", "Served", "Paid", "Credits", "Approvals", "Voided"].map(tab => {
             const isActive = activeTab === tab;
             const count = counts[tab] || 0;
             let activeStyles = "bg-yellow-500 text-black shadow-yellow-500/20";
             if (tab === "Voided")  activeStyles = "bg-red-500 text-white shadow-red-500/20";
             if (tab === "Credits") activeStyles = "bg-purple-500 text-white shadow-purple-500/20";
+            if (tab === "Approvals") activeStyles = "bg-orange-500 text-white shadow-orange-500/20";
             if (tab === "Paid")    activeStyles = "bg-emerald-500 text-white shadow-emerald-500/20";
             const badgeStyles = isActive
               ? "bg-white/20 text-current"
@@ -719,6 +795,9 @@ export default function SupervisorDashboard({ onAddItems }) {
               />
             )}
             {activeTab === "Credits" && (
+              <CreditedItemsPanel creditedItems={creditsData} theme={theme} />
+            )}
+            {activeTab === "Approvals" && (
               <PendingCreditsPanel
                 pendingCredits={pendingCredits}
                 onApprove={handleApprove}
@@ -728,14 +807,7 @@ export default function SupervisorDashboard({ onAddItems }) {
               />
             )}
             {activeTab === "Paid" && (
-              <RecentlyPaidItemsPanel orders={staffOrders} theme={theme} onComplimentaryUpdated={refreshData} readOnlyDate={isReadOnlyDate} />
-            )}
-            {activeTab === "Cashier" && (
-              <CashierRequestsPanel
-                theme={theme}
-                readOnlyDate={isReadOnlyDate}
-                onUpdated={refreshData}
-              />
+              <RecentlyPaidItemsPanel orders={paidOrders} theme={theme} onComplimentaryUpdated={refreshData} readOnlyDate={isReadOnlyDate} />
             )}
             {(activeTab === "Live" || activeTab === "Served") && (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">

@@ -11,7 +11,7 @@ const InfoCard = ({ icon: Icon, title, content, delay }) => {
       viewport={{ once: true }}
       transition={{ duration: 0.6, delay }}
       whileHover={{ y: -5 }}
-      className="group relative p-6 bg-white dark:bg-white/5 backdrop-blur-xl border border-slate-200 dark:border-white/10 rounded-none shadow-sm hover:shadow-xl transition-all duration-500"
+      className="mobile-motion-stable group relative p-6 bg-white dark:bg-white/5 backdrop-blur-xl border border-slate-200 dark:border-white/10 rounded-none shadow-sm hover:shadow-xl transition-all duration-500"
     >
       <div className="flex items-start gap-5">
         <div className="flex-shrink-0 w-12 h-12 flex items-center justify-center rounded-none bg-yellow-50 dark:bg-yellow-500/10 text-yellow-700 dark:text-yellow-500 group-hover:bg-yellow-600 group-hover:text-white transition-all duration-500">
@@ -52,7 +52,7 @@ export default function ContactPage() {
   const mapEmbedUrl = "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3989.7245659521773!2d32.58999677379755!3d0.3927875639068974!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x177db1ab7be5202b%3A0x55dcbff7cac98cf9!2sKurax%20Foods!5e0!3m2!1sen!2sug!4v1768804364287!5m2!1sen!2sug";
 
   return (
-    <section className="relative bg-stone-50 dark:bg-[#030303] min-h-screen py-24 px-6 transition-colors duration-500 font-['Outfit'] overflow-hidden">
+    <section className="relative bg-stone-50 dark:bg-[#030303] min-h-[100svh] py-24 px-6 transition-colors duration-500 font-['Outfit'] overflow-hidden">
       
       {/* Background Glow */}
       <div className="absolute top-0 left-0 w-full h-full pointer-events-none">
@@ -67,7 +67,7 @@ export default function ContactPage() {
           initial={{ opacity: 0, y: -20 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
-          className="text-center mb-20"
+          className="mobile-motion-stable text-center mb-20"
         >
           <div className="flex items-center justify-center gap-2 mb-4">
             <div className="h-[1px] w-8 bg-yellow-600" />
@@ -90,7 +90,7 @@ export default function ContactPage() {
             initial={{ opacity: 0, scale: 0.98 }}
             whileInView={{ opacity: 1, scale: 1 }}
             viewport={{ once: true }}
-            className="relative group"
+            className="mobile-motion-stable relative group"
           >
             <div className="absolute -inset-4  rounded-none -z-10 group-hover:border-yellow-600/40 transition-colors duration-700" />
             

@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import API_URL from "../../../config/api";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
-import CashierRequestsPanel from "../../components/CashierRequestsPanel";
+import { filterCreditsForStaff } from "../../../utils/creditSummary";
 import {
   expandOrderItemUnits,
   getOrderItemPayableAmount,
@@ -38,6 +38,10 @@ function getTodayLocal() { return toLocalDateStr(new Date()); }
 // ✅ Full amount formatter (no abbreviations)
 function fmtUGX(n) {
   return `UGX ${Number(n || 0).toLocaleString()}`;
+}
+
+function isMeasuredPour(item) {
+  return Number(item?.serving_volume_ml ?? item?.drink_serving?.volume_ml) > 0;
 }
 
 // ─── PENDING PAYMENT PERSISTENCE ─────────────────────────────────────────────
@@ -72,31 +76,20 @@ function savePendingToLS(map) {
   } catch {}
 }
 
-// ─── PAYMENT METHODS ─────────────────────────────────────────────────────────
-const MOMO_CODES = {
-  "Momo-MTN":    { merchant: "*165*3#", till: "KURAX-MTN-001" },
-  "Momo-Airtel": { merchant: "*185*9#", till: "KURAX-AIR-002" },
-};
-const PAY_METHODS = [
-  { key: "Cash",        label: "Cash",        icon: <Banknote size={20}/>,   color: "text-emerald-400", bg: "bg-emerald-500/10 border-emerald-500/30" },
-  { key: "Card",        label: "Card",        icon: <CreditCard size={20}/>, color: "text-blue-400",    bg: "bg-blue-500/10 border-blue-500/30" },
-  { key: "Momo-MTN",    label: "MTN Momo",    icon: <Smartphone size={20}/>, color: "text-yellow-400",  bg: "bg-yellow-500/10 border-yellow-500/30" },
-  { key: "Momo-Airtel", label: "Airtel Momo", icon: <Smartphone size={20}/>, color: "text-red-400",     bg: "bg-red-500/10 border-red-500/30" },
-  { key: "Credit",      label: "Credit",      icon: <BookOpen size={20}/>,   color: "text-purple-400",  bg: "bg-purple-500/10 border-purple-500/30" },
-];
-
 // ─── PAY MODAL ────────────────────────────────────────────────────────────────
 function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
-  const [method,      setMethod]      = useState(null);
-  const [creditName,  setCreditName]  = useState("");
-  const [creditPhone, setCreditPhone] = useState("");
-  const [creditNote,  setCreditNote]  = useState("");
   const [sending,     setSending]     = useState(false);
 
   const isItem   = target?.type === "item";
-  const complimentaryItems = isItem
+  const allPayableItems = isItem
     ? (target?.item ? [target.item] : [])
     : (target?.items || []);
+  const hasUnpricedMeasuredPour = allPayableItems.some(item => (
+    isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
+  ));
+  const complimentaryItems = allPayableItems.filter(item => (
+    !isMeasuredPour(item) || getOrderItemPayableAmount(item) > 0
+  ));
   const amount   = isItem
     ? getOrderItemPayableAmount(target?.item || {})
     : Number(target?.payableTotal ?? target?.total ?? 0);
@@ -105,9 +98,10 @@ function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
   const label    = isItem
     ? `${target?.item?.name || "Item"}${isUnitSplit ? ` · Unit ${target.item._unitIndex + 1}` : ""}`
     : `Full Table · ${target?.tableName || ""}`;
-  const isMomo   = method === "Momo-MTN" || method === "Momo-Airtel";
-  const isCredit = method === "Credit";
-  const canSend  = method && (!isCredit || (creditName.trim() && creditPhone.trim()));
+  const canSend = amount > 0 || hasUnpricedMeasuredPour;
+  const amountLabel = hasUnpricedMeasuredPour
+    ? amount > 0 ? `${fmtUGX(amount)} + pour price set at cashier` : "Pour price set at cashier"
+    : fmtUGX(amount);
 
   const handleSend = async () => {
     if (!canSend || sending) return;
@@ -116,15 +110,11 @@ function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
       await onSend({
         type:       target?.type,
         tableName:  target?.tableName,
-        method,
         amount,
         label,
         orderId:    target?.orderId,
         orderIds:   target?.orderIds || [],
         item:       isItem ? target?.item : null,
-        creditInfo: isCredit
-          ? { name: creditName.trim(), phone: creditPhone.trim(), pay_by: creditNote.trim() }
-          : null,
       });
     } catch (err) {
       console.error("PayModal send error:", err);
@@ -144,7 +134,7 @@ function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
           <div className="min-w-0 flex-1">
             <p className="text-[9px] font-black text-zinc-600 uppercase tracking-widest">{isItem ? "Item Payment" : "Table Payment"} · {target?.tableName}</p>
             <h2 className="text-base sm:text-lg font-medium text-yellow-900 uppercase tracking-tight leading-tight truncate">{label}</h2>
-            <p className="text-zinc-600 text-xs mt-0.5 font-bold">{fmtUGX(amount)}</p>
+            <p className="text-zinc-600 text-xs mt-0.5 font-bold">{amountLabel}</p>
           </div>
           <button onClick={onClose} className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-yellow-100 flex items-center justify-center hover:bg-yellow-200 shrink-0 transition-all">
             <X size={16} className="text-yellow-700" />
@@ -172,74 +162,18 @@ function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
               </div>
             </section>
           )}
-          <div>
-            <p className="text-[10px] font-semibold text-yellow-900 uppercase tracking-widest mb-3">Select Payment Method</p>
-            <div className="grid grid-cols-2 gap-2">
-              {PAY_METHODS.map(({ key, label: ml, icon, color, bg }) => (
-                <button key={key} onClick={() => setMethod(key)}
-                  className={`flex flex-col items-center gap-2 py-3 sm:py-4 rounded-xl sm:rounded-2xl border-2 transition-all font-black text-[9px] sm:text-[10px] uppercase tracking-widest
-                    ${method === key ? `bg-yellow-50 border-yellow-400 ${color} scale-[1.02] shadow-md` : "border-gray-200 bg-white text-gray-500 hover:border-yellow-300 hover:bg-yellow-50/30"}`}>
-                  <span className={method === key ? color : "text-yellow-600"}>{icon}</span>
-                  <span className="text-[9px] sm:text-[10px]">{ml}</span>
-                </button>
-              ))}
-            </div>
+          <div className="rounded-xl border border-yellow-200 bg-yellow-50/50 p-4 text-center">
+            <p className="text-[10px] font-black uppercase tracking-widest text-yellow-800">Payment method selected by cashier</p>
+            <p className="mt-1 text-xs text-zinc-600">The cashier will confirm payment or request manager approval for credit.</p>
           </div>
-          {isMomo && MOMO_CODES[method] && (
-            <div className="bg-yellow-50/30 rounded-xl sm:rounded-2xl p-3 sm:p-4 border border-yellow-200 space-y-2">
-              <p className="text-[9px] font-black text-yellow-700 uppercase tracking-widest mb-2">Payment Instructions</p>
-              <div className="flex flex-col sm:flex-row sm:justify-between gap-2 sm:gap-0">
-                <span className="text-[9px] sm:text-[10px] text-gray-500 uppercase font-bold">Merchant Code</span>
-                <span className="font-black text-gray-900 text-xs sm:text-sm tracking-widest">{MOMO_CODES[method].merchant}</span>
-              </div>
-              <div className="flex flex-col sm:flex-row sm:justify-between gap-2 sm:gap-0">
-                <span className="text-[9px] sm:text-[10px] text-gray-500 uppercase font-bold">Till Number</span>
-                <span className="font-black text-yellow-600 text-xs sm:text-sm">{MOMO_CODES[method].till}</span>
-              </div>
-            </div>
-          )}
-          {isCredit && (
-            <div className="space-y-3">
-              <p className="text-[10px] font-black text-yellow-700 uppercase tracking-widest">Client Details (Required)</p>
-              <div className="relative">
-                <User size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-yellow-600" />
-                <input 
-                  value={creditName} 
-                  onChange={e => setCreditName(e.target.value)}
-                  placeholder="Client full name *"
-                  className="w-full bg-yellow-50/30 border border-yellow-200 rounded-xl sm:rounded-2xl pl-9 pr-4 py-3 text-sm text-gray-900 placeholder-gray-400 outline-none focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30" 
-                />
-              </div>
-              <div className="relative">
-                <Phone size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-yellow-600" />
-                <input 
-                  value={creditPhone} 
-                  onChange={e => setCreditPhone(e.target.value)}
-                  placeholder="Phone number *" 
-                  type="tel"
-                  className="w-full bg-yellow-50/30 border border-yellow-200 rounded-xl sm:rounded-2xl pl-9 pr-4 py-3 text-sm text-gray-900 placeholder-gray-400 outline-none focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30" 
-                />
-              </div>
-              <textarea 
-                value={creditNote} 
-                onChange={e => setCreditNote(e.target.value)}
-                placeholder="Expected pay-by date — e.g. 'pays every Friday' or '2025-08-10'"
-                className="w-full bg-yellow-50/30 border border-yellow-200 rounded-xl sm:rounded-2xl p-3 sm:p-4 text-sm text-gray-900 placeholder-gray-400 outline-none focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30 resize-none h-16" 
-              />
-              <div className="flex items-center gap-2 px-3 py-2 bg-yellow-100/50 border border-yellow-300 rounded-xl">
-                <div className="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse shrink-0" />
-                <p className="text-[9px] font-black text-yellow-700 uppercase tracking-widest">Credit requires cashier → manager approval</p>
-              </div>
-            </div>
-          )}
           <div className="bg-yellow-50 rounded-xl sm:rounded-2xl p-3 sm:p-4 flex justify-between items-center border border-yellow-200">
             <span className="text-[10px] sm:text-[11px] font-semibold text-yellow-700 uppercase tracking-widest">{isItem ? "Item Total" : "Table Total"}</span>
-            <span className="font-black text-yellow-900 text-lg sm:text-xl">{fmtUGX(amount)}</span>
+            <span className="font-black text-yellow-900 text-sm sm:text-base text-right">{amountLabel}</span>
           </div>
           <button disabled={!canSend || sending} onClick={handleSend}
             className={`w-full py-3 sm:py-4 rounded-xl sm:rounded-2xl font-black text-xs sm:text-sm uppercase tracking-widest transition-all flex items-center justify-center gap-2 shadow-md
               ${canSend && !sending ? "bg-yellow-500 text-black hover:bg-yellow-600 active:scale-[0.98] shadow-yellow-500/30" : "bg-gray-100 text-gray-400 cursor-not-allowed"}`}>
-            {sending ? "Sending…" : canSend ? <><Send size={15}/> Send to Cashier</> : "Select a Method"}
+            {sending ? "Sending…" : canSend ? <><Send size={15}/> Send to Cashier</> : "Invalid amount"}
           </button>
         </div>
       </div>
@@ -340,7 +274,7 @@ function getCreditStatusDisplay(credit) {
 }
 
 // ─── CREDITED ITEMS PANEL (full amounts) ─────────────────────────────────────
-function CreditedItemsPanel({ creditedItems, theme }) {
+export function CreditedItemsPanel({ creditedItems, theme }) {
   const isDark = theme === "dark";
   const myCredits = creditedItems || [];
   
@@ -616,7 +550,6 @@ function OrderCard({
   onPayTable,
   onPayItem,
   onVoidItem,
-  onMarkTablePaid,
   tablePaymentPending,
   isPaying,
 }) {
@@ -629,6 +562,12 @@ function OrderCard({
   const allNonVoidedItems = (order.items || []).filter(i => i.status !== "VOIDED" && !i.voidProcessed);
   const nonVoidedItems = getActiveOrderItems(order.items || []);
   const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemPayableAmount(item), 0);
+  const hasUnpricedMeasuredPour = nonVoidedItems.some(item => (
+    !item._rowPaid && isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
+  ));
+  const remainingTotalLabel = hasUnpricedMeasuredPour
+    ? remainingTotal > 0 ? `${fmtUGX(remainingTotal)} + pour price at cashier` : "Pour price at cashier"
+    : fmtUGX(remainingTotal);
   const hasPendingVoid    = allNonVoidedItems.some(item => item.voidRequested === true && item.voidProcessed !== true);
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
 
@@ -639,7 +578,7 @@ function OrderCard({
   const payableItems = nonVoidedItems.filter(item =>
     !item._rowPaid && item.status !== "VOIDED" && !item.voidProcessed
       && !item.paymentRequested && !item.creditRequested && !item.complimentaryRequestPending
-      && getOrderItemPayableAmount(item) > 0
+      && (getOrderItemPayableAmount(item) > 0 || isMeasuredPour(item))
   );
 
   const allItemsVoided = order.items?.length > 0 &&
@@ -725,7 +664,7 @@ function OrderCard({
             <div className="min-w-0 flex-1">
               <span className={`font-medium text-sm sm:text-base uppercase ${isDark ? "text-white" : "text-yellow-900"}`}>{order.tableName}</span>
               <p className="text-[9px] sm:text-[10px] font-bold text-zinc-500">
-                {nonVoidedItems.length} items · {fmtUGX(remainingTotal)}
+                {nonVoidedItems.length} items · {remainingTotalLabel}
               </p>
             </div>
             <div className="flex items-center gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl border text-[7px] sm:text-[8px] font-black uppercase bg-emerald-500/10 border-emerald-500/20 text-emerald-400">
@@ -748,7 +687,7 @@ function OrderCard({
           <div className="min-w-0 flex-1">
             <span className={`font-medium text-sm sm:text-base uppercase ${isDark ? "text-white" : "text-yellow-900"}`}>{order.tableName}</span>
             <p className="text-[9px] sm:text-[10px] font-bold text-zinc-900">
-              {nonVoidedItems.length} items · {fmtUGX(remainingTotal)}
+              {nonVoidedItems.length} items · {remainingTotalLabel}
             </p>
           </div>
           <div className={`flex items-center gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl border text-[7px] sm:text-[8px] font-black uppercase ${displayBg} ${displayColor}`}>
@@ -883,13 +822,6 @@ function OrderCard({
             </div>
           )}
 
-          {isServed && allItemsPaidOrRequested && nonVoidedItems.length > 0 &&
-           payableItems.length === 0 && !hasPendingPayment && !isAwaitingCashier && !hasPendingCompRequests && !allItemsPaid && (
-            <button onClick={() => onMarkTablePaid && onMarkTablePaid(order)}
-              className="w-full py-1.5 sm:py-2.5 bg-emerald-500 text-black font-black text-[8px] sm:text-[10px] uppercase tracking-widest rounded-lg sm:rounded-xl flex items-center justify-center gap-1 sm:gap-1.5 shadow-lg shadow-emerald-500/20">
-              <CheckCircle size={11} /> Mark as Paid
-            </button>
-          )}
         </div>
       </div>
     </div>
@@ -972,6 +904,7 @@ export default function OrderHistory({ onAddItems }) {
   const [payTarget,    setPayTarget]    = useState(null);
   const [voidTarget,   setVoidTarget]   = useState(null);
   const [creditsData,  setCreditsData]  = useState([]);
+  const [ownedStaffOrders, setOwnedStaffOrders] = useState([]);
   const [isPaying,     setIsPaying]     = useState(false);
 
   const [pendingPayments, setPendingPayments] = useState(() => loadPendingFromLS());
@@ -1141,13 +1074,49 @@ export default function OrderHistory({ onAddItems }) {
   }, [enrichedGroups]);
 
   const fetchCredits = useCallback(async () => {
+    const token = currentUser?.token || savedUser?.token;
+    if (!token || !currentStaffId) {
+      setCreditsData([]);
+      return;
+    }
     try {
-      const res = await fetch(`${API_URL}/api/cashier-ops/credits`);
-      if (res.ok) setCreditsData(await res.json());
+      const res = await fetch(`${API_URL}/api/cashier-ops/my-credits`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setCreditsData(filterCreditsForStaff(await res.json(), currentStaffName, currentStaffId));
+      } else {
+        setCreditsData([]);
+        console.error("Failed to fetch staff credits:", res.status);
+      }
     } catch (err) { console.error("Failed to fetch credits:", err); }
-  }, []);
+  }, [currentUser?.token, savedUser?.token, currentStaffId, currentStaffName]);
 
   useEffect(() => { fetchCredits(); }, [fetchCredits, refreshData]);
+
+  const fetchOwnedStaffOrders = useCallback(async () => {
+    const token = currentUser?.token || savedUser?.token;
+    if (!token || !currentStaffId) {
+      setOwnedStaffOrders([]);
+      return;
+    }
+    try {
+      const query = new URLSearchParams({ staff_id: String(currentStaffId) });
+      const response = await fetch(`${API_URL}/api/orders?${query}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = await response.json();
+      setOwnedStaffOrders((Array.isArray(result) ? result : []).filter(order =>
+        !isManagerCreatedOrder(order) && isOrderOwnedByStaff(order, currentStaffId, currentStaffName)
+      ));
+    } catch (error) {
+      setOwnedStaffOrders([]);
+      console.error("Failed to fetch waiter-owned orders:", error);
+    }
+  }, [currentUser?.token, savedUser?.token, currentStaffId, currentStaffName]);
+
+  useEffect(() => { fetchOwnedStaffOrders(); }, [fetchOwnedStaffOrders, refreshData]);
 
   const handleServeItem = useCallback(async (item) => {
     try {
@@ -1184,19 +1153,6 @@ export default function OrderHistory({ onAddItems }) {
     } catch (err) { console.error("Mark all served failed:", err); }
   }, [refreshData]);
 
-  const handleMarkTablePaid = useCallback(async (order) => {
-    try {
-      await Promise.all((order.orderIds || []).map(id =>
-        fetch(`${API_URL}/api/orders/${id}/pay`, {
-          method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "Paid", payment_method: "Cash" }),
-        })
-      ));
-      refreshData?.();
-      fetchCredits();
-    } catch (err) { console.error("Mark paid failed:", err); }
-  }, [refreshData, fetchCredits]);
-
   const handleSend = useCallback(async (payload) => {
     const tableName = String(payload.tableName || "").trim().toUpperCase();
     const isItemPay = payload.type === "item";
@@ -1205,20 +1161,13 @@ export default function OrderHistory({ onAddItems }) {
       : pendingTableKey(tableName);
     markPending(lsKey);
     try {
-      if (payload.method === "Credit" && (!payload.creditInfo?.name || !payload.creditInfo?.phone)) {
-        alert("Error: Client name and phone number are required for credit requests!");
-        clearPending(lsKey);
-        return;
-      }
       const requestBody = {
         order_ids:    payload.orderIds,
         table_name:   payload.tableName,
         label:        payload.label,
-        method:       payload.method,
         amount:       payload.amount,
         is_item:      isItemPay,
         item:         payload.item,
-        credit_info:  payload.creditInfo,
         requested_by: currentStaffName,
         staff_id:     currentStaffId,
       };
@@ -1228,19 +1177,13 @@ export default function OrderHistory({ onAddItems }) {
         body: JSON.stringify(requestBody),
       });
       if (res.ok) {
-        alert(payload.method === "Credit"
-          ? "Success: Credit request sent to cashier for manager approval."
-          : "Success: Payment request sent to cashier!");
+        alert("Success: Payment request sent to cashier!");
         refreshData?.();
         fetchCredits();
       } else {
         const error = await res.json().catch(() => ({}));
-        if (res.status === 409) {
-          alert("Warning: A pending request for this table/item already exists. Please wait for the cashier to confirm.");
-        } else {
-          alert(`Error: Failed to send payment - ${error.error || "Unknown error"}`);
-          clearPending(lsKey);
-        }
+        alert(`Error: Failed to send payment - ${error.error || "Unknown error"}`);
+        clearPending(lsKey);
       }
     } catch (err) {
       console.error("Send failed:", err);
@@ -1297,8 +1240,8 @@ export default function OrderHistory({ onAddItems }) {
   );
 
   const totalPaidItemsCount = useMemo(() => {
-    return getPaidOrderItems(orders).length;
-  }, [orders]);
+    return getPaidOrderItems(ownedStaffOrders).length;
+  }, [ownedStaffOrders]);
 
   const counts = useMemo(() => {
     const acc = { Live: 0, Served: 0, Paid: totalPaidItemsCount, Credits: creditsData.length, Voided: voidedItemsList.length };
@@ -1335,7 +1278,7 @@ export default function OrderHistory({ onAddItems }) {
       <div className="px-4 sm:px-6 pt-6">
         <div className="flex flex-col md:flex-row gap-3 sm:gap-4 mb-6 sm:mb-8">
           <div className="flex flex-wrap p-1 bg-white/5 rounded-xl sm:rounded-2xl border border-white/5 w-fit gap-1">
-            {["Live", "Served", "Cashier", "Paid", "Credits", "Voided"].map(tab => {
+            {["Live", "Served", "Paid", "Credits", "Voided"].map(tab => {
               const isActive = activeTab === tab;
               const count = counts[tab] || 0;
               let activeStyles = "bg-yellow-500 text-black shadow-yellow-500/20";
@@ -1367,9 +1310,7 @@ export default function OrderHistory({ onAddItems }) {
         ) : activeTab === "Credits" ? (
           <CreditedItemsPanel creditedItems={creditsData} theme={theme} />
         ) : activeTab === "Paid" ? (
-          <RecentlyPaidItemsPanel orders={orders} theme={theme} onComplimentaryUpdated={refreshData} />
-        ) : activeTab === "Cashier" ? (
-          <CashierRequestsPanel theme={theme} onUpdated={refreshData} />
+          <RecentlyPaidItemsPanel orders={ownedStaffOrders} theme={theme} onComplimentaryUpdated={refreshData} />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
             {filteredOrders.map(order => (
@@ -1381,7 +1322,6 @@ export default function OrderHistory({ onAddItems }) {
                 isPaying={isPaying}
                 onServeItem={handleServeItem}
                 onMarkAllServed={handleMarkAllServed}
-                onMarkTablePaid={handleMarkTablePaid}
                 onPayItem={(item, ord) => {
                   if (isPaying) return;
                   const lsKey = pendingItemKey(ord?.tableName ?? order.tableName, item?.name, item?._unitIndex);
@@ -1409,7 +1349,8 @@ export default function OrderHistory({ onAddItems }) {
                   setIsPaying(true);
                   const payableItems = (o.items || []).filter(item =>
                     !item._rowPaid && !item.creditRequested && item.status !== "VOIDED" &&
-                    !item.voidProcessed && !item.paymentRequested && !item.complimentaryRequestPending && getOrderItemPayableAmount(item) > 0
+                    !item.voidProcessed && !item.paymentRequested && !item.complimentaryRequestPending &&
+                    (getOrderItemPayableAmount(item) > 0 || isMeasuredPour(item))
                   );
                   const payableTotal = payableItems.reduce((sum, item) =>
                     sum + getOrderItemPayableAmount(item), 0);

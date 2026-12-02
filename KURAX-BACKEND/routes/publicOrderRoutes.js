@@ -17,6 +17,7 @@ import notificationService from '../helpers/notificationService.js';
 import { buildStationOrderNotifications } from '../helpers/stationOrderNotifications.js';
 import { syncRoutableStationTicketsForAllStations } from '../helpers/stationOrderTickets.js';
 import requireCashier from '../middleware/cashierAuth.js';
+import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
 
 const router = express.Router();
 
@@ -188,7 +189,7 @@ router.get('/payment-requests/:reference', async (req, res) => {
 });
 
 router.patch('/payment-requests/:id/send-to-stations', requireCashier, (_req, res) => (
-  res.status(409).json({ error: 'Confirm the payment and enter its transaction ID before sending this order to the stations.' })
+  res.status(409).json({ error: 'Confirm the payment and enter its last 4 transaction ID digits before sending this order to the stations.' })
 ));
 
 router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) => {
@@ -197,8 +198,8 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
   if (!Number.isInteger(queueId) || queueId <= 0) {
     return res.status(400).json({ error: 'Invalid cashier queue item.' });
   }
-  if (transactionId.length < 4 || transactionId.length > 100 || !/^[A-Za-z0-9-]+$/.test(transactionId)) {
-    return res.status(400).json({ error: 'Enter a valid mobile money transaction ID.' });
+  if (!isMomoTransactionIdLastFour(transactionId)) {
+    return res.status(400).json({ error: 'Enter the last 4 digits of the mobile money transaction ID.' });
   }
 
   const client = await pool.connect();
@@ -222,6 +223,7 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
       return res.status(409).json({ error: `This request is already ${String(queue.status).toLowerCase()}.` });
     }
 
+    // The last four digits are not globally unique; the locked pending queue row prevents retries.
     const requestResult = await client.query(
       `SELECT * FROM public.public_payment_requests
        WHERE cashier_queue_id = $1 FOR UPDATE`,
@@ -232,28 +234,6 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This payment request is no longer pending.' });
     }
-    const normalizedTransactionId = transactionId.toLowerCase();
-    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`mobile-money-transaction:${normalizedTransactionId}`]);
-    const duplicate = await client.query(
-      `SELECT id FROM public.public_payment_requests
-       WHERE lower(transaction_id) = $1 AND id <> $2
-       UNION ALL
-       SELECT id FROM public.cashier_queue
-       WHERE lower(transaction_id) = $1 AND status = 'Confirmed' AND id <> $3
-       UNION ALL
-       SELECT id FROM public.orders
-       WHERE lower(transaction_id) = $1
-       UNION ALL
-       SELECT id FROM public.credit_settlements
-       WHERE lower(transaction_id) = $1
-       LIMIT 1`,
-      [normalizedTransactionId, paymentRequest.id, queueId]
-    );
-    if (duplicate.rows.length) {
-      await client.query('ROLLBACK');
-      return res.status(409).json({ error: 'That transaction ID has already been used.' });
-    }
-
     const items = Array.isArray(paymentRequest.items)
       ? paymentRequest.items
       : JSON.parse(paymentRequest.items || '[]');
@@ -328,18 +308,18 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
 
     await client.query(
       `UPDATE public.cashier_queue
-       SET status = 'Confirmed', confirmed_by = $1, confirmed_at = NOW(),
-           transaction_id = $2, updated_at = NOW(), business_date = $3::date
-       WHERE id = $4`,
-      [req.cashier.name, transactionId, req.businessDate, queueId]
+       SET status = 'Confirmed', confirmed_by = $1, confirmed_by_staff_id = $2,
+           confirmed_at = NOW(), transaction_id = $3, updated_at = NOW(), business_date = $4::date
+       WHERE id = $5`,
+      [req.cashier.name, req.cashier.id, transactionId, req.businessDate, queueId]
     );
     await client.query(
       `UPDATE public.public_payment_requests
-       SET status = 'Confirmed', transaction_id = $1, confirmed_by = $2,
-           confirmed_at = NOW(), order_id = $3, preparation_status = 'Preparing',
+       SET status = 'Confirmed', transaction_id = $1, confirmed_by = $2, confirmed_by_staff_id = $3,
+           confirmed_at = NOW(), order_id = $4, preparation_status = 'Preparing',
            updated_at = NOW()
-       WHERE id = $4`,
-      [transactionId, req.cashier.name, committedOrderId, paymentRequest.id]
+       WHERE id = $5`,
+      [transactionId, req.cashier.name, req.cashier.id, committedOrderId, paymentRequest.id]
     );
 
     await createSalesJournalEntry({
@@ -349,6 +329,7 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
       description: `Public website order ${paymentRequest.public_order_ref}`,
       sourceTransaction: `public_payment_request:${paymentRequest.id}`,
       postedBy: req.cashier.name,
+      postedByStaffId: req.cashier.id,
       entryDate: req.businessDate,
       queryable: client,
     });
@@ -447,16 +428,17 @@ router.patch('/payment-requests/:id/reject', requireCashier, async (req, res) =>
 
     await client.query(
       `UPDATE public.cashier_queue
-       SET status = 'Rejected', reject_reason = $1, rejected_at = NOW(), updated_at = NOW()
-       WHERE id = $2`,
-      [reason, queueId]
+       SET status = 'Rejected', confirmed_by = $1, confirmed_by_staff_id = $2,
+           reject_reason = $3, rejected_at = NOW(), updated_at = NOW()
+       WHERE id = $4`,
+      [req.cashier.name, req.cashier.id, reason, queueId]
     );
     await client.query(
       `UPDATE public.public_payment_requests
-       SET status = 'Rejected', reject_reason = $1, rejected_by = $2,
+       SET status = 'Rejected', reject_reason = $1, rejected_by = $2, rejected_by_staff_id = $3,
            rejected_at = NOW(), updated_at = NOW()
-       WHERE cashier_queue_id = $3 AND status = 'Pending'`,
-      [reason, req.cashier.name, queueId]
+       WHERE cashier_queue_id = $4 AND status = 'Pending'`,
+      [reason, req.cashier.name, req.cashier.id, queueId]
     );
     await client.query('COMMIT');
     return res.json({ success: true });

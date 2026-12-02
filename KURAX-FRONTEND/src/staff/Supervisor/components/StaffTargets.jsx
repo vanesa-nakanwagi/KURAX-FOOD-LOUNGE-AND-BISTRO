@@ -20,6 +20,11 @@ const getCurrentMonth = () => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 };
 
+const getCurrentDate = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
 export default function StaffTargets() {
   const [staff, setStaff] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -31,11 +36,12 @@ export default function StaffTargets() {
   const [animateIn, setAnimateIn] = useState(false);
   const [businessTarget, setBusinessTarget] = useState(null);
   const [targetLoading, setTargetLoading] = useState(true);
+  const [businessTargetMode, setBusinessTargetMode] = useState("month");
+  const [selectedBusinessDay, setSelectedBusinessDay] = useState(getCurrentDate);
   const scrollRef = useRef(null);
 
   useEffect(() => {
     fetchStaff();
-    fetchBusinessTarget();
   }, []);
 
   const fetchStaff = async () => {
@@ -51,23 +57,31 @@ export default function StaffTargets() {
     finally { setLoading(false); }
   };
 
-  const fetchBusinessTarget = async () => {
-    try {
-      const month = getCurrentMonth();
-      const res = await fetch(`${API_URL}/api/manager/target-progress?month=${month}`);
-      if (res.ok) {
+  useEffect(() => {
+    let active = true;
+    const fetchBusinessTarget = async () => {
+      setTargetLoading(true);
+      try {
+        const periodQuery = businessTargetMode === "day"
+          ? `day=${encodeURIComponent(selectedBusinessDay)}`
+          : `month=${encodeURIComponent(getCurrentMonth())}`;
+        const res = await fetch(`${API_URL}/api/manager/target-progress?${periodQuery}`);
+        if (!res.ok) throw new Error(`Business target request failed (${res.status}).`);
         const data = await res.json();
-        setBusinessTarget(data);
-      } else {
-        setBusinessTarget({ target: 0, current: 0, percentage: 0 });
+        if (active) setBusinessTarget(data);
+      } catch (err) {
+        console.error("Failed to fetch business target:", err);
+        if (active) setBusinessTarget({ target: 0, current: 0, percentage: 0 });
+      } finally {
+        if (active) setTargetLoading(false);
       }
-    } catch (err) {
-      console.error("Failed to fetch business target:", err);
-      setBusinessTarget({ target: 0, current: 0, percentage: 0 });
-    } finally {
-      setTargetLoading(false);
-    }
-  };
+    };
+
+    fetchBusinessTarget();
+    return () => {
+      active = false;
+    };
+  }, [businessTargetMode, selectedBusinessDay]);
 
   const handleSave = async () => {
     if (!selected || saving) return;
@@ -261,7 +275,7 @@ export default function StaffTargets() {
       {/* ── MAIN CONTENT ── */}
       <div className="flex-1 overflow-y-auto p-6 pt-8">
         {selected ? (
-          <div className={`max-w-3xl mx-auto space-y-6 transition-all duration-500 ${animateIn ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`}>
+          <div className={`mobile-motion-stable max-w-3xl mx-auto space-y-6 transition-all duration-500 ${animateIn ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`}>
             
             {/* Hero Profile Card */}
             <div className="relative overflow-hidden bg-gradient-to-r from-white to-gray-50 rounded-2xl border border-gray-200 shadow-sm p-6">
@@ -481,9 +495,41 @@ export default function StaffTargets() {
         {!targetLoading && businessTarget && businessTargetValue > 0 && (
           <div className="mt-8 pt-4 border-t border-gray-200">
             <div className="p-4 rounded-xl bg-gradient-to-r from-blue-50/50 to-white border border-blue-100 shadow-sm">
-              <div className="flex items-center gap-2 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+              <div className="flex items-center gap-2">
                 <Globe size={16} className="text-blue-600" />
-                <span className="text-[10px] font-black uppercase tracking-wider text-blue-800">Manager's Monthly Target</span>
+                <span className="text-[10px] font-black uppercase tracking-wider text-blue-800">
+                  Manager's {businessTargetMode === "day" ? "Daily Progress" : "Monthly Target"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex rounded-lg border border-blue-200 p-0.5" role="group" aria-label="Business target period">
+                  {["month", "day"].map(mode => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setBusinessTargetMode(mode)}
+                      aria-pressed={businessTargetMode === mode}
+                      className={`rounded-md px-2 py-1 text-[9px] font-black uppercase ${
+                        businessTargetMode === mode ? "bg-yellow-500 text-black" : "text-blue-800 hover:bg-blue-50"
+                      }`}
+                    >
+                      {mode === "month" ? "Month" : "Day"}
+                    </button>
+                  ))}
+                </div>
+                {businessTargetMode === "day" && (
+                  <input
+                    type="date"
+                    value={selectedBusinessDay}
+                    onChange={event => {
+                      if (event.target.value) setSelectedBusinessDay(event.target.value);
+                    }}
+                    aria-label="Select business target day"
+                    className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-[10px] font-bold text-blue-900"
+                  />
+                )}
+              </div>
               </div>
               <div className="flex flex-wrap gap-4 justify-between items-center">
                 <div>
@@ -502,7 +548,11 @@ export default function StaffTargets() {
               <div className="w-full h-2 bg-gray-100 rounded-full mt-3 overflow-hidden">
                 <div className="h-full bg-blue-500 rounded-full" style={{ width: `${Math.min(businessTarget.percentage, 100)}%` }} />
               </div>
-              <p className="text-[8px] text-gray-400 mt-2">Overall monthly revenue target set by management. Align individual targets to contribute to this goal.</p>
+              <p className="text-[8px] text-gray-400 mt-2">
+                {businessTargetMode === "day"
+                  ? "Selected day's sales are compared with the full monthly target."
+                  : "Overall monthly revenue target set by management. Align individual targets to contribute to this goal."}
+              </p>
             </div>
           </div>
         )}

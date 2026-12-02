@@ -100,9 +100,7 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
 
   const addToCart = (item) => {
     setCart(prev => {
-      const cartKey = item.drink_serving
-        ? `${item.id}:serving:${item.serving_volume_ml}`
-        : String(item.id);
+      const cartKey = String(item.id);
       const existing = prev.find(i => (i.cartKey || i.id) === cartKey);
       if (existing) {
         return prev.map(i => (i.cartKey || i.id) === cartKey ? { ...i, quantity: i.quantity + 1 } : i);
@@ -517,9 +515,9 @@ function CartModal({
                     <p className="text-[11px] font-black text-yellow-500 mt-0.5">
                       UGX {(Number(item.price || 0) * item.quantity).toLocaleString()}
                     </p>
-                    {item.selected_serving_name && (
+                    {item.serving_type && (
                       <p className="mt-1 text-[10px] font-black uppercase tracking-wider text-zinc-500">
-                        {item.selected_serving_name} · {item.serving_volume_ml} ml
+                        {item.serving_type === 'shot' ? 'Shot' : 'Wine glass'} · {item.serving_volume_ml} ml
                       </p>
                     )}
                     <div className="flex items-center gap-2 mt-2">

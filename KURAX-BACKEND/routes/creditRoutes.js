@@ -14,6 +14,10 @@ import {
   applyApprovedCreditToItems,
   applyUnitCreditSettlement,
 } from '../helpers/approvedCreditItems.js';
+import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
+import requireCashier from '../middleware/cashierAuth.js';
+import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
 
 const router = express.Router();
 
@@ -111,8 +115,21 @@ export async function initCreditTables() {
       transaction_id  TEXT,
       notes           TEXT,
       settled_by      TEXT,
+      settled_by_staff_id INTEGER,
+      request_key     TEXT,
+      business_date   DATE,
       created_at      TIMESTAMPTZ DEFAULT NOW()
     );
+  `);
+  await pool.query(`
+    ALTER TABLE IF EXISTS credit_settlements
+      ADD COLUMN IF NOT EXISTS settled_by_staff_id INTEGER,
+      ADD COLUMN IF NOT EXISTS request_key TEXT,
+      ADD COLUMN IF NOT EXISTS business_date DATE
+  `);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS credit_settlements_request_key_uidx
+      ON credit_settlements (request_key) WHERE request_key IS NOT NULL
   `);
 
   await pool.query(`
@@ -133,39 +150,53 @@ export async function initCreditTables() {
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/', async (req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT
-        c.*,
-        COALESCE(c.amount - c.amount_paid, c.amount) AS balance,
-        COALESCE(
-          NULLIF(BTRIM(cq.requested_by), ''),
-          NULLIF(BTRIM(c.waiter_name), ''),
-          NULLIF(BTRIM(o.staff_name), '')
-        ) AS owner_name,
-        COALESCE(cq.staff_id, o.staff_id) AS owner_staff_id,
-        COALESCE(
-          json_agg(
-            json_build_object(
-              'id',             cs.id,
-              'amount_paid',    cs.amount_paid,
-              'method',         cs.method,
-              'transaction_id', cs.transaction_id,
-              'notes',          cs.notes,
-              'settled_by',     cs.settled_by,
-              'created_at',     cs.created_at,
-              'business_date',  cs.business_date
-            ) ORDER BY cs.created_at DESC
-          ) FILTER (WHERE cs.id IS NOT NULL),
-          '[]'
-        ) AS settlements
-      FROM credits c
-      LEFT JOIN credit_settlements cs ON cs.credit_id = c.id
-      LEFT JOIN cashier_queue cq ON cq.id = c.cashier_queue_id
-      LEFT JOIN orders o ON o.id = c.order_id
-      GROUP BY c.id, cq.requested_by, cq.staff_id, o.staff_name, o.staff_id
-      ORDER BY c.created_at DESC
-    `);
-    res.json(result.rows);
+    const key = buildCacheKey({
+      resource: 'credits',
+      businessDate: req.businessDate || '',
+      authorization: authorizationContext(req),
+      filters: {},
+    });
+    const result = await getOrLoad({
+      key,
+      ttlSeconds: 10,
+      groups: ['credits', 'cashier-queue'],
+      load: async () => {
+        const queryResult = await pool.query(`
+          SELECT
+            c.*,
+            COALESCE(c.amount - c.amount_paid, c.amount) AS balance,
+            COALESCE(
+              NULLIF(BTRIM(cq.requested_by), ''),
+              NULLIF(BTRIM(c.waiter_name), ''),
+              NULLIF(BTRIM(o.staff_name), '')
+            ) AS owner_name,
+            COALESCE(cq.staff_id, o.staff_id) AS owner_staff_id,
+            COALESCE(
+              json_agg(
+                json_build_object(
+                  'id',             cs.id,
+                  'amount_paid',    cs.amount_paid,
+                  'method',         cs.method,
+                  'transaction_id', cs.transaction_id,
+                  'notes',          cs.notes,
+                  'settled_by',     cs.settled_by,
+                  'created_at',     cs.created_at,
+                  'business_date',  cs.business_date
+                ) ORDER BY cs.created_at DESC
+              ) FILTER (WHERE cs.id IS NOT NULL),
+              '[]'
+            ) AS settlements
+          FROM credits c
+          LEFT JOIN credit_settlements cs ON cs.credit_id = c.id
+          LEFT JOIN cashier_queue cq ON cq.id = c.cashier_queue_id
+          LEFT JOIN orders o ON o.id = c.order_id
+          GROUP BY c.id, cq.requested_by, cq.staff_id, o.staff_name, o.staff_id
+          ORDER BY c.created_at DESC
+        `);
+        return queryResult.rows;
+      },
+    });
+    res.json(result);
   } catch (err) {
     console.error('Credits fetch error:', err.message);
     res.status(500).json({ error: err.message });
@@ -307,8 +338,10 @@ router.post('/', async (req, res) => {
     return res.status(400).json({ error: 'client_name and amount are required' });
   }
 
+  const client = await pool.connect();
   try {
-    const result = await pool.query(`
+    await client.query('BEGIN');
+    const result = await client.query(`
       INSERT INTO credits
         (order_id, cashier_queue_id, table_name, label, amount, amount_paid, balance,
          client_name, client_phone, pay_by, waiter_name, status, created_at)
@@ -327,15 +360,15 @@ router.post('/', async (req, res) => {
     ]);
 
     if (order_id) {
-      await pool.query(
+      await client.query(
         `UPDATE orders SET status='Credit', payment_method='Credit' WHERE id=$1`,
         [order_id]
       ).catch(() => {});
 
       const credit = result.rows[0];
-      const creditItemTarget = await getCreditItemTarget(pool, credit) ||
+      const creditItemTarget = await getCreditItemTarget(client, credit) ||
         (isItemCredit && requestedItem ? requestedItem : null);
-      const orderRes = await pool.query(
+      const orderRes = await client.query(
         `SELECT items FROM orders WHERE id = $1`,
         [order_id]
       );
@@ -353,7 +386,7 @@ router.post('/', async (req, res) => {
               : item
           );
           
-          await pool.query(
+          await client.query(
             `UPDATE orders SET items = $1 WHERE id = $2`,
             [JSON.stringify(updatedItems), order_id]
           );
@@ -362,7 +395,7 @@ router.post('/', async (req, res) => {
     }
 
     if (cashier_queue_id) {
-      await pool.query(`
+      await client.query(`
         UPDATE cashier_queue 
         SET method = 'Credit', 
             status = 'Pending',
@@ -378,11 +411,38 @@ router.post('/', async (req, res) => {
       message: `Credit request for ${client_name} at ${table_name} – UGX ${Number(amount).toLocaleString()}`,
       meta:    { credit_id: result.rows[0].id, order_id, amount, cashier_queue_id },
     });
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: [
+      'credits',
+      'cashier-queue',
+      'daily-summary',
+      'accountant-today',
+      'monthly-profit',
+      'accounting-reports',
+      'historical-summary',
+      ],
+      payload: { source: 'credit-create', creditId: result.rows[0].id },
+      eventKey: `credit-create:${result.rows[0].id}`,
+    });
+    await client.query('COMMIT');
+    await invalidateCacheGroups([
+      'credits',
+      'cashier-queue',
+      'daily-summary',
+      'accountant-today',
+      'monthly-profit',
+      'accounting-reports',
+      'historical-summary',
+    ]);
 
     res.status(201).json(result.rows[0]);
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Create credit error:', err.message);
     res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
   }
 });
 
@@ -466,7 +526,22 @@ router.patch('/:id/forward', async (req, res) => {
       }
     }
 
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['credits', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'credit-forward', creditId: id },
+      eventKey: `credit-forward:${id}`,
+    });
     await client.query('COMMIT');
+    await invalidateCacheGroups([
+      'credits',
+      'cashier-queue',
+      'daily-summary',
+      'accountant-today',
+      'monthly-profit',
+      'accounting-reports',
+      'historical-summary',
+    ]);
     await logActivity(pool, {
       type:    'CREDIT_FORWARDED',
       actor:   forwardedBy,
@@ -670,13 +745,22 @@ router.patch('/:id/reject', async (req, res) => {
 //  - Does NOT insert into cashier_queue (prevents double-counting)
 //  - Handles partial settlements correctly
 // ─────────────────────────────────────────────────────────────────────────────
-router.patch('/:id/settle', async (req, res) => {
+router.patch('/:id/settle', requireCashier, async (req, res) => {
   const { id } = req.params;
-  const { amount_paid, method, transaction_id, notes, settled_by } = req.body;
+  const { amount_paid, method, transaction_id, notes } = req.body;
+  const paymentMethod = String(method || 'Cash').trim();
+  const transactionId = String(transaction_id || '').trim();
+  const settledBy = req.cashier.name;
+  const requestKey = String(req.get('Idempotency-Key') || '').trim();
 
+  if (paymentMethod.startsWith('Momo-') && !isMomoTransactionIdLastFour(transactionId)) {
+    return res.status(400).json({ error: 'Enter the last 4 digits of the mobile money transaction ID.' });
+  }
   const payment = Number(amount_paid);
   if (!Number.isFinite(payment) || payment <= 0)
     return res.status(400).json({ error: 'amount_paid must be a positive number' });
+  if (!/^[a-zA-Z0-9._:-]{16,128}$/.test(requestKey))
+    return res.status(400).json({ error: 'A valid Idempotency-Key is required for credit settlement.' });
 
   const client = await pool.connect();
   try {
@@ -692,6 +776,27 @@ router.patch('/:id/settle', async (req, res) => {
       return res.status(404).json({ error: 'Credit not found' });
     }
     const credit = creditRes.rows[0];
+    const existingSettlementRes = await client.query(
+      `SELECT * FROM credit_settlements WHERE request_key = $1`,
+      [requestKey]
+    );
+    if (existingSettlementRes.rows.length) {
+      const existingSettlement = existingSettlementRes.rows[0];
+      if (Number(existingSettlement.credit_id) !== Number(id)
+        || Number(existingSettlement.settled_by_staff_id) !== Number(req.cashier.id)) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'This settlement request key was already used for another cashier or credit.' });
+      }
+      await client.query('COMMIT');
+      return res.json({
+        credit_id: Number(id),
+        settlement: existingSettlement,
+        amount_paid: Number(credit.amount_paid) || 0,
+        balance: Number(credit.balance) || 0,
+        status: credit.status,
+        duplicate: true,
+      });
+    }
 
     if (!['Approved', 'PartiallySettled', 'Rejected'].includes(credit.status)) {
       await client.query('ROLLBACK');
@@ -713,16 +818,17 @@ router.patch('/:id/settle', async (req, res) => {
     // 1. Insert settlement ledger entry
     const settlementRes = await client.query(`
       INSERT INTO credit_settlements
-        (credit_id, amount_paid, method, transaction_id, notes, settled_by, created_at, business_date)
-      VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7::date)
+        (credit_id, amount_paid, method, transaction_id, notes, settled_by, settled_by_staff_id, request_key, created_at, business_date)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),$9::date)
       RETURNING *
-    `, [id, payment, method || 'Cash', transaction_id || null, notes || null, settled_by || 'Cashier', req.businessDate]);
+    `, [id, payment, paymentMethod, transactionId || null, notes || null, settledBy, req.cashier.id, requestKey, req.businessDate]);
 
     await createReceivableSettlementJournalEntry({
       amount: payment,
-      paymentMethod: method || 'Cash',
+      paymentMethod,
       sourceTransaction: `credit_settlement:${settlementRes.rows[0].id}`,
-      postedBy: settled_by || 'Cashier',
+      postedBy: settledBy,
+      postedByStaffId: req.cashier.id,
       entryDate: req.businessDate,
       queryable: client,
     });
@@ -831,11 +937,26 @@ router.patch('/:id/settle', async (req, res) => {
       }
     }
 
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['credits', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'credit-settlement', creditId: id, settlementId: settlementRes.rows[0].id },
+      eventKey: `credit-settlement:${settlementRes.rows[0].id}`,
+    });
     await client.query('COMMIT');
+    await invalidateCacheGroups([
+      'credits',
+      'cashier-queue',
+      'daily-summary',
+      'accountant-today',
+      'monthly-profit',
+      'accounting-reports',
+      'historical-summary',
+    ]);
 
     await logActivity(pool, {
       type:    'CREDIT_SETTLED',
-      actor:   settled_by || 'Cashier',
+      actor:   settledBy,
       role:    'CASHIER',
       message: `Settlement of UGX ${payment.toLocaleString()} (${method}) for ${credit.client_name}. Balance: UGX ${newBalance.toLocaleString()}`,
       meta:    { credit_id: id, payment, method, new_status: newStatus },

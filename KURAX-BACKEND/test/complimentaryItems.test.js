@@ -5,8 +5,10 @@ import {
   getOrderItemOriginalAmount,
   getOrderItemPaidAmount,
   getOrderItemPayableAmount,
+  getOrderItemUnitPayableAmount,
   getOrderItemWaivedAmount,
   getOrderPayableTotal,
+  markOrderItemPaidAfterComplimentaryConfirmation,
 } from '../helpers/complimentaryItems.js';
 
 test('fully complimentary line preserves its selling price and derives zero payable', () => {
@@ -55,6 +57,68 @@ test('a UGX 50000 waiver on a UGX 150000 item preserves gross and leaves UGX 100
   assert.equal(getOrderItemPayableAmount(item), 100000);
 });
 
+test('complimentary confirmation marks the remaining balance paid and records its tender', () => {
+  const item = applyComplimentaryTerms(
+    { name: 'Meal', price: 100000, quantity: 1 },
+    { complimentary: true, waivedAmount: 40000, actorId: 4, actorName: 'Cashier' }
+  );
+  const confirmed = markOrderItemPaidAfterComplimentaryConfirmation(item, {
+    amount: 60000,
+    paymentMethod: 'Cash',
+    transactionId: null,
+    paidAt: '2026-11-29T14:00:00.000Z',
+  });
+
+  assert.equal(confirmed._rowPaid, true);
+  assert.equal(getOrderItemPaidAmount(confirmed), 60000);
+  assert.equal(confirmed.payment_method, 'Cash');
+  assert.equal(confirmed.paid_at, '2026-11-29T14:00:00.000Z');
+});
+
+test('fully waived complimentary confirmation is settled without recording a payment', () => {
+  const item = applyComplimentaryTerms(
+    { name: 'Tea', price: 5000, quantity: 1 },
+    { complimentary: true, waivedAmount: 5000, actorId: 4, actorName: 'Cashier' }
+  );
+  const confirmed = markOrderItemPaidAfterComplimentaryConfirmation(item, {
+    amount: 0,
+    paymentMethod: '',
+    transactionId: 'stale',
+    paidAt: '2026-11-29T14:00:00.000Z',
+  });
+
+  assert.equal(confirmed._rowPaid, true);
+  assert.equal(confirmed.payment_method, 'Complimentary');
+  assert.equal(confirmed.transaction_id, null);
+  assert.equal(getOrderItemPaidAmount(confirmed), 0);
+});
+
+test('complimentary confirmation settles unpaid units and preserves the payment reference', () => {
+  const item = applyComplimentaryTerms(
+    {
+      name: 'Meal',
+      price: 100000,
+      quantity: 2,
+      unitStates: [
+        { paid: true, paidAmount: 80000 },
+        { paid: false, paidAmount: 0 },
+      ],
+    },
+    { complimentary: true, waivedAmount: 40000, actorId: 4, actorName: 'Cashier' }
+  );
+  const confirmed = markOrderItemPaidAfterComplimentaryConfirmation(item, {
+    amount: 80000,
+    paymentMethod: 'Momo-MTN',
+    transactionId: '1234',
+    paidAt: '2026-11-29T14:00:00.000Z',
+  });
+
+  assert.equal(confirmed._rowPaid, true);
+  assert.equal(getOrderItemPaidAmount(confirmed), 160000);
+  assert.equal(confirmed.unitStates[1].transactionId, '1234');
+  assert.equal(confirmed.unitStates[1].paymentRequested, false);
+});
+
 test('drink serving price overrides stale bottle-level order amounts', () => {
   const serving = {
     price: 150000,
@@ -68,6 +132,24 @@ test('drink serving price overrides stale bottle-level order amounts', () => {
   assert.equal(getOrderItemOriginalAmount(serving), 5000);
   assert.equal(getOrderItemPayableAmount(serving), 5000);
   assert.equal(getOrderPayableTotal([serving]), 5000);
+});
+
+test('configured serving units keep their saved prices instead of requiring cashier pour prices', () => {
+  const serving = {
+    serving_type: 'wine_glass',
+    serving_volume_ml: 150,
+    price: 10000,
+    originalLineAmount: 20000,
+    payableAmount: 20000,
+    quantity: 2,
+    drink_serving: { volume_ml: 150, unit_selling_price: 0 },
+    unitStates: [{}, {}],
+  };
+
+  assert.equal(getOrderItemOriginalAmount(serving), 20000);
+  assert.equal(getOrderItemPayableAmount(serving), 20000);
+  assert.equal(getOrderItemUnitPayableAmount(serving, 0), 10000);
+  assert.equal(getOrderItemUnitPayableAmount(serving, 1), 10000);
 });
 
 test('stored payable amount is honored for promotional and special bill discounts', () => {

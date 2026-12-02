@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence, useScroll, useTransform } from "framer-motion";
 import { Search, ShoppingCart } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -24,20 +24,6 @@ export default function TopSection({ searchPlaceholder }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
-  const [headerHeight, setHeaderHeight] = useState(0);
-  const headerRef = useRef(null);
-
-  // Measure header height for spacer
-  useEffect(() => {
-    const updateHeight = () => {
-      if (headerRef.current) {
-        setHeaderHeight(headerRef.current.offsetHeight);
-      }
-    };
-    updateHeight();
-    window.addEventListener("resize", updateHeight);
-    return () => window.removeEventListener("resize", updateHeight);
-  }, []);
 
   // Simple shadow intensity
   const headerShadow = useTransform(
@@ -80,17 +66,10 @@ export default function TopSection({ searchPlaceholder }) {
 
   return (
     <>
-      {/* Spacer */}
-      <div style={{ height: headerHeight }} aria-hidden="true" />
-
-      {/* Fixed Header – solid white, no transparency */}
+      {/* Sticky Header – solid white, no transparency */}
       <motion.header
-        ref={headerRef}
-        initial={{ y: -100 }}
-        animate={{ y: 0 }}
-        transition={{ duration: 0.4, ease: "easeOut" }}
         style={{ boxShadow: headerShadow }}
-        className="fixed top-0 left-0 right-0 w-full z-50 bg-white border-b border-gray-100 font-['Outfit']"
+        className="sticky top-0 w-full z-50 bg-white border-b border-gray-100 font-['Outfit']"
       >
         {/* Scroll progress bar */}
         <motion.div

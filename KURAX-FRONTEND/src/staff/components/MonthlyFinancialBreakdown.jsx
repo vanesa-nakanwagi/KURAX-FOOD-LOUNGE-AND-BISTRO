@@ -9,6 +9,12 @@ export default function MonthlyFinancialBreakdown({
   month,
   target,
   grossSales,
+  collectedSales,
+  outstandingBalance,
+  voidedSales = 0,
+  cancelledSales = 0,
+  salesBreakdown = {},
+  settlementBreakdown = {},
   complimentaryPaid = 0,
   complimentaryWaived = 0,
   creditSettlements,
@@ -18,22 +24,36 @@ export default function MonthlyFinancialBreakdown({
   remaining,
   percentage,
   isDark = false,
+  periodMode = "month",
+  selectedDate = "",
+  onPeriodModeChange,
+  onSelectedDateChange,
 }) {
   const progress = Math.max(0, Math.min(Number(percentage) || 0, 100));
   const textClass = isDark ? "text-zinc-400" : "text-zinc-500";
+  const periodLabel = periodMode === "day" ? "Daily" : "Monthly";
+  const periodValue = periodMode === "day" ? selectedDate : month;
+  const salesCollections = Number(collectedSales ?? grossSales) || 0;
+  const paymentMethods = {
+    cash: (Number(salesBreakdown.cash) || 0) + (Number(settlementBreakdown.cash) || 0),
+    mtn: (Number(salesBreakdown.mtn) || 0) + (Number(settlementBreakdown.mtn) || 0),
+    airtel: (Number(salesBreakdown.airtel) || 0) + (Number(settlementBreakdown.airtel) || 0),
+    card: (Number(salesBreakdown.card) || 0) + (Number(settlementBreakdown.card) || 0),
+  };
   const salesProgress = Math.min(Number(grossSales) || 0, Number(target) || 0);
   const targetData = [
-    { name: "Gross Sales", value: salesProgress },
+    { name: "Total Order Value", value: salesProgress },
     { name: "Remaining", value: Math.max(Number(remaining) || 0, 0) },
   ];
   const collectionData = [
-    { name: "Gross Sales", value: Number(grossSales) || 0 },
+    { name: "Collected from sales", value: salesCollections },
     { name: "Credit Settlements", value: Number(creditSettlements) || 0 },
   ];
-  const hasCreditBalance = creditBalance !== undefined && creditBalance !== null;
-  const normalizedCreditBalance = Number(creditBalance) || 0;
-  if (hasCreditBalance) {
-    collectionData.push({ name: "Credit Balance", value: normalizedCreditBalance });
+  const balanceValue = outstandingBalance ?? creditBalance;
+  const hasOutstandingBalance = balanceValue !== undefined && balanceValue !== null;
+  const normalizedOutstandingBalance = Number(balanceValue) || 0;
+  if (hasOutstandingBalance) {
+    collectionData.push({ name: "Outstanding Balance", value: normalizedOutstandingBalance });
   }
   const cashData = [
     { name: "Expenses", value: Number(expenses) || 0 },
@@ -41,13 +61,29 @@ export default function MonthlyFinancialBreakdown({
   ];
   const legendGroups = [
     { title: "Target", items: [["Target", target, "#eab308"]] },
-    { title: "Target Progress", items: [["Gross Sales", grossSales, "#eab308"], ["Remaining", remaining, isDark ? "#52525b" : "#a1a1aa"]] },
+    { title: "Target Progress", items: [["Total Order Value", grossSales, "#eab308"], ["Remaining", remaining, isDark ? "#52525b" : "#a1a1aa"]] },
     {
-      title: hasCreditBalance ? "Collections & Credit Balance" : "Collections",
+      title: hasOutstandingBalance ? "Collections & Outstanding Balance" : "Collections",
       items: [
-        ["Gross Sales", grossSales, "#10b981"],
+        ["Collected from Sales", salesCollections, "#10b981"],
         ["Credit Settlements", creditSettlements, "#8b5cf6"],
-        ...(hasCreditBalance ? [["Credit Balance", normalizedCreditBalance, "#f59e0b"]] : []),
+        ...(hasOutstandingBalance ? [["Outstanding Balance", normalizedOutstandingBalance, "#f59e0b"]] : []),
+      ],
+    },
+    {
+      title: "Voids & Cancellations",
+      items: [
+        ["Voided Value", voidedSales, "#ef4444"],
+        ["Cancelled Value", cancelledSales, "#71717a"],
+      ],
+    },
+    {
+      title: "Payment Method Breakdown",
+      items: [
+        ["Cash", paymentMethods.cash, "#10b981"],
+        ["MTN Mobile Money", paymentMethods.mtn, "#f59e0b"],
+        ["Airtel Money", paymentMethods.airtel, "#ef4444"],
+        ["Card", paymentMethods.card, "#3b82f6"],
       ],
     },
     { title: "Complimentary Items", items: [["Complimentary Paid", complimentaryPaid, "#06b6d4"], ["Complimentary Waived", complimentaryWaived, "#f97316"]] },
@@ -56,15 +92,49 @@ export default function MonthlyFinancialBreakdown({
 
   return (
     <section className={`h-full min-w-0 rounded-2xl border p-5 sm:p-6 ${isDark ? "border-white/5 bg-zinc-900/40 text-zinc-100 shadow-2xl" : "border-black/5 bg-white text-zinc-900 shadow-xl"}`}>
-      <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className={`text-[11px] font-black uppercase tracking-widest ${textClass}`}>Monthly Financial Breakdown</p>
-          <p className="mt-1 text-base font-black">{month}</p>
+          <p className={`text-[11px] font-black uppercase tracking-widest ${textClass}`}>{periodLabel} Financial Breakdown</p>
+          <p className="mt-1 text-base font-black">{periodValue}</p>
         </div>
-        <span className={`text-[10px] font-black uppercase tracking-wider ${textClass}`}>UGX</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {onPeriodModeChange && (
+            <div className={`flex rounded-lg border p-0.5 ${isDark ? "border-zinc-700" : "border-zinc-200"}`} role="group" aria-label="Financial breakdown period">
+              {["month", "day"].map(mode => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onPeriodModeChange(mode)}
+                  aria-pressed={periodMode === mode}
+                  className={`rounded-md px-2 py-1 text-[9px] font-black uppercase tracking-wide ${
+                    periodMode === mode
+                      ? "bg-yellow-500 text-black"
+                      : isDark ? "text-zinc-300 hover:bg-zinc-800" : "text-zinc-600 hover:bg-zinc-100"
+                  }`}
+                >
+                  {mode === "month" ? "Month" : "Day"}
+                </button>
+              ))}
+            </div>
+          )}
+          {periodMode === "day" && onSelectedDateChange && (
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={event => {
+                if (event.target.value) onSelectedDateChange(event.target.value);
+              }}
+              aria-label="Select financial report day"
+              className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                isDark ? "border-zinc-700 bg-zinc-900 text-zinc-100" : "border-zinc-200 bg-white text-zinc-800"
+              }`}
+            />
+          )}
+          <span className={`text-[10px] font-black uppercase tracking-wider ${textClass}`}>UGX</span>
+        </div>
       </div>
       <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(190px,0.9fr)]">
-        <div className="relative h-[300px] min-w-0" aria-label={`Monthly target and cash breakdown for ${month}`}>
+        <div className="relative h-[300px] min-w-0" aria-label={`${periodLabel} target and cash breakdown for ${periodValue}`}>
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
               <Tooltip
@@ -84,7 +154,7 @@ export default function MonthlyFinancialBreakdown({
               <Pie data={collectionData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={77} outerRadius={99} startAngle={90} endAngle={-270} stroke="none" isAnimationActive={false}>
                 <Cell fill="#10b981" />
                 <Cell fill="#8b5cf6" />
-                {hasCreditBalance && <Cell fill="#f59e0b" />}
+                {hasOutstandingBalance && <Cell fill="#f59e0b" />}
               </Pie>
               <Pie data={cashData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={49} outerRadius={72} startAngle={90} endAngle={-270} stroke="none" isAnimationActive={false}>
                 <Cell fill="#f43f5e" />

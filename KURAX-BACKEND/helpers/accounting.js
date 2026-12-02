@@ -35,6 +35,7 @@ export const DEFAULT_ACCOUNTS = [
   { code: '5008', name: 'Petty Expenses', category: 'Expense', account_type: 'Operating Expense', normal_balance: 'Debit', description: 'Small operational expenses' },
   { code: '5009', name: 'Other Operating Expenses', category: 'Expense', account_type: 'Operating Expense', normal_balance: 'Debit', description: 'Other operating expenses' },
   { code: '5010', name: 'Cost of Goods Sold', category: 'Expense', account_type: 'Cost of Goods Sold', normal_balance: 'Debit', description: 'Ingredient costs recognized when menu items are sold' },
+  { code: '5011', name: 'Sundry', category: 'Expense', account_type: 'Operating Expense', normal_balance: 'Debit', description: 'Cashier petty cash expenses' },
 ];
 
 const CARD_PAYMENT_METHODS = new Set(['card', 'bankcard', 'creditcard', 'debitcard', 'visa', 'mastercard', 'pos']);
@@ -656,6 +657,7 @@ export async function createJournalEntry({
   description,
   sourceTransaction,
   postedBy = 'System',
+  postedByStaffId = null,
   lines,
   reference,
   systemType = 'MAIN',
@@ -690,10 +692,10 @@ export async function createJournalEntry({
   }).format(new Date());
 
   const result = await queryable.query(
-    `INSERT INTO public.journal_entries (reference, entry_date, business_time, description, source_transaction, posted_by, status, system_type)
-     VALUES ($1, $2, $3, $4, $5, $6, 'Posted', $7)
+    `INSERT INTO public.journal_entries (reference, entry_date, business_time, description, source_transaction, posted_by, posted_by_staff_id, status, system_type)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'Posted', $8)
      RETURNING *`,
-    [finalReference, finalDate, finalBusinessTime, description || 'Accounting entry', sourceTransaction || 'Manual Entry', postedBy || 'System', systemType === 'SHISHA' ? 'SHISHA' : 'MAIN']
+    [finalReference, finalDate, finalBusinessTime, description || 'Accounting entry', sourceTransaction || 'Manual Entry', postedBy || 'System', postedByStaffId || null, systemType === 'SHISHA' ? 'SHISHA' : 'MAIN']
   );
 
   const journal = result.rows[0];
@@ -876,7 +878,7 @@ export async function postBackdatedExpense({
   }
 }
 
-export async function reverseJournalEntry({ journalEntryId, reversalDate, reason, actor, queryable = null }) {
+export async function reverseJournalEntry({ journalEntryId, reversalDate, reason, actor, actorStaffId = null, queryable = null }) {
   const normalizedReason = String(reason || '').trim();
   if (!normalizedReason) {
     throw Object.assign(new Error('A reason is required to reverse a journal entry.'), { statusCode: 400 });
@@ -954,10 +956,10 @@ export async function reverseJournalEntry({ journalEntryId, reversalDate, reason
     const description = `Reversal of ${original.reference}: ${normalizedReason}`;
     const reversalResult = await client.query(
       `INSERT INTO public.journal_entries (
-         reference, entry_date, description, source_transaction, posted_by,
+         reference, entry_date, description, source_transaction, posted_by, posted_by_staff_id,
          reversal_of, reversal_reason, status
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'Posted') RETURNING *`,
-      [reference, effectiveDate, description, `Reversal of ${original.reference}`, finalActor, original.id, normalizedReason]
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Posted') RETURNING *`,
+        [reference, effectiveDate, description, `Reversal of ${original.reference}`, finalActor, actorStaffId, original.id, normalizedReason]
     );
     const reversal = reversalResult.rows[0];
 
@@ -1017,6 +1019,7 @@ export function resolveExpenseAccountCode(category = '') {
   if (normalized.includes('clean')) return '5005';
   if (normalized.includes('repair') || normalized.includes('maint')) return '5006';
   if (normalized.includes('market')) return '5007';
+  if (normalized.includes('sundry')) return '5011';
   if (normalized.includes('petty') || normalized.includes('general')) return '5008';
   if (normalized.includes('stock') || normalized.includes('supply') || normalized.includes('inventory')) return '5009';
   if (normalized.includes('other')) return '5009';
@@ -1193,7 +1196,9 @@ export async function createExpenseJournalEntry({
   paymentAccountCode = '1001',
   sourceTransaction,
   postedBy = 'Accountant',
+  postedByStaffId = null,
   entryDate,
+  queryable,
 }) {
   const numericAmount = safeMoney(amount);
   const expenseCode = resolveExpenseAccountCode(category);
@@ -1213,10 +1218,12 @@ export async function createExpenseJournalEntry({
     description: description || `Expense - ${category || 'General'}`,
     sourceTransaction: sourceTransaction || `expense:${category || 'general'}`,
     postedBy,
+    postedByStaffId,
     lines: [
       { accountCode: expenseCode, accountName: expenseAccount.name, debit: numericAmount },
       { accountCode: paymentAccountCode, accountName: cashAccount.name, credit: numericAmount },
     ],
+    queryable,
   });
 
   return journal;
@@ -1232,6 +1239,7 @@ export async function createSalesJournalEntry({
   description,
   sourceTransaction,
   postedBy = 'System',
+  postedByStaffId = null,
   entryDate,
   queryable,
 }) {
@@ -1285,6 +1293,7 @@ export async function createSalesJournalEntry({
       description: description || `Sales - ${paymentMethod || 'Cash'}`,
       sourceTransaction: source,
       postedBy,
+      postedByStaffId,
       lines,
       queryable: client,
     });
@@ -1312,6 +1321,7 @@ export async function createReceivableSettlementJournalEntry({
   settlementStatus = 'Pending',
   sourceTransaction,
   postedBy = 'System',
+  postedByStaffId = null,
   entryDate,
   queryable = pool,
 }) {
@@ -1332,6 +1342,7 @@ export async function createReceivableSettlementJournalEntry({
     description: `Credit settlement via ${paymentMethod}`,
     sourceTransaction: sourceTransaction || `credit_settlement:${paymentMethod.toLowerCase()}:${crypto.randomUUID()}`,
     postedBy,
+    postedByStaffId,
     lines: [
       { accountCode: accountCode, accountName: debitAccount.name, debit: numericAmount },
       { accountCode: '1101', accountName: receivableAccount.name, credit: numericAmount },
@@ -1359,8 +1370,14 @@ export async function syncConfirmedCashierSales({ startDate, endDate, limit = 50
        ${dateFilter}
        AND NOT EXISTS (
          SELECT 1 FROM public.journal_entries je
-         WHERE je.source_transaction = 'cashier_queue:' || cq.id::text
-           AND je.system_type = 'MAIN' AND je.status <> 'Voided'
+         WHERE je.system_type = 'MAIN' AND je.status <> 'Voided'
+           AND (
+             je.source_transaction = 'cashier_queue:' || cq.id::text
+             OR (
+               LOWER(COALESCE(cq.method, '')) = 'split'
+               AND je.source_transaction LIKE 'cashier_queue:' || cq.id::text || ':payment:%'
+             )
+           )
        )
      ORDER BY cq.confirmed_at, cq.id
      LIMIT $${params.length}`,

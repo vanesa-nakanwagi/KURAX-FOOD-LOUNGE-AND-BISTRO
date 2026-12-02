@@ -4,6 +4,7 @@ import pool from '../db.js';
 import { createExpenseJournalEntry, reverseJournalEntry } from '../helpers/accounting.js';
 import { resolveNotificationUser } from '../middleware/notificationAuth.js';
 import logActivity from '../utils/logsActivity.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 
 const router = express.Router();
 
@@ -77,7 +78,9 @@ router.post('/', async (req, res) => {
 
   const actor = req.cashier.name;
   const reference = `CEXP-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+  const client = await pool.connect();
   try {
+    await client.query('BEGIN');
     const journal = await createExpenseJournalEntry({
       amount,
       category,
@@ -85,8 +88,17 @@ router.post('/', async (req, res) => {
       paymentAccountCode: paymentAccounts[paymentMethod],
       sourceTransaction: `cashier_expense:${reference}`,
       postedBy: actor,
+      postedByStaffId: req.cashier.id,
       entryDate: req.businessDate || kampalaDate(),
+      queryable: client,
     });
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['petty-cash', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'cashier-expense-create', journalId: journal.id },
+      eventKey: `cashier-expense-create:${journal.id}`,
+    });
+    await client.query('COMMIT');
     await logActivity(pool, {
       type: 'ACCOUNTING_EXPENSE',
       actor,
@@ -96,8 +108,11 @@ router.post('/', async (req, res) => {
     });
     return res.status(201).json({ success: true, id: journal.id, reference: journal.reference });
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Cashier expense posting failed:', error.message);
     return res.status(error.statusCode || 500).json({ error: error.message || 'Could not record this expense.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -107,8 +122,10 @@ router.post('/:id/reverse', async (req, res) => {
     return res.status(400).json({ error: 'A valid expense entry is required.' });
   }
 
+  const client = await pool.connect();
   try {
-    const originalResult = await pool.query(
+    await client.query('BEGIN');
+    const originalResult = await client.query(
       `SELECT id, reference FROM public.journal_entries
        WHERE id = $1 AND source_transaction LIKE 'cashier_expense:%'`,
       [journalEntryId]
@@ -121,7 +138,16 @@ router.post('/:id/reverse', async (req, res) => {
       reversalDate: req.businessDate || kampalaDate(),
       reason: req.body.reason,
       actor: req.cashier.name,
+      actorStaffId: req.cashier.id,
+      queryable: client,
     });
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['petty-cash', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'cashier-expense-reverse', journalId: journalEntryId },
+      eventKey: `cashier-expense-reverse:${journalEntryId}:${result.reversal.id}`,
+    });
+    await client.query('COMMIT');
     await logActivity(pool, {
       type: 'ACCOUNTING_EXPENSE',
       actor: req.cashier.name,
@@ -131,8 +157,11 @@ router.post('/:id/reverse', async (req, res) => {
     });
     return res.json({ success: true, reversal: result.reversal });
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('Cashier expense reversal failed:', error.message);
     return res.status(error.statusCode || 500).json({ error: error.message || 'Could not reverse this expense.' });
+  } finally {
+    client.release();
   }
 });
 

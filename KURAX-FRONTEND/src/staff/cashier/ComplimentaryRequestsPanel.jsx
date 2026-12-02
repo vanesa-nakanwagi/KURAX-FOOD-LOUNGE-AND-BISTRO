@@ -4,6 +4,7 @@ import API_URL from "../../config/api";
 import { cashierAuthHeaders } from "./cashierApi";
 import { useData } from "../../customer/components/context/DataContext";
 import { getOrderItemPaidAmount } from "../../utils/orderItemAmounts";
+import ReceiptPrint from "../components/ReceiptPrint";
 
 function originalAmount(item = {}) {
   const saved = Number(item.originalLineAmount);
@@ -24,6 +25,7 @@ export default function ComplimentaryRequestsPanel() {
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState("");
+  const [receipt, setReceipt] = useState(null);
 
   const loadRequests = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -46,6 +48,7 @@ export default function ComplimentaryRequestsPanel() {
               complimentary: false,
               waivedAmount: String(request.item?.complimentaryWaivedAmount || originalAmount(request.item)),
               paymentMethod: "",
+              transactionId: "",
             };
           }
         }
@@ -80,6 +83,11 @@ export default function ComplimentaryRequestsPanel() {
       setError("Select how the customer will pay the remaining balance.");
       return;
     }
+    if (decision === "approve" && payableAmount > 0 && draft.paymentMethod?.startsWith("Momo-")
+      && !/^\d{4}$/.test(String(draft.transactionId || '').trim())) {
+      setError("Enter the last 4 digits of the mobile money transaction ID.");
+      return;
+    }
 
     const reviewNote = decision === "reject"
       ? window.prompt("Reason for rejecting this complimentary request:")?.trim()
@@ -99,6 +107,7 @@ export default function ComplimentaryRequestsPanel() {
             complimentary: decision === "approve" ? true : undefined,
             waivedAmount: decision === "approve" ? waivedAmount : undefined,
             paymentMethod: decision === "approve" ? draft.paymentMethod : undefined,
+            transaction_id: decision === "approve" ? String(draft.transactionId || '').trim() || undefined : undefined,
             reviewNote: reviewNote || "",
           }),
         }
@@ -106,6 +115,29 @@ export default function ComplimentaryRequestsPanel() {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Could not resolve complimentary request.");
       setRequests((current) => current.filter((entry) => entry.id !== request.id));
+      if (decision === "approve") {
+        const approvedItem = data.item || request.item || {};
+        setReceipt({
+          title: "Complimentary confirmation receipt",
+          reference: data.reference,
+          date: data.confirmed_at,
+          table: request.table_name,
+          staff: request.requester_name,
+          items: [{
+            name: approvedItem.name || "Order item",
+            quantity: Number(approvedItem.quantity || 1),
+            total: Number(data.original_amount ?? maxAmount),
+          }],
+          total: Number(data.original_amount ?? maxAmount),
+          waivedAmount: Number(data.waived_amount ?? waivedAmount),
+          amountReceived: Number(data.payment_amount || 0),
+          amountPaid: Number(data.total_paid || 0),
+          balance: Number(data.balance || 0),
+          paymentMethod: data.payment_method || "Complimentary",
+          transactionId: data.transaction_id || "",
+          confirmedBy: data.confirmed_by,
+        });
+      }
       refreshData?.();
     } catch (actionError) {
       setError(actionError.message || "Could not resolve complimentary request.");
@@ -115,11 +147,12 @@ export default function ComplimentaryRequestsPanel() {
   };
 
   return (
+    <>
     <section className="space-y-5 pb-8">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-2xl font-black uppercase tracking-tight">Complimentary Requests</h2>
-          <p className="mt-1 text-sm text-zinc-500">The cashier sets and applies the waived amount for each request.</p>
+          <p className="mt-1 text-sm text-zinc-500">Confirm the waived amount and any remaining payment here; confirmed items will not return to the live queue.</p>
         </div>
         <button
           type="button"
@@ -216,13 +249,39 @@ export default function ComplimentaryRequestsPanel() {
                       </select>
                     </label>
                   )}
+                  {draft.complimentary && payableAmount > 0 && draft.paymentMethod?.startsWith("Momo-") && (
+                    <label className="grid gap-1 text-[9px] font-black uppercase text-zinc-500">
+                      Last 4 digits of transaction ID
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        pattern="[0-9]{4}"
+                        value={draft.transactionId || ""}
+                        disabled={busyId === request.id}
+                        onChange={(event) => setDrafts((current) => ({
+                          ...current,
+                          [request.id]: {
+                            ...draft,
+                            transactionId: event.target.value.replace(/\D/g, "").slice(0, 4),
+                          },
+                        }))}
+                        placeholder="4 digits"
+                        className="w-44 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900"
+                      />
+                    </label>
+                  )}
                   <button
                     type="button"
                     onClick={() => void updateDecision(request, "approve")}
-                    disabled={!draft.complimentary || (payableAmount > 0 && !draft.paymentMethod) || busyId === request.id}
+                    disabled={!draft.complimentary
+                      || (payableAmount > 0 && !draft.paymentMethod)
+                      || (payableAmount > 0 && draft.paymentMethod?.startsWith("Momo-")
+                        && !/^\d{4}$/.test(String(draft.transactionId || '').trim()))
+                      || busyId === request.id}
                     className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-black uppercase text-white disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <Check size={14} /> {busyId === request.id ? "Saving…" : "Apply comp"}
+                    <Check size={14} /> {busyId === request.id ? "Confirming…" : "Confirm"}
                   </button>
                   <button
                     type="button"
@@ -244,5 +303,7 @@ export default function ComplimentaryRequestsPanel() {
         </div>
       )}
     </section>
+    <ReceiptPrint receipt={receipt} onClose={() => setReceipt(null)} />
+    </>
   );
 }

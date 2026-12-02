@@ -32,6 +32,7 @@ test('direct sale quantities use the configured stock unit unless an explicit sa
   assert.equal(directStockQuantity(2, { serving_volume_ml: 100, bottle_volume_ml: 1000 }, { unit: 'L' }), 0.2);
   assert.equal(directStockQuantity(1, { serving_volume_ml: 1000, bottle_volume_ml: 1000 }, { unit: 'btl' }), 1);
   assert.equal(directStockQuantity(1, { serving_volume_ml: 100, bottle_volume_ml: 1500 }, { unit: 'btl' }), 100 / 1500);
+  assert.throws(() => directStockQuantity(1, { serving_volume_ml: 50 }, { unit: 'btl' }), /cannot be converted/);
 });
 
 test('only paid or approved-credit non-voided items are consumable', () => {
@@ -40,6 +41,21 @@ test('only paid or approved-credit non-voided items are consumable', () => {
   assert.equal(isSoldOrderItem({ _approvedCreditSale: true, payment_method: 'Credit' }), true);
   assert.equal(isSoldOrderItem({ _rowPaid: true, status: 'VOIDED' }), false);
   assert.equal(isSoldOrderItem({ _rowPaid: false, payment_method: 'Cash' }), false);
+});
+
+test('a measured bar pour is deducted in its entered volume only after cashier payment', () => {
+  const pouredItem = {
+    station: 'bar',
+    serving_volume_ml: 50,
+    bottle_volume_ml: 1000,
+    payment_method: 'Cash',
+  };
+
+  assert.equal(isSoldOrderItem({ ...pouredItem, _rowPaid: false }), false);
+  assert.equal(directStockQuantity(1, pouredItem, { unit: 'ml' }), 50);
+  assert.equal(directStockQuantity(1, pouredItem, { unit: 'L' }), 0.05);
+  assert.equal(directStockQuantity(1, pouredItem, { unit: 'btl' }), 0.05);
+  assert.equal(isSoldOrderItem({ ...pouredItem, _rowPaid: true }), true);
 });
 
 test('served complimentary items consume recipes, while unserved or voided items do not', () => {

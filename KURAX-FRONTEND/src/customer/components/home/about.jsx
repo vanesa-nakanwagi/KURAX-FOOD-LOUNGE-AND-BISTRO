@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import { motion, useScroll, useTransform, useInView } from "framer-motion";
+import { motion, useInView } from "framer-motion";
 
 // ─── Local hero images ────────────────────────────────────────────────────────
 import img1 from "../../assets/images/kurax1.jpg";
@@ -23,10 +23,10 @@ function StatItem({ value, label, delay }) {
       initial={{ opacity: 0, y: 24 }}
       animate={inView ? { opacity: 1, y: 0 } : {}}
       transition={{ duration: 0.7, delay, ease: [0.25, 0.46, 0.45, 0.94] }}
-      className="group relative flex flex-col items-center justify-center gap-1 cursor-default flex-1 py-1"
+      className="mobile-motion-stable group relative flex flex-col items-center justify-center gap-1 cursor-default flex-1 py-1"
     >
       <motion.p
-        className="text-5xl md:text-6xl font-black tracking-tight"
+        className="mobile-motion-stable text-5xl md:text-6xl font-black tracking-tight"
         style={{
           background: "linear-gradient(135deg, #f59e0b 0%, #d97706 40%, #fde68a 70%, #b45309 100%)",
           WebkitBackgroundClip: "text",
@@ -49,14 +49,6 @@ function StatItem({ value, label, delay }) {
 export default function About() {
   const [current, setCurrent] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
-  const sectionRef = useRef(null);
-
-  // Parallax
-  const { scrollYProgress } = useScroll({
-    target: sectionRef,
-    offset: ["start end", "end start"],
-  });
-  const imageY = useTransform(scrollYProgress, [0, 1], ["-6%", "6%"]);
 
   // Auto-advance slider
   useEffect(() => {
@@ -74,8 +66,7 @@ export default function About() {
 
   return (
     <div
-      ref={sectionRef}
-      className="relative text-white min-h-screen font-[Outfit] pt-20 md:pt-28 pb-24 overflow-hidden"
+      className="relative text-white min-h-[100svh] font-[Outfit] pt-20 md:pt-28 pb-24 overflow-hidden"
       style={{
         background: "linear-gradient(160deg, #0a0a0a 0%, #111111 50%, #0f0d0a 100%)",
       }}
@@ -102,7 +93,7 @@ export default function About() {
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.7, ease: "easeOut" }}
-          className="flex items-center gap-4 mb-6"
+          className="mobile-motion-stable flex items-center gap-4 mb-6"
         >
           <span className="block w-10 h-px bg-gradient-to-r from-yellow-500 to-transparent" />
           <p
@@ -128,7 +119,7 @@ export default function About() {
                 initial={{ opacity: 0, y: 40 }}
                 animate={headingInView ? { opacity: 1, y: 0 } : {}}
                 transition={{ duration: 0.9, ease: [0.25, 0.46, 0.45, 0.94] }}
-                className="text-5xl md:text-6xl lg:text-[3.75rem] font-extrabold leading-[1.1] tracking-tight mb-10"
+                className="mobile-motion-stable text-5xl md:text-6xl lg:text-[3.75rem] font-extrabold leading-[1.1] tracking-tight mb-10"
                 style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
               >
                 Where Tradition Meets{" "}
@@ -150,7 +141,7 @@ export default function About() {
                 initial={{ opacity: 0, y: 28 }}
                 animate={textInView ? { opacity: 1, y: 0 } : {}}
                 transition={{ duration: 0.8, delay: 0.15, ease: "easeOut" }}
-                className="text-base md:text-md leading-relaxed text-white/65 mb-6 max-w-md"
+                className="mobile-motion-stable text-base md:text-md leading-relaxed text-white/65 mb-6 max-w-md"
               >
                 Kurax Food Lounge &amp; Bistro is a celebration of culture, flavor, and
                 elevated dining. Located in the heart of Kyanja, we blend Uganda's rich
@@ -161,7 +152,7 @@ export default function About() {
                 initial={{ opacity: 0, y: 28 }}
                 animate={textInView ? { opacity: 1, y: 0 } : {}}
                 transition={{ duration: 0.8, delay: 0.28, ease: "easeOut" }}
-                className="text-base md:text-lg leading-relaxed text-white/65 mb-12 max-w-md"
+                className="mobile-motion-stable text-base md:text-lg leading-relaxed text-white/65 mb-12 max-w-md"
               >
                 From signature dishes to rooftop vibes, Kurax is where food, community,
                 and unforgettable moments converge.
@@ -200,31 +191,22 @@ export default function About() {
             initial={{ opacity: 0, x: 40 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 1, delay: 0.2, ease: [0.25, 0.46, 0.45, 0.94] }}
-            className="relative mt-8 lg:mt-0"
+            className="mobile-motion-stable relative mt-8 lg:mt-0"
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
           >
             <div className="relative overflow-hidden shadow-2xl h-[320px] md:h-[420px] lg:h-[480px]">
-              <motion.div
-                style={{ y: imageY }}
-                className="absolute inset-0 w-full h-[110%] -top-[5%]"
-              >
+              <div className="absolute inset-0">
                 {heroImages.map((img, index) => (
                   <motion.div
                     key={index}
                     className="absolute inset-0 bg-center bg-cover"
                     style={{ backgroundImage: `url(${img})` }}
-                    animate={{
-                      opacity: index === current ? 1 : 0,
-                      scale: index === current ? 1.04 : 1,
-                    }}
-                    transition={{
-                      opacity: { duration: 1.4, ease: "easeInOut" },
-                      scale: { duration: 7, ease: "linear" },
-                    }}
+                    animate={{ opacity: index === current ? 1 : 0 }}
+                    transition={{ opacity: { duration: 1.4, ease: "easeInOut" } }}
                   />
                 ))}
-              </motion.div>
+              </div>
 
               {/* Overlays */}
               <div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-black/10 to-black/60" />

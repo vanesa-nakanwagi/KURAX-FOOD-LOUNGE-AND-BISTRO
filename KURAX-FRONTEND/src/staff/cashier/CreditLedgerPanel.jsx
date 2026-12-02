@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   BookOpen, CheckCircle, XCircle, User, Phone,
   Calendar, RefreshCw, Clock, AlertTriangle,
@@ -8,6 +8,7 @@ import {
   CircleDollarSign, Filter
 } from "lucide-react";
 import API_URL from "../../config/api";
+import { cashierAuthHeaders } from "./cashierApi";
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 function timeAgo(ts) {
@@ -40,7 +41,8 @@ const STATUS_META_LIGHT = {
 };
 
 // ─── Settle Modal ─────────────────────────────────────────────────────────────
-function SettleModal({ credit, cashierName, onClose, onSettled }) {
+function SettleModal({ credit, onClose, onSettled }) {
+  const attemptedSubmission = useRef(null);
   const [method,  setMethod]  = useState("Cash");
   const [amount,  setAmount]  = useState("");
   const [txn,     setTxn]     = useState("");
@@ -51,7 +53,7 @@ function SettleModal({ credit, cashierName, onClose, onSettled }) {
   const balance   = Number(credit.amount) - Number(credit.amount_paid || 0);
   const isMomo    = method === "Momo-MTN" || method === "Momo-Airtel";
   const amtNum    = Number(amount);
-  const canSubmit = amtNum > 0 && amtNum <= balance && (!isMomo || txn.trim());
+  const canSubmit = amtNum > 0 && amtNum <= balance && (!isMomo || /^\d{4}$/.test(txn.trim()));
 
   const PAY_METHODS = [
     { key: "Cash",        label: "Cash",        color: "text-emerald-700", bg: "bg-emerald-50 border-emerald-200" },
@@ -65,16 +67,24 @@ function SettleModal({ credit, cashierName, onClose, onSettled }) {
     if (!canSubmit) return;
     setLoading(true);
     try {
+      const payload = {
+        amount_paid: amtNum,
+        method,
+        transaction_id: txn.trim() || null,
+        notes: notes.trim() || null,
+      };
+      const fingerprint = JSON.stringify(payload);
+      if (attemptedSubmission.current?.fingerprint !== fingerprint) {
+        attemptedSubmission.current = { fingerprint, key: globalThis.crypto.randomUUID() };
+      }
       const res = await fetch(`${API_URL}/api/credits/${credit.id}/settle`, {
         method:  "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify({
-          amount_paid:    amtNum,
-          method,
-          transaction_id: txn.trim() || null,
-          notes:          notes.trim() || null,
-          settled_by:     cashierName,
-        }),
+        headers: {
+          ...cashierAuthHeaders(),
+          "Content-Type": "application/json",
+          "Idempotency-Key": attemptedSubmission.current.key,
+        },
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         const e = await res.json();
@@ -171,13 +181,16 @@ function SettleModal({ credit, cashierName, onClose, onSettled }) {
           {isMomo && (
             <div>
               <p className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mb-2">
-                Transaction ID <span className="text-red-500">*</span>
+                Last 4 digits of transaction ID <span className="text-red-500">*</span>
               </p>
               <input
                 type="text"
                 value={txn}
-                onChange={e => setTxn(e.target.value)}
-                placeholder="Enter transaction reference"
+                inputMode="numeric"
+                maxLength={4}
+                pattern="[0-9]{4}"
+                onChange={e => setTxn(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                placeholder="Enter 4 digits"
                 className="w-full bg-zinc-50 border border-yellow-300 rounded-2xl p-4 text-zinc-900 font-black text-sm text-center uppercase tracking-widest outline-none focus:border-yellow-500"
               />
             </div>
@@ -661,7 +674,6 @@ export default function CreditLedgerPanel({ cashierName }) {
       {settlingCredit && (
         <SettleModal
           credit={settlingCredit}
-          cashierName={cashierName}
           onClose={() => setSettlingCredit(null)}
           onSettled={() => { setSettlingCredit(null); load(); }}
         />

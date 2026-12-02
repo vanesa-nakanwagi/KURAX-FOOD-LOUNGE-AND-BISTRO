@@ -48,7 +48,6 @@ export default function Home() {
     totalAmount, checkoutStep, setCheckoutStep, customerDetails, setCustomerDetails,
   } = useCart();
 
-  // Scroll Parallax & Opacity Logic
   const { scrollY } = useScroll();
   const yBg = useTransform(scrollY, [0, 800], [0, 250]);
   const opacityHero = useTransform(scrollY, [0, 300], [1, 0]);
@@ -91,8 +90,8 @@ export default function Home() {
       {/* --- LUXURY HERO SECTION --- */}
       <section className="relative h-screen w-full flex items-center justify-center overflow-hidden">
         
-        {/* Parallax Background Slider */}
-        <motion.div style={{ y: yBg, scale: scaleHero }} className="absolute inset-0 z-0">
+        {/* Background Slider */}
+        <motion.div style={{ y: yBg, scale: scaleHero }} className="absolute inset-0 z-0 mobile-motion-stable">
           <AnimatePresence mode="wait">
             <motion.div
               key={current}
@@ -117,16 +116,17 @@ export default function Home() {
         {/* Hero Content Grid */}
         <div className="relative z-10 max-w-7xl mx-auto px-6 grid lg:grid-cols-2 gap-16 items-center w-full">
           
-          <motion.div 
-            initial={{ opacity: 0, y: 30 }} 
-            animate={{ opacity: 1, y: 0 }} 
+          <motion.div
+            initial={{ opacity: 0, y: 30 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="mobile-motion-stable"
             transition={{ duration: 1, ease: "easeOut" }}
           >
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ delay: 0.5 }}
-              className="flex items-center gap-3 mb-6"
+              className="mobile-motion-stable flex items-center gap-3 mb-6"
             >
               <div className="h-[1px] w-12 bg-yellow-600" />
               
@@ -168,9 +168,10 @@ export default function Home() {
           </motion.div>
 
           {/* Right Column: Glassmorphism Showcase */}
-          <motion.div 
-            initial={{ opacity: 0, x: 50 }} 
-            animate={{ opacity: 1, x: 0 }} 
+          <motion.div
+            style={{ opacity: opacityHero }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
             transition={{ delay: 0.6, duration: 1 }}
             className="hidden lg:block relative"
           >
@@ -208,8 +209,7 @@ export default function Home() {
         </div>
 
         {/* Animated Scroll Indicator */}
-        <motion.div 
-          style={{ opacity: opacityHero }} 
+        <motion.div
           className="absolute bottom-8 left-1/2 -translate-x-1/2 flex flex-col items-center gap-3"
         >
           <span className="text-[9px] uppercase tracking-[0.5em] text-zinc-500 font-bold">Scroll</span>
@@ -315,6 +315,7 @@ function HomeMenuCard({ item, onOrder }) {
     <motion.div 
       initial={{ opacity: 0, y: 20 }}
       whileInView={{ opacity: 1, y: 0 }}
+      className="mobile-motion-stable"
       viewport={{ once: true }}
       whileHover={{ y: -15 }}
       className="group relative bg-[#0a0a0a] rounded-[2.5rem] overflow-hidden border border-white/5 hover:border-yellow-600/40 transition-all duration-500 shadow-2xl"

@@ -67,8 +67,7 @@ export function RevenueChart() {
       setLoading(true);
       setError(null);
       
-      const url = `${API_URL}/api/overview/monthly-revenue?month=${month}&t=${Date.now()}`;
-      console.log("🔵 Fetching monthly revenue from:", url);
+      const url = `${API_URL}/api/overview/monthly-revenue?month=${month}`;
       
       const [res, financialsRes] = await Promise.all([
         fetch(url, { method: 'GET', headers: { 'Content-Type': 'application/json' } }),
@@ -80,7 +79,6 @@ export function RevenueChart() {
       }
       
       const [rawData, monthlyFinancials] = await Promise.all([res.json(), financialsRes.json()]);
-      console.log("📊 Raw API Response for", month, ":", JSON.stringify(rawData, null, 2));
       
       // Create a map of data by day
       const dataMap = new Map();
@@ -126,7 +124,6 @@ export function RevenueChart() {
         currentCash: Number(monthlyFinancials.currentCash) || 0,
       });
       
-      console.log("📈 Monthly Chart Data (all days):", processedData);
       setData(processedData);
       
     } catch (err) {

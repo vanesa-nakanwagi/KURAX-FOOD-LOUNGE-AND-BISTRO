@@ -48,7 +48,7 @@ export default function Services() {
     hidden: { opacity: 0, y: 30 },
     visible: { 
       opacity: 1, 
-      y: 0, 
+      y: 0,
       transition: { duration: 0.8, ease: "easeOut" } 
     }
   };
@@ -70,7 +70,7 @@ export default function Services() {
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
           transition={{ duration: 0.8 }}
-          className="text-center mb-20"
+          className="mobile-motion-stable text-center mb-20"
         >
           <div className="flex items-center justify-center gap-2 mb-4">
             <div className="h-[1px] w-8 bg-yellow-600" />
@@ -108,7 +108,7 @@ export default function Services() {
                 key={index}
                 variants={cardVariants}
                 whileHover={{ y: -12, scale: 1.02 }}
-                className="group relative"
+                className="mobile-motion-stable group relative"
               >
                 {/* Card Body */}
                 <div className="h-full bg-slate-50/50 dark:bg-white/5 backdrop-blur-xl border border-slate-200 dark:border-white/10 rounded-[2.5rem] p-10 text-center transition-all duration-500 hover:shadow-2xl hover:shadow-yellow-500/10 hover:border-yellow-500/30">

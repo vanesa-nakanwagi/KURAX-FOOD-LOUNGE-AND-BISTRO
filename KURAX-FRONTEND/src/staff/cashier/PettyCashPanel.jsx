@@ -7,6 +7,7 @@ import {
   Plus, Loader, RefreshCcw, Receipt, AlertTriangle, Calendar, Filter, X, CheckCircle2,
 } from "lucide-react";
 import API_URL from "../../config/api";
+import { cashierAuthHeaders } from "./cashierApi";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 function kampalaToday() {
@@ -81,7 +82,10 @@ export default function PettyCashPanel({
         ? `${API_URL}/api/summaries/petty-cash?date=${today}`
         : `${API_URL}/api/summaries/petty-cash/range?from=${fromDate}&to=${toDate}`;
       
-      const res = await fetch(url);
+      const res = await fetch(url, {
+        cache: "no-store",
+        ...(isCashier ? { headers: cashierAuthHeaders() } : {}),
+      });
       if (!res.ok) throw new Error("Failed to fetch");
       const data = await res.json();
       
@@ -123,7 +127,7 @@ export default function PettyCashPanel({
       
       const res = await fetch(`${API_URL}/api/summaries/petty-cash/${editing.id}`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: cashierAuthHeaders(true),
         body: JSON.stringify({
           amount: newAmount,
           category,
@@ -154,7 +158,7 @@ export default function PettyCashPanel({
     try {
       const res = await fetch(`${API_URL}/api/summaries/petty-cash`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: cashierAuthHeaders(true),
         body: JSON.stringify({
           amount: Number(amount),
           category,
@@ -183,7 +187,10 @@ export default function PettyCashPanel({
   const handleDelete = async (entry) => {
     if (!window.confirm("Delete this entry?")) return;
     try {
-      const res = await fetch(`${API_URL}/api/summaries/petty-cash/${entry.id}`, { method: "DELETE" });
+      const res = await fetch(`${API_URL}/api/summaries/petty-cash/${entry.id}`, {
+        method: "DELETE",
+        headers: cashierAuthHeaders(),
+      });
       if (!res.ok) {
         const error = await res.json().catch(() => ({ error: 'Delete failed' }));
         throw new Error(error.error || 'Delete failed');

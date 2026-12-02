@@ -7,8 +7,12 @@ import fs from 'fs';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import { getEffectiveMenuPrice, parsePromotionSettings } from '../helpers/menuPromotions.js';
 import { getMenuInventoryMatchFields } from '../helpers/menuInventoryMatch.js';
+import { parseBottleVolumeMl } from '../helpers/drinkServing.js';
+import { normalizeInventoryUnit } from '../helpers/inventoryUnits.js';
 import { removeStoredMenuImage, uploadMenuImage } from '../helpers/menuImageStorage.js';
 import logActivity from '../utils/logsActivity.js';
+import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
+import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 
 const router = express.Router();
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
@@ -35,6 +39,90 @@ const upload = multer({
 function parseWebsiteExtraFee(value) {
   const fee = Number(value ?? 0);
   return Number.isFinite(fee) && fee >= 0 ? fee : null;
+}
+
+function parseServingConfiguration(body, prefix, volumeField, priceField) {
+  const rawId = String(body[prefix] ?? '').trim();
+  const rawVolume = String(body[volumeField] ?? '').trim();
+  const rawPrice = String(body[priceField] ?? '').trim();
+  if (!rawId && !rawVolume && !rawPrice) return { config: null };
+  const inventoryItemId = Number(rawId);
+  const volumeMl = Number(rawVolume);
+  const price = Number(rawPrice);
+  if (!Number.isInteger(inventoryItemId) || inventoryItemId <= 0
+    || !Number.isFinite(volumeMl) || volumeMl <= 0
+    || !Number.isFinite(price) || price <= 0) {
+    return { error: 'Select a Bar bottle and enter a positive serving volume and selling price for each configured serving.' };
+  }
+  return { config: { inventoryItemId, volumeMl, price } };
+}
+
+async function parseAndValidateServingConfigurations(body = {}) {
+  const shot = parseServingConfiguration(
+    body,
+    'shot_inventory_item_id',
+    'shot_volume_ml',
+    'shot_price'
+  );
+  const wine = parseServingConfiguration(
+    body,
+    'wine_inventory_item_id',
+    'wine_glass_volume_ml',
+    'wine_glass_price'
+  );
+  if (shot.error || wine.error) return { error: shot.error || wine.error };
+  const configurations = [
+    ['shot', shot.config],
+    ['wine glass', wine.config],
+  ].filter(([, config]) => config);
+  if (!configurations.length) {
+    return {
+      values: {
+        shot_inventory_item_id: null,
+        shot_volume_ml: null,
+        shot_price: null,
+        wine_inventory_item_id: null,
+        wine_glass_volume_ml: null,
+        wine_glass_price: null,
+      },
+    };
+  }
+  if (!['bar', 'barman'].includes(String(body.station || '').trim().toLowerCase())) {
+    return { error: 'Set Order Routing to Bar before configuring shots or wine glasses.' };
+  }
+  const ids = [...new Set(configurations.map(([, config]) => config.inventoryItemId))];
+  const inventory = await pool.query(
+    `SELECT id, item_name, unit, station, category, is_active
+     FROM public.inventory_items
+     WHERE id = ANY($1::int[])`,
+    [ids]
+  );
+  const inventoryById = new Map(inventory.rows.map(item => [Number(item.id), item]));
+  for (const [label, config] of configurations) {
+    const item = inventoryById.get(config.inventoryItemId);
+    const station = String(item?.station || '').trim().toLowerCase();
+    const category = String(item?.category || '').trim().toLowerCase();
+    if (!item || item.is_active !== true
+      || !['bar', 'barman'].includes(station) && !['bar', 'barman'].includes(category)) {
+      return { error: `The selected ${label} must be an active Bar inventory item.` };
+    }
+    const stockUnit = normalizeInventoryUnit(item.unit);
+    const bottleVolumeMl = parseBottleVolumeMl(item);
+    if (!['ml', 'L', 'btl'].includes(stockUnit)
+      || stockUnit === 'btl' && (bottleVolumeMl <= 0 || config.volumeMl > bottleVolumeMl)) {
+      return { error: `The selected ${label} inventory unit must be ML, L, or a bottle with its size in the item name.` };
+    }
+  }
+  return {
+    values: {
+      shot_inventory_item_id: shot.config?.inventoryItemId ?? null,
+      shot_volume_ml: shot.config?.volumeMl ?? null,
+      shot_price: shot.config?.price ?? null,
+      wine_inventory_item_id: wine.config?.inventoryItemId ?? null,
+      wine_glass_volume_ml: wine.config?.volumeMl ?? null,
+      wine_glass_price: wine.config?.price ?? null,
+    },
+  };
 }
 
 function hasPromotionFields(body = {}) {
@@ -145,17 +233,31 @@ async function removeMenuImage(imageUrl) {
 // --- GET ALL MENUS ---
 router.get('/', async (req, res) => {
   try {
-    const query = `
-      SELECT menus.*,
-      CASE WHEN menus.published = true THEN 'live' ELSE 'draft' END as status
-      FROM public.menus AS menus
-      WHERE LOWER(TRIM(COALESCE(menus.category, ''))) <> 'shisha'
-        AND LOWER(TRIM(COALESCE(menus.station, ''))) <> 'shisha'
-      ORDER BY menus.updated_at DESC NULLS LAST, menus.created_at DESC
-    `;
-    const result = await pool.query(query);
-    const menus = await addInventoryMatchFields(result.rows);
-    res.json(menus.map(serializeMenu));
+    const key = buildCacheKey({
+      resource: 'menus',
+      businessDate: req.businessDate || '',
+      authorization: authorizationContext(req),
+      filters: { category: 'non-shisha', station: 'non-shisha' },
+    });
+    const response = await getOrLoad({
+      key,
+      ttlSeconds: 300,
+      groups: ['menus', 'public-menus', 'menu-list'],
+      load: async () => {
+        const query = `
+          SELECT menus.*,
+          CASE WHEN menus.published = true THEN 'live' ELSE 'draft' END as status
+          FROM public.menus AS menus
+          WHERE LOWER(TRIM(COALESCE(menus.category, ''))) <> 'shisha'
+            AND LOWER(TRIM(COALESCE(menus.station, ''))) <> 'shisha'
+          ORDER BY menus.updated_at DESC NULLS LAST, menus.created_at DESC
+        `;
+        const result = await pool.query(query);
+        const menus = await addInventoryMatchFields(result.rows);
+        return menus.map(serializeMenu);
+      },
+    });
+    res.json(response);
   } catch (err) {
     console.error("❌ FETCH ERROR:", err.message);
     res.status(500).json({ error: "Failed to fetch menus" });
@@ -169,6 +271,11 @@ router.post('/', upload.single('image'), async (req, res) => {
     if (!await authorizePromotionEditor(req, res)) {
       await removeMenuImage(uploadedImageUrl);
       return;
+    }
+    const servingConfigurations = await parseAndValidateServingConfigurations(req.body);
+    if (servingConfigurations.error) {
+      await removeMenuImage(uploadedImageUrl);
+      return res.status(400).json({ error: servingConfigurations.error });
     }
     const { name, description, price, category, station, published, website_published, website_extra_fee } = req.body;
     const bottleVolumeMl = req.body.bottle_volume_ml === '' || req.body.bottle_volume_ml == null
@@ -210,13 +317,20 @@ router.post('/', upload.single('image'), async (req, res) => {
       INSERT INTO public.menus (
         name, description, price, category, station, image_url, published, customer_visible,
         website_published, website_extra_fee, bottle_volume_ml, inventory_item_id, promotion_enabled, promotion_discount_type,
-        promotion_discount_value, promotion_discount_percent, promotion_starts_at, promotion_ends_at
+        promotion_discount_value, promotion_discount_percent, promotion_starts_at, promotion_ends_at,
+        shot_inventory_item_id, shot_volume_ml, shot_price,
+        wine_inventory_item_id, wine_glass_volume_ml, wine_glass_price
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+              $19, $20, $21, $22, $23, $24)
       RETURNING *, price + COALESCE(website_extra_fee, 0) AS website_price, (CASE WHEN $7 = true THEN 'live' ELSE 'draft' END) as status
     `;
 
-    const result = await pool.query(query, [
+    const client = await pool.connect();
+    let result;
+    try {
+      await client.query('BEGIN');
+      result = await client.query(query, [
       name, description, basePrice, category, station, imageUrl, isPublished,
       website_published === 'true' || website_published === true,
       website_published === 'true' || website_published === true,
@@ -228,8 +342,27 @@ router.post('/', upload.single('image'), async (req, res) => {
       promotion.promotion_discount_value,
       promotion.promotion_discount_percent,
       promotion.promotion_starts_at,
-      promotion.promotion_ends_at
-    ]);
+      promotion.promotion_ends_at,
+      servingConfigurations.values.shot_inventory_item_id,
+      servingConfigurations.values.shot_volume_ml,
+      servingConfigurations.values.shot_price,
+      servingConfigurations.values.wine_inventory_item_id,
+      servingConfigurations.values.wine_glass_volume_ml,
+      servingConfigurations.values.wine_glass_price
+      ]);
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['menus', 'public-menus', 'menu-list', 'inventory-dashboard'],
+        payload: { source: 'menu-create', menuId: result.rows[0].id },
+        eventKey: `menu-create:${result.rows[0].id}`,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
     if (req.promotionActor) {
       await logActivity(pool, {
         type: 'MENU_PROMOTION_CONFIGURED',
@@ -239,6 +372,7 @@ router.post('/', upload.single('image'), async (req, res) => {
         meta: { menu_id: result.rows[0].id, ...promotion, price: basePrice },
       });
     }
+    await invalidateCacheGroups(['menus', 'public-menus', 'menu-list', 'inventory-dashboard']);
     const [menu] = await addInventoryMatchFields(result.rows);
     res.status(201).json(serializeMenu(menu));
   } catch (err) {
@@ -263,6 +397,11 @@ router.put('/:id', upload.single('image'), async (req, res) => {
     if (!await authorizePromotionEditor(req, res)) {
       await removeMenuImage(uploadedImageUrl);
       return;
+    }
+    const servingConfigurations = await parseAndValidateServingConfigurations(req.body);
+    if (servingConfigurations.error) {
+      await removeMenuImage(uploadedImageUrl);
+      return res.status(400).json({ error: servingConfigurations.error });
     }
     const existingResult = await pool.query(
       'SELECT price, promotion_enabled, promotion_discount_type, promotion_discount_value, promotion_discount_percent, promotion_starts_at, promotion_ends_at FROM public.menus WHERE id = $1',
@@ -309,12 +448,18 @@ router.put('/:id', upload.single('image'), async (req, res) => {
           website_extra_fee=$10, promotion_enabled=$11, promotion_discount_type=$12,
           promotion_discount_value=$13, promotion_discount_percent=$14,
           promotion_starts_at=$15, promotion_ends_at=$16, bottle_volume_ml=$17,
-          inventory_item_id=$18, updated_at=NOW()
-      WHERE id=$19
+          inventory_item_id=$18, shot_inventory_item_id=$19, shot_volume_ml=$20,
+          shot_price=$21, wine_inventory_item_id=$22, wine_glass_volume_ml=$23,
+          wine_glass_price=$24, updated_at=NOW()
+      WHERE id=$25
       RETURNING *, price + COALESCE(website_extra_fee, 0) AS website_price, (CASE WHEN published = true THEN 'live' ELSE 'draft' END) as status
     `;
 
-    const result = await pool.query(query, [
+    const client = await pool.connect();
+    let result;
+    try {
+      await client.query('BEGIN');
+      result = await client.query(query, [
       name, description, basePrice, category, station, isPublished, imageUrl,
       website_published === 'true' || website_published === true,
       website_published === 'true' || website_published === true,
@@ -327,8 +472,32 @@ router.put('/:id', upload.single('image'), async (req, res) => {
       promotion.promotion_ends_at,
       bottleVolumeMl,
       inventoryItemId,
+      servingConfigurations.values.shot_inventory_item_id,
+      servingConfigurations.values.shot_volume_ml,
+      servingConfigurations.values.shot_price,
+      servingConfigurations.values.wine_inventory_item_id,
+      servingConfigurations.values.wine_glass_volume_ml,
+      servingConfigurations.values.wine_glass_price,
       id
-    ]);
+      ]);
+      if (result.rows.length === 0) {
+        await client.query('ROLLBACK');
+        await removeMenuImage(uploadedImageUrl);
+        return res.status(404).json({ error: "Item not found" });
+      }
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['menus', 'public-menus', 'menu-list', 'inventory-dashboard'],
+        payload: { source: 'menu-update', menuId: id },
+        eventKey: `menu-update:${id}:${String(result.rows[0].updated_at || '')}`,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
     if (result.rows.length === 0) {
       await removeMenuImage(uploadedImageUrl);
       return res.status(404).json({ error: "Item not found" });
@@ -342,6 +511,7 @@ router.put('/:id', upload.single('image'), async (req, res) => {
         meta: { menu_id: result.rows[0].id, ...promotion, price: basePrice },
       });
     }
+    await invalidateCacheGroups(['menus', 'public-menus', 'menu-list', 'inventory-dashboard']);
     const [menu] = await addInventoryMatchFields(result.rows);
     res.json(serializeMenu(menu));
   } catch (err) {
@@ -356,7 +526,24 @@ router.delete('/:id', async (req, res) => {
   const { id } = req.params;
   try {
     const result = await pool.query('SELECT image_url FROM public.menus WHERE id = $1', [id]);
-    await pool.query('DELETE FROM public.menus WHERE id = $1', [id]);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM public.menus WHERE id = $1', [id]);
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['menus', 'public-menus', 'menu-list', 'inventory-dashboard'],
+        payload: { source: 'menu-delete', menuId: id },
+        eventKey: `menu-delete:${id}`,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+    await invalidateCacheGroups(['menus', 'public-menus', 'menu-list', 'inventory-dashboard']);
     if (result.rows[0]?.image_url) await removeMenuImage(result.rows[0].image_url);
     res.json({ success: true });
   } catch (err) {
