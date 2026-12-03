@@ -283,6 +283,8 @@ CREATE TABLE IF NOT EXISTS void_requests (
 
 CREATE INDEX IF NOT EXISTS idx_void_requests_order_id ON void_requests (order_id);
 CREATE INDEX IF NOT EXISTS idx_void_requests_status   ON void_requests (status);
+CREATE INDEX IF NOT EXISTS idx_void_requests_status_resolved_order
+  ON void_requests (status, resolved_at, order_id);
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- 5. CASHIER QUEUE

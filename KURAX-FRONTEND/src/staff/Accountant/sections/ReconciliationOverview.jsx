@@ -6,7 +6,6 @@ import {
   WalletCards, XCircle
 } from "lucide-react";
 import { fmt, kampalaDate } from "../utils/helpers";
-import { RevenueChart } from "../../Director/charts";
 import MonthlyFinancialBreakdown from "../../components/MonthlyFinancialBreakdown";
 import API_URL from "../../../config/api";
 
@@ -273,11 +272,6 @@ export default function ReconciliationOverview({
           onSelectedDateChange={setSelectedDay}
         />
       ) : null}
-
-      <Panel className="p-5 sm:p-6">
-        <SectionHeader eyebrow="Revenue flow" title="Revenue flow" detail="Paid orders plus all collected credit payments, including partial and full settlements." />
-        <div className="w-full overflow-hidden"><RevenueChart /></div>
-      </Panel>
 
       <Panel className="p-5 sm:p-6">
         <SectionHeader eyebrow="Priority control" title="Payment reconciliation" detail="System expected against physical count. Variance is physical count minus system expected." action={<span className="text-[9px] font-black uppercase tracking-wider" style={{ color: MAROON }}>Cash controls</span>} />

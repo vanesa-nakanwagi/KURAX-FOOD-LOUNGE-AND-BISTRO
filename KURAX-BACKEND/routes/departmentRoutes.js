@@ -155,7 +155,8 @@ async function menuItemReport(department, from, to) {
             COALESCE(SUM(COALESCE(vr.original_quantity,1)),0) AS voided_quantity
      FROM public.void_requests vr
      WHERE vr.status = 'Approved'
-       AND (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+       AND vr.resolved_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
+       AND vr.resolved_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
        AND EXISTS (
          SELECT 1
          FROM public.${department.table} t
@@ -263,7 +264,8 @@ async function departmentVoidedTotals(department, from, to) {
             COALESCE(SUM(COALESCE(vr.original_quantity,1)),0) AS voided_quantity
      FROM public.void_requests vr
      WHERE vr.status = 'Approved'
-       AND (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+       AND vr.resolved_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
+       AND vr.resolved_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
        AND EXISTS (
          SELECT 1
          FROM public.${department.table} t
@@ -288,14 +290,22 @@ async function departmentVoidedCostReport(department, from, to) {
       ? "UPPER(COALESCE(NULLIF(it.station,''), NULLIF(ii.station,''), '')) IN ('BARMAN','BAR')"
       : "UPPER(COALESCE(NULLIF(it.station,''), NULLIF(ii.station,''), '')) = 'BARISTA'";
   const result = await pool.query(
-    `WITH approved_voids AS (
-       SELECT id, order_id, item_name, resolved_at,
-              ROW_NUMBER() OVER (
-                PARTITION BY order_id, LOWER(BTRIM(item_name))
-                ORDER BY resolved_at, id
-              ) AS void_sequence
+    `WITH report_void_orders AS (
+       SELECT DISTINCT order_id
        FROM public.void_requests
        WHERE status = 'Approved'
+         AND resolved_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
+         AND resolved_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+     ),
+     approved_voids AS (
+       SELECT request.id, request.order_id, request.item_name, request.resolved_at,
+              ROW_NUMBER() OVER (
+                PARTITION BY request.order_id, LOWER(BTRIM(request.item_name))
+                ORDER BY request.resolved_at, request.id
+              ) AS void_sequence
+       FROM public.void_requests request
+       JOIN report_void_orders report_order ON report_order.order_id = request.order_id
+       WHERE request.status = 'Approved'
      ),
      voided_order_items AS (
        SELECT o.id AS order_id,
@@ -307,7 +317,8 @@ async function departmentVoidedCostReport(department, from, to) {
                 PARTITION BY o.id, LOWER(BTRIM(COALESCE(order_items.item->>'name','')))
                 ORDER BY order_items.ordinality
               ) AS item_sequence
-       FROM public.orders o
+       FROM report_void_orders report_order
+       JOIN public.orders o ON o.id = report_order.order_id
        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items,'[]'::jsonb))
          WITH ORDINALITY AS order_items(item, ordinality)
        WHERE COALESCE(jsonb_typeof(order_items.item->'unitStates'),'') <> 'array'
@@ -320,7 +331,8 @@ async function departmentVoidedCostReport(department, from, to) {
               unit_state.value AS unit_state,
               order_items.item->>'name' AS menu_item,
               unit_state.ordinality::int AS item_sequence
-       FROM public.orders o
+       FROM report_void_orders report_order
+       JOIN public.orders o ON o.id = report_order.order_id
        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items,'[]'::jsonb))
          WITH ORDINALITY AS order_items(item, ordinality)
        CROSS JOIN LATERAL jsonb_array_elements(order_items.item->'unitStates')
@@ -346,7 +358,8 @@ async function departmentVoidedCostReport(department, from, to) {
             AND item.item_sequence = request.void_sequence
           )
         )
-       WHERE (request.resolved_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+       WHERE request.resolved_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
+         AND request.resolved_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
          AND EXISTS (
            SELECT 1
            FROM public.${department.table} t
