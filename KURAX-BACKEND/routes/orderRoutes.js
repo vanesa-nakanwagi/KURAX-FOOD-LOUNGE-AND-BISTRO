@@ -388,7 +388,21 @@ router.get('/cashier-history', async (req, res) => {
          cq.credit_phone   AS client_phone,
          cq.credit_pay_by  AS pay_by
        FROM cashier_queue cq
-       WHERE cq.status IN ('Confirmed', 'Rejected')
+       WHERE (
+           cq.status IN ('Confirmed', 'Rejected')
+           OR (
+             cq.method = 'Credit'
+             AND cq.status IN ('PendingManagerApproval', 'Approved')
+             AND EXISTS (
+               SELECT 1
+               FROM jsonb_array_elements(CASE
+                 WHEN jsonb_typeof(cq.payment_details) = 'array' THEN cq.payment_details
+                 ELSE '[]'::jsonb
+               END) AS payment_detail(value)
+               WHERE UPPER(COALESCE(payment_detail.value->>'method', '')) <> 'CREDIT'
+             )
+           )
+         )
          AND COALESCE(cq.business_date, (COALESCE(cq.confirmed_at, cq.created_at) AT TIME ZONE 'Africa/Kampala')::date) = $1::date
          AND cq.shift_cleared = FALSE
        ORDER BY cq.confirmed_at DESC NULLS LAST

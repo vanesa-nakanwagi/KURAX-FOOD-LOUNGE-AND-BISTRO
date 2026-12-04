@@ -13,6 +13,7 @@ import {
 import { useData } from "../../../customer/components/context/DataContext";
 import API_URL from "../../../config/api";
 import { buildCreditChartData, filterCreditsForStaff, summarizeCredits } from "../../../utils/creditSummary";
+import { getRevenueTodayAmount } from "../../../utils/revenueToday";
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 function getTodayLocal() {
@@ -400,9 +401,8 @@ export default function PerformanceDashboard({ theme = "light" }) {
   const revenueTarget = staffTargets.monthly_income_target || monthlyIncomeData?.monthly_target || 0;
 
   const grossToday = useMemo(() => confirmedQueue.reduce((sum, row) => {
-    if (row.status !== "Confirmed") return sum;
     if (formatOrderDate(row.business_date || row.confirmed_at || row.created_at) !== selectedBusinessDate) return sum;
-    return sum + (Number(row.amount) || 0);
+    return sum + getRevenueTodayAmount(row);
   }, 0), [confirmedQueue, selectedBusinessDate]);
 
   const creditsForSelectedDate = useMemo(() => credits.filter(credit =>
