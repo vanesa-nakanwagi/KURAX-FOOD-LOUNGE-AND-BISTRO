@@ -140,8 +140,9 @@ function retryDelayMs(attempts) {
   return Math.min(1000 * 2 ** Math.min(attempts, 6), 300000);
 }
 
-export async function processCacheOutboxOnce() {
-  const workerId = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+// Claims a batch in its own short transaction. The connection is returned to the
+// pool before any further work, so the worker never holds two connections.
+async function claimCacheOutboxEvents(workerId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -167,9 +168,22 @@ export async function processCacheOutboxOnce() {
       [workerId]
     );
     await client.query('COMMIT');
+    return claimed.rows;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function processCacheOutboxOnce() {
+  const workerId = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    const events = await claimCacheOutboxEvents(workerId);
 
     let processed = 0;
-    for (const event of claimed.rows) {
+    for (const event of events) {
       try {
         if (!isRedisReady()) {
           throw new Error('Redis unavailable');
@@ -214,21 +228,25 @@ export async function processCacheOutboxOnce() {
     });
     return processed;
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
     console.error(`[cache-outbox] worker failed: ${error.message}`);
     throw error;
-  } finally {
-    client.release();
   }
 }
 
 let outboxTimer = null;
+let outboxRunning = false;
 
 export function startCacheOutboxWorker(intervalMs = 2000) {
   if (outboxTimer) return outboxTimer;
   const run = () => {
+    // Skip this tick if the previous run has not finished.
+    if (outboxRunning) return;
+    outboxRunning = true;
     processCacheOutboxOnce()
-      .catch((error) => console.error(`[cache-outbox] polling failed: ${error.message}`));
+      .catch((error) => console.error(`[cache-outbox] polling failed: ${error.message}`))
+      .finally(() => {
+        outboxRunning = false;
+      });
   };
   run();
   outboxTimer = setInterval(run, intervalMs);
