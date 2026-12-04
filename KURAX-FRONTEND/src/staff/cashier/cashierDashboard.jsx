@@ -438,6 +438,25 @@ export default function CashierDashboard() {
     )));
   };
 
+  const handlePaymentMethodChange = (index, method) => {
+    if (method !== "Credit") {
+      updatePaymentLine(index, "method", method);
+      return;
+    }
+
+    if (cashierPaymentLines.length > 1
+      && !window.confirm("Credit cannot be split with other payment methods. Replace these lines with one full-balance credit request?")) {
+      return;
+    }
+
+    const creditAmount = Number(cashierAmountDue ?? processingOrder?.amount ?? 0);
+    setCashierPaymentLines([{
+      method: "Credit",
+      amount: String(creditAmount),
+      transaction_id: "",
+    }]);
+  };
+
   const addPaymentLine = () => {
     setCashierPaymentLines((lines) => {
       if (lines.length >= 4 || lines.some((line) => line.method === "Credit")) return lines;
@@ -1340,15 +1359,16 @@ export default function CashierDashboard() {
               <section className="mb-6 space-y-3 rounded-2xl border border-yellow-200 bg-yellow-50/60 p-4">
                 <div>
                   <p className="text-[10px] font-black uppercase tracking-widest text-yellow-900">Payment method · cashier</p>
-                  <p className="mt-1 text-[10px] text-zinc-600">For split payments, allocations must add up exactly to the amount due.</p>
+                  <p className="mt-1 text-[10px] text-zinc-600">
+                    Split allocations must equal the amount due. Select Credit to send the full balance to a manager for approval.
+                  </p>
                 </div>
                 {cashierPaymentLines.map((payment, index) => {
                   const otherMethods = new Set(cashierPaymentLines
                     .filter((_, lineIndex) => lineIndex !== index)
                     .map((line) => line.method));
                   const options = CASHIER_PAYMENT_OPTIONS.filter((option) => (
-                    (option.value !== "Credit" || cashierPaymentLines.length === 1)
-                    && (!otherMethods.has(option.value) || option.value === payment.method)
+                    !otherMethods.has(option.value) || option.value === payment.method
                   ));
                   return (
                     <div key={`payment-${index}`} className="space-y-2 rounded-xl border border-yellow-200 bg-white p-3">
@@ -1357,7 +1377,7 @@ export default function CashierDashboard() {
                           Method
                           <select
                             value={payment.method}
-                            onChange={(event) => updatePaymentLine(index, "method", event.target.value)}
+                            onChange={(event) => handlePaymentMethodChange(index, event.target.value)}
                             className="mt-1 w-full rounded-lg border border-zinc-300 bg-white p-2 text-xs font-bold text-zinc-900"
                           >
                             <option value="">Select</option>
