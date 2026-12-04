@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+
+process.env.DATABASE_URL = 'postgres://test:test@127.0.0.1:65432/menu_profitability_test';
+process.env.JWT_SECRET = 'menu-profitability-route-test-secret';
+const [{ default: pool }, { default: reportRoutes }, { createSessionToken }] = await Promise.all([
+  import('../db.js'),
+  import('../routes/reportRoutes.js'),
+  import('../middleware/sessionTokens.js'),
+]);
+
+const accountant = { id: 91, name: 'Report Accountant', role: 'ACCOUNTANT', is_active: true };
+
+async function withServer(app, callback) {
+  const server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    return await callback(`http://127.0.0.1:${server.address().port}`);
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+test('menu profitability includes sales with empty split-payment mirrors', async () => {
+  const calls = [];
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    calls.push(sql);
+    if (sql.includes('SELECT id, name, role, is_active FROM public.staff')) {
+      return { rows: [accountant] };
+    }
+    if (sql.includes('AS quantity_sold') && sql.includes('FROM public.orders o')) {
+      return {
+        rows: [{
+          menu_name: 'Chicken Burger',
+          category: 'Fast Foods',
+          quantity_sold: '1',
+          gross_sales: '25000',
+          net_sales: '25000',
+          discounts: '0',
+          menu_discounts: '0',
+          special_discounts: '0',
+          is_recipe_based: false,
+        }],
+      };
+    }
+    return { rows: [] };
+  };
+
+  try {
+    const app = express();
+    app.use('/api/reports', reportRoutes);
+    const token = createSessionToken({ ...accountant, scope: 'restaurant' });
+
+    await withServer(app, async (url) => {
+      const response = await fetch(`${url}/api/reports/menu-profitability?startDate=2026-12-01&endDate=2026-12-04`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.equal(result.rows[0].menu_name, 'Chicken Burger');
+      assert.equal(result.rows[0].quantity_sold, 1);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+
+  const salesQuery = calls.find(sql => sql.includes('AS quantity_sold') && sql.includes('FROM public.orders o'));
+  const directCostQuery = calls.find(sql => sql.includes('WITH sold_lines AS'));
+  for (const query of [salesQuery, directCostQuery]) {
+    assert.ok(query);
+    assert.match(query, /mirror\.original_order_ids @> jsonb_build_array\(o\.id\)/);
+    assert.match(query, /jsonb_array_length\(mirror\.items\) > 0/);
+    assert.doesNotMatch(query, /original_order_ids::text LIKE/);
+  }
+});

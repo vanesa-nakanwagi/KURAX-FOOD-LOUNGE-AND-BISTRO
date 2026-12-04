@@ -6,6 +6,7 @@ import {
   orderItemNetAmountSql,
   orderItemPayableAmountSql,
 } from '../helpers/orderItemSalesAmounts.js';
+import { hasNoPopulatedPaymentMirror } from '../helpers/monthlyFinancials.js';
 import {
   buildMenuProfitabilityRow,
   buildMenuProfitabilitySummary,
@@ -124,11 +125,7 @@ async function getSalesRows(startDate, endDate, category, menuName, search) {
         COALESCE(item->>'_rowPaid', 'false') = 'true'
         OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true)
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM public.orders o2
-        WHERE o2.original_order_ids IS NOT NULL
-          AND o2.original_order_ids::text LIKE '%' || o.id::text || '%'
-      )
+      AND ${hasNoPopulatedPaymentMirror('o')}
       AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
       AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
       AND (
@@ -234,11 +231,7 @@ async function getCogsRows(startDate, endDate, menuName, category, salesRows = [
              COALESCE(item->>'_rowPaid', 'false') = 'true'
              OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true)
            )
-           AND NOT EXISTS (
-             SELECT 1 FROM public.orders o2
-             WHERE o2.original_order_ids IS NOT NULL
-               AND o2.original_order_ids::text LIKE '%' || o.id::text || '%'
-           )
+           AND ${hasNoPopulatedPaymentMirror('o')}
            AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
            AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
            AND (
@@ -484,11 +477,7 @@ router.get('/discount-audit', async (req, res) => {
          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) order_items(item)
          WHERE (COALESCE(item->>'_rowPaid', 'false') = 'true'
                 OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true))
-           AND NOT EXISTS (
-             SELECT 1 FROM public.orders o2
-             WHERE o2.original_order_ids IS NOT NULL
-               AND o2.original_order_ids::text LIKE '%' || o.id::text || '%'
-           )
+           AND ${hasNoPopulatedPaymentMirror('o')}
            AND (COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at)
                  AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date`,
         [startDate, endDate]
