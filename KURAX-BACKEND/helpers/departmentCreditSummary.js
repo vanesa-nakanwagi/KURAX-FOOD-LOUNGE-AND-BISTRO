@@ -62,7 +62,7 @@ export function excludeCreditPortions(summary, creditPortionAmount) {
 
   for (const key of ['total_sales', 'total_order_value', 'payable_amount', 'outstanding_balance']) {
     if (result[key] == null) continue;
-    result[key] = Math.max(0, (Number(result[key]) || 0) - creditAmount);
+    result[key] = Math.max(0, Math.round((Number(result[key]) || 0) - creditAmount));
   }
 
   return result;
@@ -75,13 +75,13 @@ export function subtractDepartmentCreditPortions(rows, amountKey, {
 } = {}) {
   const adjustedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
     ...row,
-    [amountKey]: Math.max(0, Number(row[amountKey]) || 0),
+    [amountKey]: Math.round(Math.max(0, Number(row[amountKey]) || 0)),
   }));
   const amounts = new Map(Object.entries(amountByItem).map(([label, amount]) => [
     String(label).trim().toLowerCase(),
-    Math.max(0, Number(amount) || 0),
+    Math.round(Math.max(0, Number(amount) || 0)),
   ]));
-  let unallocated = Math.max(0, Number(unallocatedAmount) || 0);
+  let unallocated = Math.round(Math.max(0, Number(unallocatedAmount) || 0));
 
   if (labelKey) {
     for (const row of adjustedRows) {
@@ -97,15 +97,26 @@ export function subtractDepartmentCreditPortions(rows, amountKey, {
 
   for (const amount of amounts.values()) unallocated += amount;
   const totalAvailable = adjustedRows.reduce((total, row) => total + row[amountKey], 0);
-  let remaining = Math.min(unallocated, totalAvailable);
-  adjustedRows.forEach((row, index) => {
-    if (remaining <= 0 || totalAvailable <= 0) return;
-    const reduction = index === adjustedRows.length - 1
-      ? remaining
-      : Math.min(row[amountKey], unallocated * row[amountKey] / totalAvailable);
-    row[amountKey] = Math.max(0, row[amountKey] - reduction);
-    remaining -= reduction;
-  });
+  const totalReduction = Math.min(unallocated, totalAvailable);
+  if (totalReduction > 0 && totalAvailable > 0) {
+    const allocations = adjustedRows.map((row, index) => {
+      const exact = totalReduction * row[amountKey] / totalAvailable;
+      const reduction = Math.min(row[amountKey], Math.floor(exact));
+      return { index, reduction, remainder: exact - reduction };
+    });
+    let remaining = totalReduction - allocations.reduce((total, item) => total + item.reduction, 0);
+    const remainderOrder = [...allocations].sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+    for (const allocation of remainderOrder) {
+      if (remaining <= 0) break;
+      if (allocation.reduction >= adjustedRows[allocation.index][amountKey]) continue;
+      allocation.reduction += 1;
+      remaining -= 1;
+    }
+    for (const allocation of allocations) {
+      const row = adjustedRows[allocation.index];
+      row[amountKey] = Math.max(0, row[amountKey] - allocation.reduction);
+    }
+  }
 
   return adjustedRows;
 }

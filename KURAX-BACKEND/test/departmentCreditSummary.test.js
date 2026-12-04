@@ -22,6 +22,22 @@ test('department credit allocation splits a table credit by credited item value'
   assert.equal(kitchen.amount_paid + bar.amount_paid, credit.amount_paid);
 });
 
+test('department credit sales remain whole UGX after proportional adjustments', () => {
+  const adjusted = excludeCreditPortions({
+    total_sales: 82195.122,
+    total_order_value: 82195.122,
+    payable_amount: 82195.122,
+    outstanding_balance: 82195.122,
+  }, 20000);
+
+  assert.deepEqual(adjusted, {
+    total_sales: 62195,
+    total_order_value: 62195,
+    payable_amount: 62195,
+    outstanding_balance: 62195,
+  });
+});
+
 test('department credit summary separates partial, settled, and outstanding balances', () => {
   const summary = summarizeDepartmentCredits([
     { amount: 100, amount_paid: 0 },
@@ -130,6 +146,16 @@ test('unallocated credit balances are distributed without making report rows neg
   ], 'total_sales', { unallocatedAmount: 50000 });
 
   assert.deepEqual(rows.map(row => row.total_sales), [75000, 75000]);
+});
+
+test('unallocated credit deductions round to whole UGX and reconcile across rows', () => {
+  const rows = subtractDepartmentCreditPortions([
+    { staff_name: 'Waiter A', total_sales: 100.4 },
+    { staff_name: 'Waiter B', total_sales: 100.4 },
+  ], 'total_sales', { unallocatedAmount: 50.8 });
+
+  assert.deepEqual(rows.map(row => row.total_sales), [74, 75]);
+  assert.equal(rows.reduce((total, row) => total + row.total_sales, 0), 149);
 });
 
 test('partial credit settlement does not mark the item fully paid', () => {

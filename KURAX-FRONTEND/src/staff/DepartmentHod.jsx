@@ -43,7 +43,7 @@ function datesForMonth(month) {
 }
 
 function money(value) {
-  return `UGX ${Number(value || 0).toLocaleString()}`;
+  return `UGX ${Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
 function salesAfterWaivedComps(sales, waivedComps) {
@@ -347,6 +347,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       const totals = fullReport.main_totals || departments.reduce((result, department) => ({
         total_orders: result.total_orders + Number(department.total_orders || 0),
         total_sales: result.total_sales + Number(department.total_sales || 0),
+        outstanding_credit_balance: result.outstanding_credit_balance + Number(department.outstanding_credit_balance || 0),
         complimentary_quantity: result.complimentary_quantity + Number(department.complimentary_quantity || 0),
         fully_waived_quantity: result.fully_waived_quantity + Number(department.fully_waived_quantity || 0),
         partially_waived_quantity: result.partially_waived_quantity + Number(department.partially_waived_quantity || 0),
@@ -365,7 +366,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
         waste: result.waste + Number(department.waste || 0),
         amount_collected: result.amount_collected + Number(department.amount_collected || 0),
         outstanding_balance: result.outstanding_balance + Number(department.outstanding_balance || 0),
-      }), { total_orders: 0, total_sales: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_collected_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, outstanding_balance: 0 });
+      }), { total_orders: 0, total_sales: 0, outstanding_credit_balance: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_collected_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, outstanding_balance: 0 });
       const staffPerformance = departments.flatMap(department => (department.staff_performance || []).map(person => [
         department.label,
         String(person.worker_role || '').replaceAll('_', ' '),
@@ -398,6 +399,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
           rows: [
             ['Orders', totals.total_orders],
             ['Total order value', money(totals.total_order_value ?? totals.total_sales)],
+            ['Outstanding credit balance (all departments)', money(totals.outstanding_credit_balance)],
             ['Sales less waived comps', money(salesAfterWaivedComps(totals.total_sales, totals.complimentary_waived_amount))],
             ['Complimentary quantity', totals.complimentary_quantity],
             ['Fully waived quantity', totals.fully_waived_quantity],
@@ -469,6 +471,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       const summarySheet = [
         ['KURAX DEPARTMENT SALES REPORT'],
         ['Period', fullReport.from, 'to', fullReport.to],
+        ['Outstanding credit balance (all departments) (UGX)', Number(fullReport.main_totals?.outstanding_credit_balance || 0)],
         [],
         ['Department', 'Orders', 'Sales (UGX)', 'Sales less waived comps (UGX)', 'Comp qty', 'Fully waived qty', 'Partially waived qty', 'Comp waived (UGX)', 'Comp collected (UGX)', 'Voided sales value (UGX)', 'Voided quantity', 'Voided COGS (UGX)', 'Voided COGS items to review', 'Collected (UGX)', 'Outstanding (UGX)'],
         ...departmentRows.map(row => [
@@ -743,7 +746,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
             </p>
           )}
           {isManagement && (
-            <div className="mb-4 grid gap-3 sm:grid-cols-2">
+            <div className="mb-4 grid gap-3 sm:grid-cols-3">
               <article className="rounded-xl border border-rose-200 bg-rose-50 p-4">
                 <p className="text-xs font-bold uppercase tracking-wider text-rose-700">Voided COGS</p>
                 <p className="mt-2 text-xl font-black text-rose-900">{money(departments.reduce((total, row) => total + Number(row.voided_cogs || 0), 0))}</p>
@@ -751,6 +754,10 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               <article className="rounded-xl border border-zinc-200 bg-white p-4">
                 <p className="text-xs font-bold uppercase tracking-wider text-zinc-500">Voided sales value</p>
                 <p className="mt-2 text-xl font-black text-zinc-900">{money(departments.reduce((total, row) => total + Number(row.voided_total || 0), 0))}</p>
+              </article>
+              <article className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+                <p className="text-xs font-bold uppercase tracking-wider text-amber-800">Outstanding credit balance (all departments)</p>
+                <p className="mt-2 text-xl font-black text-amber-950">{money(report?.main_totals?.outstanding_credit_balance ?? report?.outstanding_credit_balance)}</p>
               </article>
             </div>
           )}

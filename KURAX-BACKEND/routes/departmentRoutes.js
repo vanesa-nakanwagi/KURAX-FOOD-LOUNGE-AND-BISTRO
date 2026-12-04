@@ -4,6 +4,7 @@ import { readSessionToken } from '../middleware/sessionTokens.js';
 import {
   allocateDepartmentCreditAmounts,
   excludeCreditPortions,
+  summarizeDepartmentCredits,
   subtractDepartmentCreditPortions,
 } from '../helpers/departmentCreditSummary.js';
 import { syncRoutableStationTickets } from '../helpers/stationOrderTickets.js';
@@ -503,7 +504,13 @@ async function departmentCreditPortions(department, from, to) {
         OR UPPER(COALESCE(source_items.item->>'payment_method','')) LIKE '%CREDIT%'))
   )`;
   const result = await pool.query(
-    `SELECT DISTINCT c.id, c.amount, c.label AS credit_label,
+    `SELECT DISTINCT c.id, c.amount,
+            COALESCE((
+              SELECT SUM(credit_settlement.amount_paid)
+              FROM public.credit_settlements credit_settlement
+              WHERE credit_settlement.credit_id = c.id
+            ), c.amount_paid, 0) AS amount_paid,
+            c.status, c.paid, c.label AS credit_label,
             q.item->>'name' AS credit_item_name, q.is_item AS is_item_credit,
             allocation.department_item_amount, allocation.total_item_amount,
             (q.id IS NULL) AS legacy_credit
@@ -546,6 +553,7 @@ async function departmentCreditPortions(department, from, to) {
       ? credit
       : allocateDepartmentCreditAmounts(credit, credit.department_item_amount, credit.total_item_amount)
   ));
+  const outstandingCreditBalance = summarizeDepartmentCredits(allocatedCredits).outstanding_credit_balance;
   const creditPortionByItem = {};
   let creditPortionAmount = 0;
   let unallocatedCreditPortion = 0;
@@ -566,6 +574,7 @@ async function departmentCreditPortions(department, from, to) {
     credit_portion_by_item: creditPortionByItem,
     credit_portion_amount: creditPortionAmount,
     unallocated_credit_portion: unallocatedCreditPortion,
+    outstanding_credit_balance: outstandingCreditBalance,
   };
 }
 
@@ -1214,6 +1223,7 @@ router.get('/reports/consolidated', async (req, res) => {
         production_voided_items: productionVoidedItems,
         production_voided_quantity: productionVoidedQuantity,
         production_voided_total: productionVoidedTotal,
+        outstanding_credit_balance: creditSummary.outstanding_credit_balance,
         gross_profit: summaryOnly ? null : Number(summary.payable_amount || 0) - inventoryData.cogs,
         menu_items: menuItemsWithVoidedCogs,
         staff_performance: staffPerformanceWithoutCredit.map(person => ({ ...person, worker_role: department.staffRole })),
@@ -1277,11 +1287,14 @@ router.get('/reports/consolidated', async (req, res) => {
       amount_collected: total.amount_collected + Number(row.amount_collected || 0),
       actual_revenue_collected: total.actual_revenue_collected + Number(row.actual_revenue_collected || 0),
       outstanding_balance: total.outstanding_balance + Number(row.outstanding_balance || 0),
-    }), { total_orders: 0, total_sales: 0, total_order_value: 0, payable_amount: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_payable_amount: 0, complimentary_collected_amount: 0, complimentary_outstanding_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, actual_revenue_collected: 0, outstanding_balance: 0 });
+      outstanding_credit_balance: total.outstanding_credit_balance + Number(row.outstanding_credit_balance || 0),
+    }), { total_orders: 0, total_sales: 0, total_order_value: 0, payable_amount: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_payable_amount: 0, complimentary_collected_amount: 0, complimentary_outstanding_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, actual_revenue_collected: 0, outstanding_balance: 0, outstanding_credit_balance: 0 });
+    totals.outstanding_credit_balance = Math.round(totals.outstanding_credit_balance);
     const response = {
       ...range,
-      departments: reports,
-      main_departments: reports,
+      departments: reports.map(({ outstanding_credit_balance, ...department }) => department),
+      main_departments: reports.map(({ outstanding_credit_balance, ...department }) => department),
+      outstanding_credit_balance: totals.outstanding_credit_balance,
       summary_only: summaryOnly,
     };
     if (!summaryOnly) {
