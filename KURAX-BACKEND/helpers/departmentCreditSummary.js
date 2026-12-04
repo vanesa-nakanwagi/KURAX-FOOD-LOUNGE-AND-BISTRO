@@ -56,69 +56,29 @@ export function summarizeDepartmentCredits(credits = []) {
   return summary;
 }
 
-export function excludeCreditPortions(summary, creditPortionAmount) {
+export function normalizeDepartmentSalesSummary(summary, creditPortionAmount) {
   const creditAmount = Math.max(0, Number(creditPortionAmount) || 0);
   const result = { ...summary };
 
-  for (const key of ['total_sales', 'total_order_value', 'payable_amount', 'outstanding_balance']) {
+  for (const key of ['total_sales', 'total_order_value', 'payable_amount']) {
     if (result[key] == null) continue;
-    result[key] = Math.max(0, Math.round((Number(result[key]) || 0) - creditAmount));
+    result[key] = Math.round(Math.max(0, Number(result[key]) || 0));
+  }
+  if (result.outstanding_balance != null) {
+    result.outstanding_balance = Math.max(
+      0,
+      Math.round((Number(result.outstanding_balance) || 0) - creditAmount)
+    );
   }
 
   return result;
 }
 
-export function subtractDepartmentCreditPortions(rows, amountKey, {
-  labelKey = null,
-  amountByItem = {},
-  unallocatedAmount = 0,
-} = {}) {
-  const adjustedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
+export function roundDepartmentSalesRows(rows, amountKey) {
+  return (Array.isArray(rows) ? rows : []).map((row) => ({
     ...row,
     [amountKey]: Math.round(Math.max(0, Number(row[amountKey]) || 0)),
   }));
-  const amounts = new Map(Object.entries(amountByItem).map(([label, amount]) => [
-    String(label).trim().toLowerCase(),
-    Math.round(Math.max(0, Number(amount) || 0)),
-  ]));
-  let unallocated = Math.round(Math.max(0, Number(unallocatedAmount) || 0));
-
-  if (labelKey) {
-    for (const row of adjustedRows) {
-      const label = String(row[labelKey] || '').trim().toLowerCase();
-      const requested = amounts.get(label) || 0;
-      if (!requested) continue;
-      const removed = Math.min(row[amountKey], requested);
-      row[amountKey] -= removed;
-      unallocated += requested - removed;
-      amounts.delete(label);
-    }
-  }
-
-  for (const amount of amounts.values()) unallocated += amount;
-  const totalAvailable = adjustedRows.reduce((total, row) => total + row[amountKey], 0);
-  const totalReduction = Math.min(unallocated, totalAvailable);
-  if (totalReduction > 0 && totalAvailable > 0) {
-    const allocations = adjustedRows.map((row, index) => {
-      const exact = totalReduction * row[amountKey] / totalAvailable;
-      const reduction = Math.min(row[amountKey], Math.floor(exact));
-      return { index, reduction, remainder: exact - reduction };
-    });
-    let remaining = totalReduction - allocations.reduce((total, item) => total + item.reduction, 0);
-    const remainderOrder = [...allocations].sort((a, b) => b.remainder - a.remainder || a.index - b.index);
-    for (const allocation of remainderOrder) {
-      if (remaining <= 0) break;
-      if (allocation.reduction >= adjustedRows[allocation.index][amountKey]) continue;
-      allocation.reduction += 1;
-      remaining -= 1;
-    }
-    for (const allocation of allocations) {
-      const row = adjustedRows[allocation.index];
-      row[amountKey] = Math.max(0, row[amountKey] - allocation.reduction);
-    }
-  }
-
-  return adjustedRows;
 }
 
 export function updateCreditOrderItems(items, { label, amountPaid, fullySettled }) {

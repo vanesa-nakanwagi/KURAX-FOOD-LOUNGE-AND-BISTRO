@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   allocateDepartmentCreditAmounts,
-  excludeCreditPortions,
-  subtractDepartmentCreditPortions,
+  normalizeDepartmentSalesSummary,
+  roundDepartmentSalesRows,
   summarizeDepartmentCredits,
   updateCreditOrderItems,
 } from '../helpers/departmentCreditSummary.js';
@@ -22,8 +22,8 @@ test('department credit allocation splits a table credit by credited item value'
   assert.equal(kitchen.amount_paid + bar.amount_paid, credit.amount_paid);
 });
 
-test('department credit sales remain whole UGX after proportional adjustments', () => {
-  const adjusted = excludeCreditPortions({
+test('department sales retain full values while non-credit outstanding excludes credit', () => {
+  const adjusted = normalizeDepartmentSalesSummary({
     total_sales: 82195.122,
     total_order_value: 82195.122,
     payable_amount: 82195.122,
@@ -31,9 +31,9 @@ test('department credit sales remain whole UGX after proportional adjustments', 
   }, 20000);
 
   assert.deepEqual(adjusted, {
-    total_sales: 62195,
-    total_order_value: 62195,
-    payable_amount: 62195,
+    total_sales: 82195,
+    total_order_value: 82195,
+    payable_amount: 82195,
     outstanding_balance: 62195,
   });
 });
@@ -94,8 +94,8 @@ test('department credit summary counts credits marked settled even if amount_pai
   assert.equal(summary.outstanding_credit_balance, 70);
 });
 
-test('department reports exclude the credit portion and keep non-credit collections', () => {
-  const adjusted = excludeCreditPortions({
+test('department report actual sales remain intact and credit is removed from non-credit outstanding', () => {
+  const adjusted = normalizeDepartmentSalesSummary({
     total_sales: 205000,
     total_order_value: 205000,
     payable_amount: 205000,
@@ -104,16 +104,16 @@ test('department reports exclude the credit portion and keep non-credit collecti
   }, 105000);
 
   assert.deepEqual(adjusted, {
-    total_sales: 100000,
-    total_order_value: 100000,
-    payable_amount: 100000,
+    total_sales: 205000,
+    total_order_value: 205000,
+    payable_amount: 205000,
     amount_collected: 100000,
     outstanding_balance: 0,
   });
 });
 
-test('department reports clamp credit exclusions without making totals negative', () => {
-  const adjusted = excludeCreditPortions({
+test('department sales do not get clamped when credit exceeds outstanding balance', () => {
+  const adjusted = normalizeDepartmentSalesSummary({
     total_sales: 80000,
     total_order_value: 80000,
     payable_amount: 80000,
@@ -121,41 +121,19 @@ test('department reports clamp credit exclusions without making totals negative'
     outstanding_balance: 80000,
   }, 100000);
 
-  assert.equal(adjusted.total_sales, 0);
-  assert.equal(adjusted.payable_amount, 0);
+  assert.equal(adjusted.total_sales, 80000);
+  assert.equal(adjusted.payable_amount, 80000);
   assert.equal(adjusted.outstanding_balance, 0);
   assert.equal(adjusted.amount_collected, 0);
 });
 
-test('department menu rows exclude credit by item while preserving other sales', () => {
-  const rows = subtractDepartmentCreditPortions([
-    { menu_item: 'Burger', sales: 205000 },
-    { menu_item: 'Juice', sales: 20000 },
-  ], 'sales', {
-    labelKey: 'menu_item',
-    amountByItem: { burger: 105000 },
-  });
+test('department sales breakdowns retain gross sales and round to whole UGX', () => {
+  const rows = roundDepartmentSalesRows([
+    { menu_item: 'Burger', sales: 205000.4 },
+    { menu_item: 'Juice', sales: 20000.5 },
+  ], 'sales');
 
-  assert.deepEqual(rows.map(row => row.sales), [100000, 20000]);
-});
-
-test('unallocated credit balances are distributed without making report rows negative', () => {
-  const rows = subtractDepartmentCreditPortions([
-    { staff_name: 'Waiter A', total_sales: 100000 },
-    { staff_name: 'Waiter B', total_sales: 100000 },
-  ], 'total_sales', { unallocatedAmount: 50000 });
-
-  assert.deepEqual(rows.map(row => row.total_sales), [75000, 75000]);
-});
-
-test('unallocated credit deductions round to whole UGX and reconcile across rows', () => {
-  const rows = subtractDepartmentCreditPortions([
-    { staff_name: 'Waiter A', total_sales: 100.4 },
-    { staff_name: 'Waiter B', total_sales: 100.4 },
-  ], 'total_sales', { unallocatedAmount: 50.8 });
-
-  assert.deepEqual(rows.map(row => row.total_sales), [74, 75]);
-  assert.equal(rows.reduce((total, row) => total + row.total_sales, 0), 149);
+  assert.deepEqual(rows.map(row => row.sales), [205000, 20001]);
 });
 
 test('partial credit settlement does not mark the item fully paid', () => {

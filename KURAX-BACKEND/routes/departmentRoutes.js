@@ -3,9 +3,9 @@ import pool from '../db.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import {
   allocateDepartmentCreditAmounts,
-  excludeCreditPortions,
+  normalizeDepartmentSalesSummary,
+  roundDepartmentSalesRows,
   summarizeDepartmentCredits,
-  subtractDepartmentCreditPortions,
 } from '../helpers/departmentCreditSummary.js';
 import { syncRoutableStationTickets } from '../helpers/stationOrderTickets.js';
 import {
@@ -554,26 +554,12 @@ async function departmentCreditPortions(department, from, to) {
       : allocateDepartmentCreditAmounts(credit, credit.department_item_amount, credit.total_item_amount)
   ));
   const outstandingCreditBalance = summarizeDepartmentCredits(allocatedCredits).outstanding_credit_balance;
-  const creditPortionByItem = {};
-  let creditPortionAmount = 0;
-  let unallocatedCreditPortion = 0;
-  for (const credit of allocatedCredits) {
-    const amount = Math.max(0, Number(credit.amount) || 0);
-    if (!amount) continue;
-    creditPortionAmount += amount;
-
-    const isItemCredit = credit.is_item_credit === true
-      || String(credit.is_item_credit).toLowerCase() === 'true';
-    const itemName = String(credit.credit_item_name || (
-      isItemCredit || credit.legacy_credit ? credit.credit_label : ''
-    ) || '').trim().toLowerCase();
-    if (itemName) creditPortionByItem[itemName] = (creditPortionByItem[itemName] || 0) + amount;
-    else unallocatedCreditPortion += amount;
-  }
+  const creditPortionAmount = allocatedCredits.reduce(
+    (total, credit) => total + Math.max(0, Number(credit.amount) || 0),
+    0
+  );
   return {
-    credit_portion_by_item: creditPortionByItem,
     credit_portion_amount: creditPortionAmount,
-    unallocated_credit_portion: unallocatedCreditPortion,
     outstanding_credit_balance: outstandingCreditBalance,
   };
 }
@@ -1172,29 +1158,22 @@ router.get('/reports/consolidated', async (req, res) => {
         departmentVoidedCostReport(department, range.from, range.to),
         productionStaffReport(department, range.from, range.to),
       ]);
-      const summary = excludeCreditPortions(
+      const summary = normalizeDepartmentSalesSummary(
         result.rows[0],
         creditSummary.credit_portion_amount
       );
       const inventoryData = inventory;
-      const menuItemsWithVoidedCogs = subtractDepartmentCreditPortions(
+      const menuItemsWithVoidedCogs = roundDepartmentSalesRows(
         addVoidedCogs(menuItems, voidedCostRows),
-        'sales',
-        {
-          labelKey: 'menu_item',
-          amountByItem: creditSummary.credit_portion_by_item,
-          unallocatedAmount: creditSummary.unallocated_credit_portion,
-        }
+        'sales'
       );
-      const staffPerformanceWithoutCredit = subtractDepartmentCreditPortions(
+      const staffPerformance = roundDepartmentSalesRows(
         performance.rows,
-        'total_sales',
-        { unallocatedAmount: creditSummary.credit_portion_amount }
+        'total_sales'
       );
-      const productionPerformanceWithoutCredit = subtractDepartmentCreditPortions(
+      const productionPerformanceWithFullSales = roundDepartmentSalesRows(
         productionPerformance,
-        'production_value',
-        { unallocatedAmount: creditSummary.credit_portion_amount }
+        'production_value'
       );
       const voidedCogs = voidedCostRows.reduce((total, row) => total + Number(row.voided_cogs || 0), 0);
       const voidedCogsReviewCount = voidedCostRows.reduce((total, row) => total + Number(row.voided_cogs_review_count || 0), 0);
@@ -1226,8 +1205,8 @@ router.get('/reports/consolidated', async (req, res) => {
         outstanding_credit_balance: creditSummary.outstanding_credit_balance,
         gross_profit: summaryOnly ? null : Number(summary.payable_amount || 0) - inventoryData.cogs,
         menu_items: menuItemsWithVoidedCogs,
-        staff_performance: staffPerformanceWithoutCredit.map(person => ({ ...person, worker_role: department.staffRole })),
-        production_performance: productionPerformanceWithoutCredit.map(person => ({ ...person, worker_role: department.staffRole })),
+        staff_performance: staffPerformance.map(person => ({ ...person, worker_role: department.staffRole })),
+        production_performance: productionPerformanceWithFullSales.map(person => ({ ...person, worker_role: department.staffRole })),
       };
     }));
     const [shisha, shishaPerformance] = summaryOnly
@@ -1386,29 +1365,22 @@ router.get('/:department/reports', async (req, res) => {
       departmentVoidedCostReport(department, range.from, range.to),
       productionStaffReport(department, range.from, range.to),
     ]);
-    const departmentSummary = excludeCreditPortions(
+    const departmentSummary = normalizeDepartmentSalesSummary(
       summary.rows[0],
       creditSummary.credit_portion_amount
     );
     const inventoryData = inventory;
-    const menuItemsWithVoidedCogs = subtractDepartmentCreditPortions(
+    const menuItemsWithVoidedCogs = roundDepartmentSalesRows(
       addVoidedCogs(menuItems, voidedCostRows),
-      'sales',
-      {
-        labelKey: 'menu_item',
-        amountByItem: creditSummary.credit_portion_by_item,
-        unallocatedAmount: creditSummary.unallocated_credit_portion,
-      }
+      'sales'
     );
-    const staffPerformanceWithoutCredit = subtractDepartmentCreditPortions(
+    const staffPerformance = roundDepartmentSalesRows(
       performance.rows,
-      'total_sales',
-      { unallocatedAmount: creditSummary.credit_portion_amount }
+      'total_sales'
     );
-    const productionPerformanceWithoutCredit = subtractDepartmentCreditPortions(
+    const productionPerformanceWithFullSales = roundDepartmentSalesRows(
       productionPerformance,
-      'production_value',
-      { unallocatedAmount: creditSummary.credit_portion_amount }
+      'production_value'
     );
     const voidedCogs = voidedCostRows.reduce((total, row) => total + Number(row.voided_cogs || 0), 0);
     const voidedCogsReviewCount = voidedCostRows.reduce((total, row) => total + Number(row.voided_cogs_review_count || 0), 0);
@@ -1442,8 +1414,8 @@ router.get('/:department/reports', async (req, res) => {
       },
       menu_items: menuItemsWithVoidedCogs,
       inventory_usage: inventoryData.inventory_usage,
-      staff_performance: staffPerformanceWithoutCredit,
-      production_performance: productionPerformanceWithoutCredit,
+      staff_performance: staffPerformance,
+      production_performance: productionPerformanceWithFullSales,
     });
   } catch (error) {
     console.error('Department report error:', error.message);
