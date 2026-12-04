@@ -796,26 +796,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               <td className="p-3">{money(departments.reduce((total, row) => total + Number(row.complimentary_waived_amount || 0), 0))}</td>
               <td className="p-3">{money(departments.reduce((total, row) => total + Number(row.complimentary_collected_amount || 0), 0))}</td>
             </tr></tfoot>
-          </table></div> : <>
-            <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[
-              ['Orders', summary.total_orders],
-              ['Total order value', money(summary.total_order_value ?? summary.total_sales)],
-              ['Actual revenue collected', money(summary.actual_revenue_collected ?? summary.amount_collected)],
-              ['Sales less waived comps', money(salesAfterWaivedComps(summary.total_sales, summary.complimentary_waived_amount))],
-              ['Complimentary quantity', summary.complimentary_quantity || 0],
-              ['Fully waived quantity', summary.fully_waived_quantity || 0],
-              ['Partially waived quantity', summary.partially_waived_quantity || 0],
-              ['Complimentary waived value', money(summary.complimentary_waived_amount)],
-              ['Complimentary amount collected', money(summary.complimentary_collected_amount)],
-              ['Voided quantity', summary.voided_quantity || 0],
-              ['Voided sales value', money(summary.voided_total)],
-              ['Voided COGS', money(summary.voided_cogs)],
-              ['Voided COGS items to review', summary.voided_cogs_review_count || 0],
-              ['Production voided items', summary.production_voided_items || 0],
-              ['Production voided quantity / sales value', `${summary.production_voided_quantity || 0} · ${money(summary.production_voided_total)}`],
-              ['Collected', money(summary.amount_collected)],
-              ['Outstanding', money(summary.outstanding_balance)],
-            ].map(([label, value]) => <article key={label} className="rounded-xl border border-zinc-200 bg-white p-4"><p className="text-xs font-bold uppercase tracking-wider text-zinc-500">{label}</p><p className="mt-3 text-2xl font-black">{value}</p></article>)}</div>
+          </table></div> : <section>
             <h3 className="mb-3 text-lg font-black">Claimed production and voided items</h3>
             <div className="mb-6 overflow-x-auto rounded-xl border border-zinc-200 bg-white">
               <table className="w-full min-w-[900px] text-left text-sm">
@@ -825,7 +806,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                 </tbody>
               </table>
             </div>
-          </>}
+          </section>}
         </section>}
         {tab === 'reports' && isManagement && <section className="mt-8">
           <h3 className="mb-2 mt-8 text-lg font-black">Claimed production and voided items by department</h3>
