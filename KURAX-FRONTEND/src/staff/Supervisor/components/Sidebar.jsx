@@ -14,7 +14,7 @@ const DEFAULT_MENU = [
   //{ id: "order",   label: "Take Order",        icon: ClipboardList },
   { id: "order", label: "take order", icon: ClipboardList },
   { id: "status",  label: "order status",      icon: Clock },
-  { id: "history", label: "performance hub",   icon: History },
+  { id: "history", label: "Performance Hub",   icon: History },
   { id: "tables",  label: "manage table",      icon: LayoutGrid },
   { id: "targets", label: "set staff targets", icon: Target },
 ];

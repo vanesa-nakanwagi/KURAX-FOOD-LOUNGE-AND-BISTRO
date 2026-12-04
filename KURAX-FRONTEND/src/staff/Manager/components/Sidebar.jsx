@@ -25,7 +25,7 @@ import LogoutConfirmDialog from "../../components/LogoutConfirmDialog";
 const NAV_ITEMS = [
   { id: "target", label: "Dashboard", short: "Home", icon: LayoutDashboard },
   { id: "order",   label: "Take Order",       short: "Order",   icon: ClipboardList },
-  { id: "history", label: "Manage Orders",     short: "History", icon: History },
+  { id: "history", label: "Performance Hub",   short: "Performance", icon: History },
   { id: "manage",  label: "Manage Table",      short: "Table",   icon: Table },
   { id: "tables",  label: "All Floor",         short: "Floor",   icon: LayoutDashboard },
   { id: "status",  label: "Order Status",      short: "Status",  icon: Clock },
