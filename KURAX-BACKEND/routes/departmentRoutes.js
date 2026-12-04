@@ -3,7 +3,8 @@ import pool from '../db.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import {
   allocateDepartmentCreditAmounts,
-  summarizeDepartmentCredits,
+  excludeCreditPortions,
+  subtractDepartmentCreditPortions,
 } from '../helpers/departmentCreditSummary.js';
 import { syncRoutableStationTickets } from '../helpers/stationOrderTickets.js';
 import {
@@ -478,7 +479,7 @@ async function productionStaffReport(department, from, to) {
   }));
 }
 
-async function departmentCreditReport(department, from, to) {
+async function departmentCreditPortions(department, from, to) {
   const itemFilter = department.paidItemFilter.replaceAll('item->>', 'source_items.item->>');
   const payableItemAmount = orderItemPayableAmountSql('source_items.item');
   const selectedCreditItem = `(
@@ -502,29 +503,8 @@ async function departmentCreditReport(department, from, to) {
         OR UPPER(COALESCE(source_items.item->>'payment_method','')) LIKE '%CREDIT%'))
   )`;
   const result = await pool.query(
-    `SELECT DISTINCT c.id, c.amount,
-            COALESCE((
-              SELECT SUM(cs.amount_paid)
-              FROM public.credit_settlements cs
-              WHERE cs.credit_id = c.id
-           ), NULLIF(c.amount_paid, 0), (
-             SELECT COALESCE(SUM(COALESCE(
-               NULLIF(source_items.item->>'partial_amount_paid','')::numeric,
-               NULLIF(source_items.item->>'paidAmount','')::numeric,
-               0
-             )),0)
-             FROM jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS source_items(item)
-             WHERE (
-               source_items.item->>'creditRequested'='true'
-               OR source_items.item->>'creditApproved'='true'
-               OR UPPER(COALESCE(source_items.item->>'payment_method','')) LIKE '%CREDIT%'
-               OR LOWER(TRIM(COALESCE(source_items.item->>'name',''))) =
-                  LOWER(TRIM(COALESCE(c.label,'')))
-             )
-               AND COALESCE(source_items.item->>'voidProcessed','false') <> 'true'
-               AND UPPER(COALESCE(source_items.item->>'status','')) <> 'VOIDED'
-           ), 0) AS amount_paid,
-            c.paid, c.status,
+    `SELECT DISTINCT c.id, c.amount, c.label AS credit_label,
+            q.item->>'name' AS credit_item_name, q.is_item AS is_item_credit,
             allocation.department_item_amount, allocation.total_item_amount,
             (q.id IS NULL) AS legacy_credit
      FROM public.${department.table} t
@@ -566,7 +546,27 @@ async function departmentCreditReport(department, from, to) {
       ? credit
       : allocateDepartmentCreditAmounts(credit, credit.department_item_amount, credit.total_item_amount)
   ));
-  return summarizeDepartmentCredits(allocatedCredits);
+  const creditPortionByItem = {};
+  let creditPortionAmount = 0;
+  let unallocatedCreditPortion = 0;
+  for (const credit of allocatedCredits) {
+    const amount = Math.max(0, Number(credit.amount) || 0);
+    if (!amount) continue;
+    creditPortionAmount += amount;
+
+    const isItemCredit = credit.is_item_credit === true
+      || String(credit.is_item_credit).toLowerCase() === 'true';
+    const itemName = String(credit.credit_item_name || (
+      isItemCredit || credit.legacy_credit ? credit.credit_label : ''
+    ) || '').trim().toLowerCase();
+    if (itemName) creditPortionByItem[itemName] = (creditPortionByItem[itemName] || 0) + amount;
+    else unallocatedCreditPortion += amount;
+  }
+  return {
+    credit_portion_by_item: creditPortionByItem,
+    credit_portion_amount: creditPortionAmount,
+    unallocated_credit_portion: unallocatedCreditPortion,
+  };
 }
 
 export function departmentPaymentJoin(department) {
@@ -608,14 +608,43 @@ export function departmentPaymentJoin(department) {
               LOWER(TRIM(COALESCE(source_items.item->>'name',''))))
       )
   )`;
+  const creditSettlementPaid = `COALESCE((
+    SELECT SUM(credit_settlement.amount_paid)
+    FROM public.credit_settlements credit_settlement
+    WHERE credit_settlement.credit_id = credit.id
+  ), credit.amount_paid, 0)`;
+  const creditIsSettled = `(
+    COALESCE(credit.paid, false) = true
+    OR LOWER(COALESCE(credit.status,'')) IN ('settled','fullysettled')
+  )`;
+  const creditQueuePaidNow = `COALESCE((
+    SELECT SUM(COALESCE(NULLIF(payment_detail.value->>'amount','')::numeric,0))
+    FROM jsonb_array_elements(CASE
+      WHEN jsonb_typeof(credit_queue.payment_details) = 'array' THEN credit_queue.payment_details
+      ELSE '[]'::jsonb
+    END) AS payment_detail(value)
+    WHERE UPPER(COALESCE(payment_detail.value->>'method','')) <> 'CREDIT'
+  ),0)`;
+  const storedItemCollected = `GREATEST(
+    COALESCE(NULLIF(source_items.item->>'paidAmount','')::numeric,0),
+    COALESCE(NULLIF(source_items.item->>'partial_amount_paid','')::numeric,0),
+    COALESCE(NULLIF(source_items.item->>'amount_paid','')::numeric,0),
+    CASE
+      WHEN COALESCE(source_items.item->>'_rowPaid','false') = 'true'
+        OR COALESCE(source_items.item->>'payment_confirmed','false') = 'true'
+      THEN ${payableItemAmount}
+      ELSE 0
+    END
+  )`;
+  const creditCollectedForItem = `COALESCE(NULLIF(${creditQueuePaidNow},0),
+    CASE WHEN ${creditIsSettled} THEN 0
+      ELSE GREATEST(${storedItemCollected} - ${creditSettlementPaid},0)
+    END)`;
   const creditPaid = `COALESCE((
     SELECT SUM(CASE
       WHEN credit_queue.id IS NOT NULL AND credit_queue.is_item IS NOT TRUE THEN
-        COALESCE((
-          SELECT SUM(credit_settlement.amount_paid)
-          FROM public.credit_settlements credit_settlement
-          WHERE credit_settlement.credit_id = credit.id
-        ), credit.amount_paid, 0) * ${payableItemAmount} / NULLIF((
+        CASE WHEN ${creditQueuePaidNow} > 0 THEN
+          ${creditQueuePaidNow} * ${payableItemAmount} / NULLIF((
           SELECT SUM(${orderItemPayableAmountSql('credit_total_items.item')})
           FROM jsonb_array_elements(COALESCE(o.items,'[]'::jsonb))
             AS credit_total_items(item)
@@ -627,12 +656,10 @@ export function departmentPaymentJoin(department) {
             )
             AND COALESCE(credit_total_items.item->>'voidProcessed','false') <> 'true'
             AND UPPER(COALESCE(credit_total_items.item->>'status','')) <> 'VOIDED'
-        ),0)
-      ELSE COALESCE((
-        SELECT SUM(credit_settlement.amount_paid)
-        FROM public.credit_settlements credit_settlement
-        WHERE credit_settlement.credit_id = credit.id
-      ), credit.amount_paid, 0)
+          ),0)
+        ELSE ${creditCollectedForItem}
+        END
+      ELSE ${creditCollectedForItem}
     END)
     FROM public.credits credit
     LEFT JOIN public.cashier_queue credit_queue ON credit_queue.id = credit.cashier_queue_id
@@ -1131,14 +1158,35 @@ router.get('/reports/consolidated', async (req, res) => {
         summaryOnly
           ? Promise.resolve({})
           : inventoryReport(department.station, range.from, range.to),
-        departmentCreditReport(department, range.from, range.to),
+        departmentCreditPortions(department, range.from, range.to),
         departmentVoidedTotals(department, range.from, range.to),
         departmentVoidedCostReport(department, range.from, range.to),
         productionStaffReport(department, range.from, range.to),
       ]);
-      const summary = result.rows[0];
+      const summary = excludeCreditPortions(
+        result.rows[0],
+        creditSummary.credit_portion_amount
+      );
       const inventoryData = inventory;
-      const menuItemsWithVoidedCogs = addVoidedCogs(menuItems, voidedCostRows);
+      const menuItemsWithVoidedCogs = subtractDepartmentCreditPortions(
+        addVoidedCogs(menuItems, voidedCostRows),
+        'sales',
+        {
+          labelKey: 'menu_item',
+          amountByItem: creditSummary.credit_portion_by_item,
+          unallocatedAmount: creditSummary.unallocated_credit_portion,
+        }
+      );
+      const staffPerformanceWithoutCredit = subtractDepartmentCreditPortions(
+        performance.rows,
+        'total_sales',
+        { unallocatedAmount: creditSummary.credit_portion_amount }
+      );
+      const productionPerformanceWithoutCredit = subtractDepartmentCreditPortions(
+        productionPerformance,
+        'production_value',
+        { unallocatedAmount: creditSummary.credit_portion_amount }
+      );
       const voidedCogs = voidedCostRows.reduce((total, row) => total + Number(row.voided_cogs || 0), 0);
       const voidedCogsReviewCount = voidedCostRows.reduce((total, row) => total + Number(row.voided_cogs_review_count || 0), 0);
       const productionVoidedItems = productionPerformance.reduce((total, person) => total + person.voided_items, 0);
@@ -1160,7 +1208,6 @@ router.get('/reports/consolidated', async (req, res) => {
         complimentary_collected_amount: Number(summary.complimentary_collected_amount || 0),
         complimentary_outstanding_amount: Number(summary.complimentary_outstanding_amount || 0),
         ...inventoryData,
-        ...creditSummary,
         ...voidedTotals,
         voided_cogs: voidedCogs,
         voided_cogs_review_count: voidedCogsReviewCount,
@@ -1169,8 +1216,8 @@ router.get('/reports/consolidated', async (req, res) => {
         production_voided_total: productionVoidedTotal,
         gross_profit: summaryOnly ? null : Number(summary.payable_amount || 0) - inventoryData.cogs,
         menu_items: menuItemsWithVoidedCogs,
-        staff_performance: performance.rows.map(person => ({ ...person, worker_role: department.staffRole })),
-        production_performance: productionPerformance.map(person => ({ ...person, worker_role: department.staffRole })),
+        staff_performance: staffPerformanceWithoutCredit.map(person => ({ ...person, worker_role: department.staffRole })),
+        production_performance: productionPerformanceWithoutCredit.map(person => ({ ...person, worker_role: department.staffRole })),
       };
     }));
     const [shisha, shishaPerformance] = summaryOnly
@@ -1230,14 +1277,7 @@ router.get('/reports/consolidated', async (req, res) => {
       amount_collected: total.amount_collected + Number(row.amount_collected || 0),
       actual_revenue_collected: total.actual_revenue_collected + Number(row.actual_revenue_collected || 0),
       outstanding_balance: total.outstanding_balance + Number(row.outstanding_balance || 0),
-      partially_paid_credit_count: total.partially_paid_credit_count + Number(row.partially_paid_credit_count || 0),
-      partially_paid_credit_amount: total.partially_paid_credit_amount + Number(row.partially_paid_credit_amount || 0),
-      partially_paid_credit_balance: total.partially_paid_credit_balance + Number(row.partially_paid_credit_balance || 0),
-      settled_credit_count: total.settled_credit_count + Number(row.settled_credit_count || 0),
-      settled_credit_amount: total.settled_credit_amount + Number(row.settled_credit_amount || 0),
-      outstanding_credit_count: total.outstanding_credit_count + Number(row.outstanding_credit_count || 0),
-      outstanding_credit_balance: total.outstanding_credit_balance + Number(row.outstanding_credit_balance || 0),
-    }), { total_orders: 0, total_sales: 0, total_order_value: 0, payable_amount: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_payable_amount: 0, complimentary_collected_amount: 0, complimentary_outstanding_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, actual_revenue_collected: 0, outstanding_balance: 0, partially_paid_credit_count: 0, partially_paid_credit_amount: 0, partially_paid_credit_balance: 0, settled_credit_count: 0, settled_credit_amount: 0, outstanding_credit_count: 0, outstanding_credit_balance: 0 });
+    }), { total_orders: 0, total_sales: 0, total_order_value: 0, payable_amount: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_payable_amount: 0, complimentary_collected_amount: 0, complimentary_outstanding_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, actual_revenue_collected: 0, outstanding_balance: 0 });
     const response = {
       ...range,
       departments: reports,
@@ -1328,14 +1368,35 @@ router.get('/:department/reports', async (req, res) => {
       ),
       menuItemReport(department, range.from, range.to),
       inventoryReport(department.station, range.from, range.to),
-      departmentCreditReport(department, range.from, range.to),
+      departmentCreditPortions(department, range.from, range.to),
       departmentVoidedTotals(department, range.from, range.to),
       departmentVoidedCostReport(department, range.from, range.to),
       productionStaffReport(department, range.from, range.to),
     ]);
-    const departmentSummary = summary.rows[0];
+    const departmentSummary = excludeCreditPortions(
+      summary.rows[0],
+      creditSummary.credit_portion_amount
+    );
     const inventoryData = inventory;
-    const menuItemsWithVoidedCogs = addVoidedCogs(menuItems, voidedCostRows);
+    const menuItemsWithVoidedCogs = subtractDepartmentCreditPortions(
+      addVoidedCogs(menuItems, voidedCostRows),
+      'sales',
+      {
+        labelKey: 'menu_item',
+        amountByItem: creditSummary.credit_portion_by_item,
+        unallocatedAmount: creditSummary.unallocated_credit_portion,
+      }
+    );
+    const staffPerformanceWithoutCredit = subtractDepartmentCreditPortions(
+      performance.rows,
+      'total_sales',
+      { unallocatedAmount: creditSummary.credit_portion_amount }
+    );
+    const productionPerformanceWithoutCredit = subtractDepartmentCreditPortions(
+      productionPerformance,
+      'production_value',
+      { unallocatedAmount: creditSummary.credit_portion_amount }
+    );
     const voidedCogs = voidedCostRows.reduce((total, row) => total + Number(row.voided_cogs || 0), 0);
     const voidedCogsReviewCount = voidedCostRows.reduce((total, row) => total + Number(row.voided_cogs_review_count || 0), 0);
     const productionVoidedItems = productionPerformance.reduce((total, person) => total + person.voided_items, 0);
@@ -1358,7 +1419,6 @@ router.get('/:department/reports', async (req, res) => {
         complimentary_collected_amount: Number(departmentSummary.complimentary_collected_amount || 0),
         complimentary_outstanding_amount: Number(departmentSummary.complimentary_outstanding_amount || 0),
         ...inventoryData,
-        ...creditSummary,
         ...voidedTotals,
         voided_cogs: voidedCogs,
         voided_cogs_review_count: voidedCogsReviewCount,
@@ -1369,8 +1429,8 @@ router.get('/:department/reports', async (req, res) => {
       },
       menu_items: menuItemsWithVoidedCogs,
       inventory_usage: inventoryData.inventory_usage,
-      staff_performance: performance.rows,
-      production_performance: productionPerformance,
+      staff_performance: staffPerformanceWithoutCredit,
+      production_performance: productionPerformanceWithoutCredit,
     });
   } catch (error) {
     console.error('Department report error:', error.message);

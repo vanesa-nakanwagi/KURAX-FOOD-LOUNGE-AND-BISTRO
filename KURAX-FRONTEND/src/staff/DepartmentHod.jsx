@@ -365,13 +365,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
         waste: result.waste + Number(department.waste || 0),
         amount_collected: result.amount_collected + Number(department.amount_collected || 0),
         outstanding_balance: result.outstanding_balance + Number(department.outstanding_balance || 0),
-        partially_paid_credit_count: result.partially_paid_credit_count + Number(department.partially_paid_credit_count || 0),
-        partially_paid_credit_amount: result.partially_paid_credit_amount + Number(department.partially_paid_credit_amount || 0),
-        settled_credit_count: result.settled_credit_count + Number(department.settled_credit_count || 0),
-        settled_credit_amount: result.settled_credit_amount + Number(department.settled_credit_amount || 0),
-        outstanding_credit_count: result.outstanding_credit_count + Number(department.outstanding_credit_count || 0),
-        outstanding_credit_balance: result.outstanding_credit_balance + Number(department.outstanding_credit_balance || 0),
-      }), { total_orders: 0, total_sales: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_collected_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, outstanding_balance: 0, partially_paid_credit_count: 0, partially_paid_credit_amount: 0, settled_credit_count: 0, settled_credit_amount: 0, outstanding_credit_count: 0, outstanding_credit_balance: 0 });
+      }), { total_orders: 0, total_sales: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_collected_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, outstanding_balance: 0 });
       const staffPerformance = departments.flatMap(department => (department.staff_performance || []).map(person => [
         department.label,
         String(person.worker_role || '').replaceAll('_', ' '),
@@ -421,17 +415,14 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
             ['Gross profit', money(totals.gross_profit)],
             ['Inventory consumption', money(totals.consumption_value)],
             ['Waste', money(totals.waste)],
-            ['Partially paid credits', money(totals.partially_paid_credit_amount)],
-            ['Settled credits', money(totals.settled_credit_amount)],
-            ['Outstanding credits', money(totals.outstanding_credit_balance)],
           ],
         },
         {
           title: 'Main departments',
-          columns: ['Department', 'Orders', 'Sales', 'Sales less waived comps', 'Comp qty', 'Fully waived qty', 'Partially waived qty', 'Comp waived', 'Comp collected', 'Voided sales value', 'Voided quantity', 'Voided COGS', 'Voided COGS items to review', 'Collected', 'Outstanding', 'Partial credits', 'Settled credits', 'Credit balance'],
+          columns: ['Department', 'Orders', 'Sales', 'Sales less waived comps', 'Comp qty', 'Fully waived qty', 'Partially waived qty', 'Comp waived', 'Comp collected', 'Voided sales value', 'Voided quantity', 'Voided COGS', 'Voided COGS items to review', 'Collected', 'Outstanding'],
           rows: [
-            ...departments.map(department => [department.label, department.total_orders, money(department.total_sales), money(salesAfterWaivedComps(department.total_sales, department.complimentary_waived_amount)), department.complimentary_quantity || 0, department.fully_waived_quantity || 0, department.partially_waived_quantity || 0, money(department.complimentary_waived_amount), money(department.complimentary_collected_amount), money(department.voided_total), department.voided_quantity || 0, money(department.voided_cogs), department.voided_cogs_review_count || 0, money(department.amount_collected), money(department.outstanding_balance), money(department.partially_paid_credit_amount), money(department.settled_credit_amount), money(department.outstanding_credit_balance)]),
-            ['Total main departments', totals.total_orders, money(totals.total_sales), money(salesAfterWaivedComps(totals.total_sales, totals.complimentary_waived_amount)), totals.complimentary_quantity, totals.fully_waived_quantity, totals.partially_waived_quantity, money(totals.complimentary_waived_amount), money(totals.complimentary_collected_amount), money(totals.voided_total), totals.voided_quantity, money(totals.voided_cogs), totals.voided_cogs_review_count, money(totals.amount_collected), money(totals.outstanding_balance), money(totals.partially_paid_credit_amount), money(totals.settled_credit_amount), money(totals.outstanding_credit_balance)],
+            ...departments.map(department => [department.label, department.total_orders, money(department.total_sales), money(salesAfterWaivedComps(department.total_sales, department.complimentary_waived_amount)), department.complimentary_quantity || 0, department.fully_waived_quantity || 0, department.partially_waived_quantity || 0, money(department.complimentary_waived_amount), money(department.complimentary_collected_amount), money(department.voided_total), department.voided_quantity || 0, money(department.voided_cogs), department.voided_cogs_review_count || 0, money(department.amount_collected), money(department.outstanding_balance)]),
+            ['Total main departments', totals.total_orders, money(totals.total_sales), money(salesAfterWaivedComps(totals.total_sales, totals.complimentary_waived_amount)), totals.complimentary_quantity, totals.fully_waived_quantity, totals.partially_waived_quantity, money(totals.complimentary_waived_amount), money(totals.complimentary_collected_amount), money(totals.voided_total), totals.voided_quantity, money(totals.voided_cogs), totals.voided_cogs_review_count, money(totals.amount_collected), money(totals.outstanding_balance)],
           ],
         },
         {
@@ -479,7 +470,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
         ['KURAX DEPARTMENT SALES REPORT'],
         ['Period', fullReport.from, 'to', fullReport.to],
         [],
-        ['Department', 'Orders', 'Sales (UGX)', 'Sales less waived comps (UGX)', 'Comp qty', 'Fully waived qty', 'Partially waived qty', 'Comp waived (UGX)', 'Comp collected (UGX)', 'Voided sales value (UGX)', 'Voided quantity', 'Voided COGS (UGX)', 'Voided COGS items to review', 'Collected (UGX)', 'Outstanding (UGX)', 'Partial credits (UGX)', 'Settled credits (UGX)', 'Credit balance (UGX)'],
+        ['Department', 'Orders', 'Sales (UGX)', 'Sales less waived comps (UGX)', 'Comp qty', 'Fully waived qty', 'Partially waived qty', 'Comp waived (UGX)', 'Comp collected (UGX)', 'Voided sales value (UGX)', 'Voided quantity', 'Voided COGS (UGX)', 'Voided COGS items to review', 'Collected (UGX)', 'Outstanding (UGX)'],
         ...departmentRows.map(row => [
           row.label,
           Number(row.total_orders || 0),
@@ -496,9 +487,6 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
           Number(row.voided_cogs_review_count || 0),
           Number(row.amount_collected || 0),
           Number(row.outstanding_balance || 0),
-          Number(row.partially_paid_credit_amount || 0),
-          Number(row.settled_credit_amount || 0),
-          Number(row.outstanding_credit_balance || 0),
         ]),
       ];
       const menuSheet = [
@@ -774,9 +762,6 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               <th className="p-3">Comp qty</th><th className="p-3">Fully waived qty</th>
               <th className="p-3">Partially waived qty</th><th className="p-3">Comp waived</th>
               <th className="p-3">Comp collected</th>
-              <th className="p-3">Partially paid credits</th>
-              <th className="p-3">Settled credits</th>
-              <th className="p-3">Credit balance</th>
             </tr></thead>
             <tbody>{departments.map(row => <tr key={row.department} className="border-t border-stone-200">
               <td className="p-3 font-bold">{row.label}</td><td className="p-3">{row.total_orders}</td><td className="p-3">{money(row.total_sales)}</td>
@@ -786,9 +771,6 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               <td className="p-3">{row.fully_waived_quantity || 0}</td><td className="p-3">{row.partially_waived_quantity || 0}</td>
               <td className="p-3">{money(row.complimentary_waived_amount)}</td>
               <td className="p-3">{money(row.complimentary_collected_amount)}</td>
-              <td className="p-3">{money(row.partially_paid_credit_amount)}</td>
-              <td className="p-3">{money(row.settled_credit_amount)}</td>
-              <td className="p-3">{money(row.outstanding_credit_balance)}</td>
             </tr>)}</tbody>
             <tfoot className="border-t-2 border-stone-400 bg-stone-100 font-black"><tr>
               <td className="p-3">All departments</td><td className="p-3">{departments.reduce((total, row) => total + Number(row.total_orders || 0), 0)}</td>
@@ -806,9 +788,6 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               <td className="p-3">{departments.reduce((total, row) => total + Number(row.partially_waived_quantity || 0), 0)}</td>
               <td className="p-3">{money(departments.reduce((total, row) => total + Number(row.complimentary_waived_amount || 0), 0))}</td>
               <td className="p-3">{money(departments.reduce((total, row) => total + Number(row.complimentary_collected_amount || 0), 0))}</td>
-              <td className="p-3">{money(departments.reduce((total, row) => total + Number(row.partially_paid_credit_amount || 0), 0))}</td>
-              <td className="p-3">{money(departments.reduce((total, row) => total + Number(row.settled_credit_amount || 0), 0))}</td>
-              <td className="p-3">{money(departments.reduce((total, row) => total + Number(row.outstanding_credit_balance || 0), 0))}</td>
             </tr></tfoot>
           </table></div> : <>
             <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[
@@ -829,9 +808,6 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               ['Production voided quantity / sales value', `${summary.production_voided_quantity || 0} · ${money(summary.production_voided_total)}`],
               ['Collected', money(summary.amount_collected)],
               ['Outstanding', money(summary.outstanding_balance)],
-              ['Partially paid credits', money(summary.partially_paid_credit_amount)],
-              ['Settled credits', money(summary.settled_credit_amount)],
-              ['Outstanding credits', money(summary.outstanding_credit_balance)],
             ].map(([label, value]) => <article key={label} className="rounded-xl border border-zinc-200 bg-white p-4"><p className="text-xs font-bold uppercase tracking-wider text-zinc-500">{label}</p><p className="mt-3 text-2xl font-black">{value}</p></article>)}</div>
             <h3 className="mb-3 text-lg font-black">Claimed production and voided items</h3>
             <div className="mb-6 overflow-x-auto rounded-xl border border-zinc-200 bg-white">

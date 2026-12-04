@@ -56,6 +56,60 @@ export function summarizeDepartmentCredits(credits = []) {
   return summary;
 }
 
+export function excludeCreditPortions(summary, creditPortionAmount) {
+  const creditAmount = Math.max(0, Number(creditPortionAmount) || 0);
+  const result = { ...summary };
+
+  for (const key of ['total_sales', 'total_order_value', 'payable_amount', 'outstanding_balance']) {
+    if (result[key] == null) continue;
+    result[key] = Math.max(0, (Number(result[key]) || 0) - creditAmount);
+  }
+
+  return result;
+}
+
+export function subtractDepartmentCreditPortions(rows, amountKey, {
+  labelKey = null,
+  amountByItem = {},
+  unallocatedAmount = 0,
+} = {}) {
+  const adjustedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
+    ...row,
+    [amountKey]: Math.max(0, Number(row[amountKey]) || 0),
+  }));
+  const amounts = new Map(Object.entries(amountByItem).map(([label, amount]) => [
+    String(label).trim().toLowerCase(),
+    Math.max(0, Number(amount) || 0),
+  ]));
+  let unallocated = Math.max(0, Number(unallocatedAmount) || 0);
+
+  if (labelKey) {
+    for (const row of adjustedRows) {
+      const label = String(row[labelKey] || '').trim().toLowerCase();
+      const requested = amounts.get(label) || 0;
+      if (!requested) continue;
+      const removed = Math.min(row[amountKey], requested);
+      row[amountKey] -= removed;
+      unallocated += requested - removed;
+      amounts.delete(label);
+    }
+  }
+
+  for (const amount of amounts.values()) unallocated += amount;
+  const totalAvailable = adjustedRows.reduce((total, row) => total + row[amountKey], 0);
+  let remaining = Math.min(unallocated, totalAvailable);
+  adjustedRows.forEach((row, index) => {
+    if (remaining <= 0 || totalAvailable <= 0) return;
+    const reduction = index === adjustedRows.length - 1
+      ? remaining
+      : Math.min(row[amountKey], unallocated * row[amountKey] / totalAvailable);
+    row[amountKey] = Math.max(0, row[amountKey] - reduction);
+    remaining -= reduction;
+  });
+
+  return adjustedRows;
+}
+
 export function updateCreditOrderItems(items, { label, amountPaid, fullySettled }) {
   const normalizedLabel = String(label || '').trim().toLowerCase();
   const paid = Math.max(0, Number(amountPaid) || 0);

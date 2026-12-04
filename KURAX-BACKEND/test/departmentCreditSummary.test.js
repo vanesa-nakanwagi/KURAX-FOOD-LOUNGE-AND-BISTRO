@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   allocateDepartmentCreditAmounts,
+  excludeCreditPortions,
+  subtractDepartmentCreditPortions,
   summarizeDepartmentCredits,
   updateCreditOrderItems,
 } from '../helpers/departmentCreditSummary.js';
@@ -74,6 +76,60 @@ test('department credit summary counts credits marked settled even if amount_pai
   assert.equal(summary.partially_paid_credit_count, 1);
   assert.equal(summary.partially_paid_credit_amount, 30);
   assert.equal(summary.outstanding_credit_balance, 70);
+});
+
+test('department reports exclude the credit portion and keep non-credit collections', () => {
+  const adjusted = excludeCreditPortions({
+    total_sales: 205000,
+    total_order_value: 205000,
+    payable_amount: 205000,
+    amount_collected: 100000,
+    outstanding_balance: 105000,
+  }, 105000);
+
+  assert.deepEqual(adjusted, {
+    total_sales: 100000,
+    total_order_value: 100000,
+    payable_amount: 100000,
+    amount_collected: 100000,
+    outstanding_balance: 0,
+  });
+});
+
+test('department reports clamp credit exclusions without making totals negative', () => {
+  const adjusted = excludeCreditPortions({
+    total_sales: 80000,
+    total_order_value: 80000,
+    payable_amount: 80000,
+    amount_collected: 0,
+    outstanding_balance: 80000,
+  }, 100000);
+
+  assert.equal(adjusted.total_sales, 0);
+  assert.equal(adjusted.payable_amount, 0);
+  assert.equal(adjusted.outstanding_balance, 0);
+  assert.equal(adjusted.amount_collected, 0);
+});
+
+test('department menu rows exclude credit by item while preserving other sales', () => {
+  const rows = subtractDepartmentCreditPortions([
+    { menu_item: 'Burger', sales: 205000 },
+    { menu_item: 'Juice', sales: 20000 },
+  ], 'sales', {
+    labelKey: 'menu_item',
+    amountByItem: { burger: 105000 },
+  });
+
+  assert.deepEqual(rows.map(row => row.sales), [100000, 20000]);
+});
+
+test('unallocated credit balances are distributed without making report rows negative', () => {
+  const rows = subtractDepartmentCreditPortions([
+    { staff_name: 'Waiter A', total_sales: 100000 },
+    { staff_name: 'Waiter B', total_sales: 100000 },
+  ], 'total_sales', { unallocatedAmount: 50000 });
+
+  assert.deepEqual(rows.map(row => row.total_sales), [75000, 75000]);
 });
 
 test('partial credit settlement does not mark the item fully paid', () => {
