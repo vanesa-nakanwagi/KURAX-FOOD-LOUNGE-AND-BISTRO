@@ -420,6 +420,7 @@ async function confirmSplitCashierPayment({
   let createdOrderIds = [];
   let tableName = 'WALK-IN';
   let requestedBy = 'Cashier';
+  let amountDue;
   let grossAmountForSummary = 0;
   try {
     await client.query('BEGIN');
@@ -473,7 +474,7 @@ async function confirmSplitCashierPayment({
       priceEntries: manualPourPrices,
       cashier,
     });
-    const amountDue = pourPricing?.amount ?? Number(queue.amount);
+    amountDue = pourPricing?.amount ?? Number(queue.amount);
     grossAmountForSummary = originalBillAmount > 0
       ? originalBillAmount + Number(pourPricing?.amountDelta || 0)
       : amountDue;

@@ -66,13 +66,27 @@ function makeRequestHarness({
       if (sql.includes('FROM public.orders') && sql.includes('FOR UPDATE')) {
         return { rows: [{ ...order }] };
       }
+      if (sql.includes('INSERT INTO public.orders')) {
+        return { rows: [{ id: calls.length }] };
+      }
+      if (sql.includes('INSERT INTO public.journal_entries')) {
+        return { rows: [{ id: calls.length }] };
+      }
+      if (sql.includes('SELECT items FROM public.orders WHERE id = $1')) {
+        return { rows: [{ items: order.items }] };
+      }
       if (sql.includes('UPDATE public.orders SET items')) {
         order.items = JSON.parse(params[0]);
         return { rows: [] };
       }
       if (sql.includes('UPDATE public.cashier_queue')) {
-        queue.method = params[0];
-        queue.status = 'Pending';
+        if (sql.includes("SET status = 'Confirmed'")) {
+          queue.status = 'Confirmed';
+          queue.method = 'Split';
+        } else {
+          queue.method = params[0];
+          queue.status = 'Pending';
+        }
         return { rows: [{ id: queue.id, method: queue.method, amount: queue.amount, status: queue.status }] };
       }
       if (sql.includes('SELECT id FROM public.credits')) return { rows: hasCreditRecord ? [{ id: 8 }] : [] };
@@ -85,6 +99,13 @@ function makeRequestHarness({
     calls.push({ sql, params });
     if (sql.includes('SELECT id, name, role, is_active FROM public.staff')) {
       return { rows: [{ ...actor, is_active: true }] };
+    }
+    if (sql.includes('SELECT staff_name FROM orders')) return { rows: [{ staff_name: order.staff_name }] };
+    if (sql.includes('FROM public.orders') && sql.includes('ANY($1::int[])')) {
+      return { rows: [{ id: order.id, items: order.items }] };
+    }
+    if (sql.includes('FROM public.chart_of_accounts')) {
+      return { rows: [{ code: params[0], name: `Account ${params[0]}` }] };
     }
     if (sql.includes('SELECT * FROM cashier_queue WHERE id = $1')) return { rows: [{ ...queue }] };
     if (sql.includes('FROM public.cashier_queue cq')) return { rows: [{ ...queue }] };
@@ -281,6 +302,30 @@ test('cashier confirmation rejects payment allocations that do not equal the amo
     assert.equal(response.status, 400);
     assert.match(result.error, /must total/);
     assert.equal(calls.some(call => call.sql === 'BEGIN'), false);
+  });
+});
+
+test('cashier split confirmation returns the amount after committing payment', async () => {
+  const { app, queue } = makeRequestHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/cashier-queue/55/confirm`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        payment_lines: [
+          { method: 'Momo-MTN', amount: 10000, transaction_id: '1234' },
+          { method: 'Cash', amount: 5000 },
+        ],
+      }),
+    });
+    const result = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(result.split, true);
+    assert.equal(result.amount, 15000);
+    assert.equal(queue.status, 'Confirmed');
   });
 });
 
