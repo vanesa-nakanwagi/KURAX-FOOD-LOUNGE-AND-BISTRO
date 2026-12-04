@@ -9,13 +9,12 @@ export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = ""
   const { theme } = useTheme();
   const orderableItems = expandMenuServingOptions(items);
   const categories = ["Fast Foods", "Local Foods", "Drinks & Cocktails"];
+  const query = searchQuery.trim().toLowerCase();
 
   const filteredMenus = orderableItems.filter((item) => {
-    const query = searchQuery.toLowerCase();
-    const matchesQuery =
-      item.name.toLowerCase().includes(query) ||
-      (item.category && item.category.toLowerCase().includes(query));
-    const matchesCategory = item.category === activeCategory;
+    const matchesQuery = String(item?.name ?? "").toLowerCase().includes(query)
+      || String(item?.category ?? "").toLowerCase().includes(query);
+    const matchesCategory = Boolean(query) || item.category === activeCategory;
     return matchesQuery && matchesCategory;
   });
 
@@ -69,7 +68,7 @@ export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = ""
         >
           <SearchX size={22} className="text-zinc-400 mb-2 opacity-50" />
           <p className="text-zinc-500 text-[9px] font-black uppercase tracking-wider text-center px-4">
-            No matches in {activeCategory}
+            {query ? `No menu items match "${searchQuery}"` : `No matches in ${activeCategory}`}
           </p>
         </div>
       ) : (

@@ -27,6 +27,7 @@ export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = ""
   const { theme } = useTheme();
   const orderableItems = useMemo(() => expandMenuServingOptions(items), [items]);
   const categories = ["Fast Foods", "Local Foods", "Drinks & Cocktails"];
+  const query = searchQuery.trim().toLowerCase();
 
   // --- DEBUG: collect raw station values from first few items ---
   const stationDebug = useMemo(() => {
@@ -48,8 +49,9 @@ export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = ""
   }, [orderableItems]);
 
   const filteredMenus = orderableItems.filter((item) => {
-    const matchesQuery = String(item?.name ?? "").toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesCategory = getEffectiveCategory(item).toLowerCase() === activeCategory.toLowerCase();
+    const matchesQuery = String(item?.name ?? "").toLowerCase().includes(query)
+      || getEffectiveCategory(item).toLowerCase().includes(query);
+    const matchesCategory = Boolean(query) || getEffectiveCategory(item).toLowerCase() === activeCategory.toLowerCase();
     return matchesQuery && matchesCategory;
   });
 
@@ -87,7 +89,7 @@ export default function StaffOrderMenu({ onAddItem, items = [], searchQuery = ""
         <div className={`py-16 flex flex-col items-center justify-center rounded-2xl border border-dashed ${theme === "dark" ? "bg-zinc-900/30 border-white/5" : "bg-zinc-50 border-black/5"}`}>
           <SearchX size={22} className="text-zinc-400 mb-2 opacity-50" />
           <p className="text-zinc-500 text-[9px] font-black uppercase tracking-wider text-center px-4">
-            No matches in {activeCategory}
+            {query ? `No menu items match "${searchQuery}"` : `No matches in ${activeCategory}`}
           </p>
           {/* DEBUG: Show raw station values */}
           <div className="mt-4 text-[9px] text-zinc-400 max-w-xs text-center break-words">

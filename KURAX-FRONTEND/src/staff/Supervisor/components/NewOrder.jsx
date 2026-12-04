@@ -70,10 +70,14 @@ export default function NewOrder({ preSelectedTable, onClearSelection }) {
   ].filter(Boolean), [orders]);
 
   const activeMenus = useMemo(() => (menus || []).filter(item => {
-    const isLive    = item.status === 'live' || item.published === true || item.published === 't';
-    const itemCat   = item.category?.toLowerCase().trim() || "";
+    if (!item || typeof item !== "object") return false;
+    const isLive = item.status === 'live' || item.published === true || item.published === 't';
+    const itemName = String(item.name ?? "").trim();
+    const itemCategory = String(item.category ?? "").trim().toLowerCase();
     const activeCat = activeCategory?.toLowerCase().trim() || "";
-    return isLive && itemCat === activeCat && item.name.toLowerCase().includes(searchQuery.toLowerCase());
+    const query = searchQuery.trim().toLowerCase();
+    const matchesSearch = itemName.toLowerCase().includes(query) || itemCategory.includes(query);
+    return isLive && itemName && (Boolean(query) || itemCategory === activeCat) && matchesSearch;
   }), [menus, activeCategory, searchQuery]);
 
   // --- 5. HANDLERS ---
@@ -204,13 +208,25 @@ export default function NewOrder({ preSelectedTable, onClearSelection }) {
           <div className="flex items-center gap-3 w-full">
             <div className="relative flex-grow">
               <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500" size={18} />
-              <input 
-                type="text" placeholder="Search menu..." value={searchQuery}
+              <input
+                type="text" aria-label="Search all menu categories" placeholder="Search all menu categories..." value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className={`w-full border-none rounded-2xl py-4 pl-12 pr-4 text-sm font-bold outline-none transition-all ${
+                className={`w-full border-none rounded-2xl py-4 pl-12 pr-12 text-sm font-bold outline-none transition-all ${
                   theme === 'dark' ? 'bg-zinc-900 text-white focus:ring-1 ring-yellow-500/50' : 'bg-zinc-100 text-zinc-900 focus:ring-1 ring-yellow-500'
                 }`}
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear menu search"
+                  onClick={() => setSearchQuery("")}
+                  className={`absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-2 transition-colors ${
+                    theme === 'dark' ? 'text-zinc-400 hover:bg-zinc-800 hover:text-white' : 'text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900'
+                  }`}
+                >
+                  <X size={16} />
+                </button>
+              )}
             </div>
            
 

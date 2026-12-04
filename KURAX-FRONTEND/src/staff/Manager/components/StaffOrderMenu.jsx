@@ -20,12 +20,12 @@ export default function ManagerOrderMenu({
   const { theme } = useTheme();
   const orderableItems = expandMenuServingOptions(items);
   const categories = ["Fast Foods", "Local Foods", "Drinks & Cocktails"];
+  const query = searchQuery.trim().toLowerCase();
 
   const filteredMenus = orderableItems.filter((item) => {
-    const query = searchQuery.toLowerCase();
-    const matchesSearch = item.name.toLowerCase().includes(query) ||
-                         (item.category && item.category.toLowerCase().includes(query));
-    const matchesCategory = item.category === activeCategory;
+    const matchesSearch = String(item?.name ?? "").toLowerCase().includes(query)
+      || String(item?.category ?? "").toLowerCase().includes(query);
+    const matchesCategory = Boolean(query) || item.category === activeCategory;
     
     return matchesSearch && matchesCategory;
   });
@@ -74,7 +74,7 @@ export default function ManagerOrderMenu({
         }`}>
           <SearchX size={32} className="text-zinc-500/20 mb-4" />
           <p className="text-zinc-500 text-[10px] font-black uppercase tracking-widest italic">
-            No items in {activeCategory} match "{searchQuery}"
+            {query ? `No menu items match "${searchQuery}"` : `No items in ${activeCategory} match "${searchQuery}"`}
           </p>
         </div>
       ) : (
