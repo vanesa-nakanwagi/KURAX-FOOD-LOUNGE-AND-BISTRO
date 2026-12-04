@@ -60,14 +60,24 @@ export function normalizeDepartmentSalesSummary(summary, creditPortionAmount) {
   const creditAmount = Math.max(0, Number(creditPortionAmount) || 0);
   const result = { ...summary };
 
-  for (const key of ['total_sales', 'total_order_value', 'payable_amount']) {
+  for (const key of [
+    'total_sales',
+    'total_order_value',
+    'payable_amount',
+    'amount_collected',
+    'actual_revenue_collected',
+  ]) {
     if (result[key] == null) continue;
     result[key] = Math.round(Math.max(0, Number(result[key]) || 0));
   }
-  if (result.outstanding_balance != null) {
+  if (result.payable_amount != null) {
     result.outstanding_balance = Math.max(
       0,
-      Math.round((Number(result.outstanding_balance) || 0) - creditAmount)
+      Math.round(
+        (Number(result.payable_amount) || 0)
+        - (Number(result.amount_collected) || 0)
+        - creditAmount
+      )
     );
   }
 

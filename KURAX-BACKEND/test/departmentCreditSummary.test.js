@@ -100,7 +100,8 @@ test('department report actual sales remain intact and credit is removed from no
     total_order_value: 205000,
     payable_amount: 205000,
     amount_collected: 100000,
-    outstanding_balance: 105000,
+    actual_revenue_collected: 100000,
+    outstanding_balance: 500000,
   }, 105000);
 
   assert.deepEqual(adjusted, {
@@ -108,6 +109,7 @@ test('department report actual sales remain intact and credit is removed from no
     total_order_value: 205000,
     payable_amount: 205000,
     amount_collected: 100000,
+    actual_revenue_collected: 100000,
     outstanding_balance: 0,
   });
 });

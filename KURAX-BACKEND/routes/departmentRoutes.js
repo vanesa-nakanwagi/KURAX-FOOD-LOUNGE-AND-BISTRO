@@ -16,6 +16,11 @@ import {
   orderItemSalesRecognizedSql,
   orderItemUnitPriceSql,
 } from '../helpers/orderItemSalesAmounts.js';
+import {
+  collectedFinancialItemSql,
+  hasNoPopulatedPaymentMirror,
+  recognizedFinancialItemSql,
+} from '../helpers/monthlyFinancials.js';
 import { hashStaffPin } from '../helpers/staffPin.js';
 import { assertPinIsAvailable } from '../helpers/pinUniqueness.js';
 import { ensureTicketWork } from './productionRoutes.js';
@@ -117,38 +122,60 @@ async function inventoryReport(station, from, to) {
   };
 }
 
+function departmentOrderItemsSource(department) {
+  const item = 'order_items.item';
+  return {
+    item,
+    recognizedItem: recognizedFinancialItemSql(item, 'o'),
+    fromWhere: `FROM public.orders o
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items,'[]'::jsonb)) AS order_items(item)
+      WHERE COALESCE(o.business_date, DATE(COALESCE(o.timestamp,o.created_at) AT TIME ZONE 'Africa/Nairobi'))
+          BETWEEN $1::date AND $2::date
+        AND LOWER(COALESCE(o.status,'')) NOT IN ('voided','cancelled')
+        AND ${hasNoPopulatedPaymentMirror('o')}
+        AND LOWER(COALESCE(${item}->>'station','')) <> 'shisha'
+        AND COALESCE(${item}->>'voidProcessed','false') <> 'true'
+        AND UPPER(COALESCE(${item}->>'status','')) <> 'VOIDED'
+        AND ${department.paidItemFilter.replaceAll('item->>', `${item}->>`)}`,
+  };
+}
+
+async function departmentOrderSalesSummary(department, from, to) {
+  const source = departmentOrderItemsSource(department);
+  const grossAmount = orderItemGrossAmountSql(source.item);
+  const payableAmount = orderItemPayableAmountSql(source.item);
+  const collectedAmount = collectedFinancialItemSql(source.item, 'o');
+  const result = await pool.query(
+    `SELECT
+       COUNT(DISTINCT o.id) FILTER (
+         WHERE ${source.recognizedItem} AND ${grossAmount} > 0
+       )::int AS total_orders,
+       COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_sales,
+       COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_order_value,
+       COALESCE(SUM(${payableAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS payable_amount,
+       COALESCE(SUM(${collectedAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS amount_collected,
+       COALESCE(SUM(${collectedAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS actual_revenue_collected
+     ${source.fromWhere}`,
+    [from, to]
+  );
+  return result.rows[0];
+}
+
 async function menuItemReport(department, from, to) {
   const reportItem = 'COALESCE(source_item.item, ticket_items.item)';
   const recognizedItem = orderItemSalesRecognizedSql(reportItem);
   const menuItemAmount = `(${orderItemNetAmountSql(reportItem)}
     + COALESCE(NULLIF((${reportItem})->>'complimentaryWaivedAmount','')::numeric,0))`;
   const complimentaryOriginalAmount = orderItemGrossAmountSql(reportItem);
+  const orderItemsSource = departmentOrderItemsSource(department);
+  const orderItemGrossAmount = orderItemGrossAmountSql(orderItemsSource.item);
   const [salesResult, voidedResult, complimentaryResult] = await Promise.all([pool.query(
-    `SELECT ticket_items.item->>'name' AS menu_item,
-            COALESCE(SUM(${menuItemAmount}),0) AS sales,
-            COALESCE(SUM(COALESCE(NULLIF(ticket_items.item->>'quantity','')::numeric,1)),0) AS quantity
-     FROM public.${department.table} t
-     LEFT JOIN public.orders o ON o.id=t.order_id
-     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t.items,'[]'::jsonb))
-       WITH ORDINALITY AS ticket_items(item, ordinality)
-     LEFT JOIN LATERAL (
-       SELECT order_items.item
-       FROM jsonb_array_elements(COALESCE(o.items,'[]'::jsonb))
-         WITH ORDINALITY AS order_items(item, ordinality)
-       WHERE order_items.ordinality - 1 = COALESCE(
-         NULLIF(ticket_items.item->>'_orderItemIndex','')::int,
-         ticket_items.ordinality - 1
-       )
-       LIMIT 1
-     ) source_item ON true
-     WHERE t.ticket_date BETWEEN $1::date AND $2::date
-       AND ${excludesPaymentMirror('o')}
-       AND COALESCE(ticket_items.item->>'voidProcessed','false') <> 'true'
-       AND UPPER(COALESCE(ticket_items.item->>'status','')) <> 'VOIDED'
-       AND ${approvedVoidExclusion('t.order_id', 'ticket_items.item')}
-       AND ${recognizedItem}
-       AND ${department.paidItemFilter.replaceAll('item->>', `(${reportItem})->>`)}
-     GROUP BY ticket_items.item->>'name'
+    `SELECT ${orderItemsSource.item}->>'name' AS menu_item,
+           COALESCE(SUM(${orderItemGrossAmount}),0) AS sales,
+            COALESCE(SUM(COALESCE(NULLIF(${orderItemsSource.item}->>'quantity','')::numeric,1)),0) AS quantity
+     ${orderItemsSource.fromWhere}
+      AND ${orderItemsSource.recognizedItem}
+     GROUP BY ${orderItemsSource.item}->>'name'
      ORDER BY sales DESC, menu_item`,
     [from, to]
   ), pool.query(
@@ -1089,34 +1116,25 @@ router.get('/reports/consolidated', async (req, res) => {
   const summaryOnly = req.query.summary_only === 'true';
   try {
     const reports = await Promise.all(Object.entries(DEPARTMENTS).map(async ([key, department]) => {
-      const [result, performance, menuItems, inventory, creditSummary, voidedTotals, voidedCostRows, productionPerformance] = await Promise.all([
+      const [result, orderSales, performance, menuItems, inventory, creditSummary, voidedTotals, voidedCostRows, productionPerformance] = await Promise.all([
         pool.query(
-        `SELECT COUNT(*) FILTER (WHERE sales.recognized_items > 0)::int AS total_orders,
-          COUNT(*) FILTER (WHERE sales.recognized_items > 0)::int AS confirmed_orders,
-          COALESCE(SUM(sales.sales_amount),0) AS total_sales,
-          COALESCE(SUM(sales.sales_amount),0) AS total_order_value,
-          COALESCE(SUM(sales.payable_amount),0) AS payable_amount,
-          COALESCE(SUM(sales.complimentary_quantity),0) AS complimentary_quantity,
+        `SELECT COALESCE(SUM(sales.complimentary_quantity),0) AS complimentary_quantity,
           COALESCE(SUM(sales.fully_waived_quantity),0) AS fully_waived_quantity,
           COALESCE(SUM(sales.partially_waived_quantity),0) AS partially_waived_quantity,
           COALESCE(SUM(sales.waived_amount),0) AS complimentary_waived_amount,
           COALESCE(SUM(sales.complimentary_payable_amount),0) AS complimentary_payable_amount,
           COALESCE(SUM(sales.complimentary_collected_amount),0) AS complimentary_collected_amount,
           COALESCE(SUM(GREATEST(sales.complimentary_payable_amount - sales.complimentary_collected_amount,0)),0) AS complimentary_outstanding_amount,
-          COALESCE(SUM(LEAST(sales.payable_amount, paid.collected_amount)),0) AS amount_collected,
-          COALESCE(SUM(LEAST(sales.payable_amount, paid.collected_amount)),0) AS actual_revenue_collected,
-          COALESCE(SUM(GREATEST(sales.payable_amount
-            - LEAST(sales.payable_amount, paid.collected_amount),0)),0) AS outstanding_balance,
           COUNT(*) FILTER (WHERE t.status='Pending')::int AS pending_orders,
           COUNT(*) FILTER (WHERE t.status='Preparing')::int AS preparing_orders,
           COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(t.status,''))) IN ('ready','served','paid','closed'))::int AS completed_orders
          FROM public.${department.table} t LEFT JOIN public.orders o ON o.id=t.order_id
          ${departmentSalesJoin(department)}
-         ${departmentPaymentJoin(department)}
          WHERE t.ticket_date BETWEEN $1::date AND $2::date
            AND ${excludesPaymentMirror('o')}`,
         [range.from, range.to]
         ),
+        departmentOrderSalesSummary(department, range.from, range.to),
         pool.query(
           `SELECT COALESCE(NULLIF(ticket_items.item->>'assignedTo',''), NULLIF(ticket_items.item->>'assigned_to','')) AS staff_name,
             COUNT(*)::int AS items_assigned,
@@ -1159,7 +1177,7 @@ router.get('/reports/consolidated', async (req, res) => {
         productionStaffReport(department, range.from, range.to),
       ]);
       const summary = normalizeDepartmentSalesSummary(
-        result.rows[0],
+        { ...result.rows[0], ...orderSales },
         creditSummary.credit_portion_amount
       );
       const inventoryData = inventory;
@@ -1185,6 +1203,7 @@ router.get('/reports/consolidated', async (req, res) => {
         label: department.label,
         ...summary,
         total_sales: Number(summary.total_sales || 0),
+        confirmed_orders: Number(orderSales.total_orders || 0),
         total_order_value: Number(summary.total_order_value || 0),
         payable_amount: Number(summary.payable_amount || 0),
         actual_revenue_collected: Number(summary.actual_revenue_collected || summary.amount_collected || 0),
@@ -1297,23 +1316,15 @@ router.get('/:department/reports', async (req, res) => {
   if (!range) return undefined;
 
   try {
-    const [summary, performance, menuItems, inventory, creditSummary, voidedTotals, voidedCostRows, productionPerformance] = await Promise.all([
+    const [summary, orderSales, performance, menuItems, inventory, creditSummary, voidedTotals, voidedCostRows, productionPerformance] = await Promise.all([
       pool.query(
-        `SELECT COUNT(*) FILTER (WHERE sales.recognized_items > 0)::int AS total_orders,
-          COALESCE(SUM(sales.sales_amount),0) AS total_sales,
-          COALESCE(SUM(sales.sales_amount),0) AS total_order_value,
-          COALESCE(SUM(sales.payable_amount),0) AS payable_amount,
-          COALESCE(SUM(sales.complimentary_quantity),0) AS complimentary_quantity,
+        `SELECT COALESCE(SUM(sales.complimentary_quantity),0) AS complimentary_quantity,
           COALESCE(SUM(sales.fully_waived_quantity),0) AS fully_waived_quantity,
           COALESCE(SUM(sales.partially_waived_quantity),0) AS partially_waived_quantity,
           COALESCE(SUM(sales.waived_amount),0) AS complimentary_waived_amount,
           COALESCE(SUM(sales.complimentary_payable_amount),0) AS complimentary_payable_amount,
           COALESCE(SUM(sales.complimentary_collected_amount),0) AS complimentary_collected_amount,
           COALESCE(SUM(GREATEST(sales.complimentary_payable_amount - sales.complimentary_collected_amount,0)),0) AS complimentary_outstanding_amount,
-          COALESCE(SUM(LEAST(sales.payable_amount, paid.collected_amount)),0) AS amount_collected,
-          COALESCE(SUM(LEAST(sales.payable_amount, paid.collected_amount)),0) AS actual_revenue_collected,
-          COALESCE(SUM(GREATEST(sales.payable_amount
-            - LEAST(sales.payable_amount, paid.collected_amount),0)),0) AS outstanding_balance,
           COALESCE(SUM(sales.recognized_items),0)::int AS recognized_items,
           COUNT(*) FILTER (WHERE t.status='Pending')::int AS pending_orders,
           COUNT(*) FILTER (WHERE t.status='Preparing')::int AS preparing_orders,
@@ -1321,11 +1332,11 @@ router.get('/:department/reports', async (req, res) => {
          FROM public.${department.table} t
          LEFT JOIN public.orders o ON o.id=t.order_id
          ${departmentSalesJoin(department)}
-         ${departmentPaymentJoin(department)}
          WHERE t.ticket_date BETWEEN $1::date AND $2::date
            AND ${excludesPaymentMirror('o')}`,
         [range.from, range.to]
       ),
+      departmentOrderSalesSummary(department, range.from, range.to),
       pool.query(
         `SELECT COALESCE(NULLIF(ticket_items.item->>'assignedTo',''), NULLIF(ticket_items.item->>'assigned_to','')) AS staff_name,
           COUNT(*)::int AS items_assigned,
@@ -1366,7 +1377,7 @@ router.get('/:department/reports', async (req, res) => {
       productionStaffReport(department, range.from, range.to),
     ]);
     const departmentSummary = normalizeDepartmentSalesSummary(
-      summary.rows[0],
+      { ...summary.rows[0], ...orderSales },
       creditSummary.credit_portion_amount
     );
     const inventoryData = inventory;
