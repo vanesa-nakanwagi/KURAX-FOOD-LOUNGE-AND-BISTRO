@@ -20,7 +20,12 @@ import { readSessionToken } from '../middleware/sessionTokens.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 import { buildCashierReport } from '../helpers/cashierReports.js';
-import { isMomoTransactionIdLastFour, normalizeCashierPaymentLines } from '../helpers/cashierPayments.js';
+import {
+  isMomoTransactionIdLastFour,
+  normalizeCashierCreditSplit,
+  normalizeCashierPaymentLines,
+} from '../helpers/cashierPayments.js';
+import { applyProportionalPartialPayment } from '../helpers/cashierCreditPayments.js';
 import {
   applyCashierPourPrice,
   collectCashierPourTargets,
@@ -321,6 +326,7 @@ async function getSaleRevenueBreakdown(orderIds, {
   amount,
   pourOverrides,
   sourceOrders,
+  includeCreditRequested = false,
   queryable = pool,
 }) {
   const itemTotals = new Map();
@@ -339,7 +345,8 @@ async function getSaleRevenueBreakdown(orderIds, {
       });
     }
     if (!orderItem || orderItem.voidProcessed === true || orderItem.status === 'VOIDED'
-      || orderItem._rowPaid === true || orderItem.creditRequested === true
+      || orderItem._rowPaid === true
+      || (orderItem.creditRequested === true && !includeCreditRequested)
       || String(orderItem.payment_method || '').toUpperCase().includes('CREDIT')) return;
     const station = String(orderItem.station || 'kitchen').trim().toLowerCase();
     const department = ['kitchen', 'food', 'bar', 'barman', 'barista', 'other'].includes(station)
@@ -350,7 +357,7 @@ async function getSaleRevenueBreakdown(orderIds, {
     if (selectedUnitIndex !== null && selectedUnitIndex !== undefined) {
       const state = orderItem.unitStates?.[selectedUnitIndex];
       if (!state || state.paid === true || state.voidProcessed === true
-        || state.voidRequested === true || state.creditRequested === true) return;
+        || state.voidRequested === true || (state.creditRequested === true && !includeCreditRequested)) return;
       itemAmount = Math.max(
         0,
         getOrderItemUnitPayableAmount(orderItem, selectedUnitIndex) - Number(state.paidAmount || 0)
@@ -358,7 +365,7 @@ async function getSaleRevenueBreakdown(orderIds, {
     } else if (Array.isArray(orderItem.unitStates)) {
       itemAmount = orderItem.unitStates.reduce((total, state, unitIndex) => {
         if (!state || state.paid === true || state.voidProcessed === true
-          || state.voidRequested === true || state.creditRequested === true) return total;
+          || state.voidRequested === true || (state.creditRequested === true && !includeCreditRequested)) return total;
         return total + Math.max(
           0,
           getOrderItemUnitPayableAmount(orderItem, unitIndex) - Number(state.paidAmount || 0)
@@ -1326,6 +1333,333 @@ router.patch(
     return res.json({ success: true, queue_id: queueId, method: updatedRequest.method });
   }
 );
+
+router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, res) => {
+  const queueId = Number(req.params.id);
+  const creditInfo = req.body?.credit_info || {};
+  const creditName = typeof creditInfo.name === 'string' ? creditInfo.name.trim() : '';
+  const creditPhone = typeof creditInfo.phone === 'string' ? creditInfo.phone.trim() : '';
+  const creditPayBy = typeof creditInfo.pay_by === 'string' ? creditInfo.pay_by.trim() : '';
+  const cashier = req.cashier;
+
+  if (!Number.isInteger(queueId) || queueId < 1) {
+    return res.status(400).json({ error: 'A valid payment request is required.' });
+  }
+  if (!creditName || !creditPhone) {
+    return res.status(400).json({ error: 'Client name and phone number are required for credit requests.' });
+  }
+
+  const client = await pool.connect();
+  let notificationDetails;
+  let summaryPayments = [];
+  let createdOrderIds = [];
+  try {
+    await client.query('BEGIN');
+    const queueResult = await client.query(
+      'SELECT * FROM public.cashier_queue WHERE id = $1 FOR UPDATE',
+      [queueId]
+    );
+    const queue = queueResult.rows[0];
+    if (!queue) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Payment request not found.' });
+    }
+    if (queue.status === 'PendingManagerApproval' && queue.method === 'Credit') {
+      let existingPayments = queue.payment_details;
+      if (typeof existingPayments === 'string') {
+        try {
+          existingPayments = JSON.parse(existingPayments);
+        } catch {
+          existingPayments = [];
+        }
+      }
+      const incomingPayments = Array.isArray(req.body?.payment_lines) ? req.body.payment_lines : [];
+      const normalizeForCompare = (lines) => lines.map((payment) => ({
+        method: String(payment?.method || '').trim(),
+        amountCents: Math.round(Number(payment?.amount) * 100),
+        transactionId: String(payment?.transaction_id || '').trim(),
+      })).sort((left, right) => left.method.localeCompare(right.method));
+      const samePayments = Array.isArray(existingPayments)
+        && JSON.stringify(normalizeForCompare(existingPayments))
+          === JSON.stringify(normalizeForCompare(incomingPayments));
+      if (!samePayments || queue.credit_name !== creditName || queue.credit_phone !== creditPhone) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: 'This credit request is already with a manager. Return it to the cashier before changing the payment allocation.',
+        });
+      }
+      await client.query('ROLLBACK');
+      const paidNow = existingPayments
+        .filter((payment) => payment.method !== 'Credit')
+        .reduce((total, payment) => total + Number(payment.amount || 0), 0);
+      return res.json({
+        success: true,
+        alreadyForwarded: true,
+        paid_now: paidNow,
+        credit_amount: Number(queue.amount),
+      });
+    }
+    if (queue.status !== 'Pending' || queue.public_order_ref) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'This request is no longer waiting for cashier processing.' });
+    }
+
+    const orderIds = parseOrderIds(queue.order_ids || []);
+    if (!orderIds.length) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'This request is not linked to an editable staff order.' });
+    }
+    const sourceResult = await client.query(
+      `SELECT id, items
+       FROM public.orders
+       WHERE id = ANY($1::int[])
+       ORDER BY id
+       FOR UPDATE`,
+      [orderIds]
+    );
+    const sourceOrders = sourceResult.rows.map((row) => {
+      let items = row.items;
+      if (typeof items === 'string') items = JSON.parse(items || '[]');
+      if (!Array.isArray(items)) throw new Error(`Order #${row.id} has invalid item data.`);
+      return { id: Number(row.id), items };
+    });
+    if (sourceOrders.length !== orderIds.length) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'A source order is no longer available.' });
+    }
+
+    const amountDue = Number(queue.amount);
+    let payments;
+    try {
+      payments = normalizeCashierCreditSplit(req.body?.payment_lines, amountDue);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: error.message });
+    }
+    const paidPayments = payments.filter((payment) => payment.method !== 'Credit');
+    const creditPayment = payments.find((payment) => payment.method === 'Credit');
+    const paidNow = paidPayments.reduce((total, payment) => total + payment.amount, 0);
+    for (const order of sourceOrders) {
+      order.items = order.items.map((item) => {
+        if (!Array.isArray(item?.unitStates)) return item;
+        const unitStates = item.unitStates.map((state) => (
+          state?.creditRequested === true && Number(state.cashierQueueId) === queueId
+            ? {
+              ...state,
+              paymentRequested: true,
+              creditRequested: false,
+              creditApproved: false,
+              creditRejected: false,
+              creditStatus: null,
+              creditRejectionReason: null,
+              cashierQueueId: queueId,
+            }
+            : state
+        ));
+        return { ...item, unitStates };
+      });
+    }
+
+    let partialPayment;
+    try {
+      partialPayment = applyProportionalPartialPayment(sourceOrders, paidNow, {
+        isItem: queue.is_item === true,
+        targetItem: parseQueueItem(queue.item),
+        paymentMethod: paidPayments.length > 1 ? 'Split' : paidPayments[0].method,
+        creditQueueId: queueId,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: error.message });
+    }
+
+    const sourceOrdersById = new Map(sourceOrders.map((order) => [order.id, order.items]));
+    const createdBy = queue.requested_by || cashier.name || 'Staff';
+    for (const payment of paidPayments) {
+      const revenueBreakdown = await getSaleRevenueBreakdown(orderIds, {
+        item: parseQueueItem(queue.item),
+        isItem: queue.is_item,
+        amount: payment.amount,
+        sourceOrders: sourceOrdersById,
+        queryable: client,
+      });
+      const orderResult = await client.query(
+        `INSERT INTO public.orders
+           (original_order_ids, table_name, payment_method, total, status,
+            staff_name, staff_id, payment_confirmed, paid_at, transaction_id,
+            is_archived, created_at, date, business_date)
+         VALUES ($1::jsonb, $2, $3, $4, 'Paid', $5, $6, true, NOW(), $7,
+                 false, NOW(), $8::date, $8::date)
+         RETURNING id`,
+        [
+          JSON.stringify(orderIds),
+          queue.table_name || 'WALK-IN',
+          payment.method.toLowerCase(),
+          payment.amount,
+          createdBy,
+          queue.staff_id || null,
+          payment.transaction_id,
+          req.businessDate,
+        ]
+      );
+      const createdOrderId = Number(orderResult.rows[0].id);
+      createdOrderIds.push(createdOrderId);
+      await createSalesJournalEntry({
+        amount: payment.amount,
+        paymentMethod: payment.method,
+        revenueBreakdown,
+        description: `Cashier partial payment · ${queue.table_name || 'WALK-IN'}`,
+        sourceTransaction: `cashier_queue:${queueId}:payment:${createdOrderId}`,
+        postedBy: cashier.name || 'Cashier',
+        postedByStaffId: cashier.id,
+        entryDate: req.businessDate,
+        queryable: client,
+      });
+    }
+
+    for (const order of partialPayment.orders) {
+      await client.query(
+        'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
+        [JSON.stringify(order.items), order.id]
+      );
+    }
+
+    const paymentDetails = JSON.stringify(payments);
+    const queueUpdate = await client.query(
+      `UPDATE public.cashier_queue
+       SET method = 'Credit', amount = $1, payment_details = $2::jsonb,
+           credit_name = $3, credit_phone = $4, credit_pay_by = $5,
+           status = 'PendingManagerApproval', confirmed_by = $6,
+           confirmed_by_staff_id = $7, confirmed_at = NOW(), business_date = $8::date,
+           updated_at = NOW()
+       WHERE id = $9 AND status = 'Pending'
+       RETURNING id`,
+      [
+        creditPayment.amount,
+        paymentDetails,
+        creditName,
+        creditPhone,
+        creditPayBy || null,
+        cashier.name || 'Cashier',
+        cashier.id,
+        req.businessDate,
+        queueId,
+      ]
+    );
+    if (!queueUpdate.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'This request has already entered cashier processing.' });
+    }
+
+    const creditResult = await client.query(
+      `SELECT id FROM public.credits
+       WHERE cashier_queue_id = $1
+       ORDER BY id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [queueId]
+    );
+    const sourceOrderId = Number(parseQueueItem(queue.item)?._orderId) || orderIds[0];
+    const creditValues = [
+      sourceOrderId,
+      queue.table_name || 'WALK-IN',
+      queue.label || `Credit - ${queue.table_name || 'WALK-IN'}`,
+      creditPayment.amount,
+      creditName,
+      creditPhone,
+      creditPayBy || null,
+      cashier.name || queue.requested_by || 'Staff',
+    ];
+    if (creditResult.rows[0]) {
+      await client.query(
+        `UPDATE public.credits
+         SET order_id = $1, table_name = $2, label = $3, amount = $4,
+             amount_paid = 0, balance = $4, client_name = $5, client_phone = $6,
+             pay_by = $7, waiter_name = $8, requested_by = $8,
+             status = 'PendingManagerApproval', updated_at = NOW()
+         WHERE id = $9`,
+        [...creditValues, creditResult.rows[0].id]
+      );
+    } else {
+      await client.query(
+        `INSERT INTO public.credits
+           (order_id, cashier_queue_id, table_name, label, amount, amount_paid, balance,
+            client_name, client_phone, pay_by, waiter_name, requested_by, status, created_at)
+         VALUES ($1, $2, $3, $4, $5, 0, $5, $6, $7, $8, $9, $9, 'PendingManagerApproval', NOW())`,
+        [
+          sourceOrderId,
+          queueId,
+          queue.table_name || 'WALK-IN',
+          queue.label || `Credit - ${queue.table_name || 'WALK-IN'}`,
+          creditPayment.amount,
+          creditName,
+          creditPhone,
+          creditPayBy || null,
+          cashier.name || queue.requested_by || 'Staff',
+        ]
+      );
+    }
+
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['cashier-queue', 'credits', 'orders', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'cashier-partial-credit-forwarded', queueId, orderIds: createdOrderIds },
+      eventKey: `cashier-partial-credit-forwarded:${queueId}`,
+    });
+    await client.query('COMMIT');
+
+    summaryPayments = paidPayments;
+    notificationDetails = {
+      tableName: queue.table_name || 'WALK-IN',
+      creditAmount: creditPayment.amount,
+      paidNow,
+      clientName: creditName,
+      orderIds,
+      payments,
+    };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Partial credit forwarding failed:', error);
+    return res.status(500).json({ error: 'Failed to record the partial payment and forward the remaining balance.' });
+  } finally {
+    client.release();
+  }
+
+  for (const payment of summaryPayments) {
+    await updateDailySummary({
+      amount: payment.amount,
+      grossAmount: payment.amount,
+      method: payment.method,
+      date: req.businessDate,
+    });
+  }
+  await invalidateCacheGroups([
+    'cashier-queue', 'credits', 'orders', 'daily-summary', 'accountant-today',
+    'monthly-profit', 'accounting-reports', 'historical-summary',
+  ]);
+  await logActivity(pool, 'CREDIT_REQUESTED',
+    `Partial payment of UGX ${Number(notificationDetails.paidNow).toLocaleString()} recorded; UGX ${Number(notificationDetails.creditAmount).toLocaleString()} credit forwarded for ${notificationDetails.tableName}.`,
+    { queue_id: queueId, payments: notificationDetails.payments, new_order_ids: createdOrderIds }
+  );
+  try {
+    await notificationService.sendToRoles(['MANAGER'], {
+      type: 'CREDIT_MANAGER_APPROVAL_REQUEST',
+      title: 'Credit balance needs approval',
+      body: `${notificationDetails.clientName} has a credit balance for ${notificationDetails.tableName} (UGX ${Number(notificationDetails.creditAmount).toLocaleString()}).`,
+      referenceId: queueId,
+      referenceType: 'cashier_queue',
+      link: '/staff/manager',
+    });
+  } catch (error) {
+    console.error('Manager notification failed after partial credit forwarding:', error);
+  }
+
+  return res.json({
+    success: true,
+    paid_now: notificationDetails.paidNow,
+    credit_amount: notificationDetails.creditAmount,
+  });
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /api/cashier-ops/cashier-queue/:id/confirm
@@ -2397,6 +2731,7 @@ router.patch("/credit-approvals/:id/approve", async (req, res) => {
       item: q.item,
       isItem: q.is_item,
       amount: q.amount,
+      includeCreditRequested: true,
     });
     await createSalesJournalEntry({
       amount: q.amount,

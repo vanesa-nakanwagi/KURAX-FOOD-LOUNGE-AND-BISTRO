@@ -5,6 +5,7 @@ import {
   orderItemGrossAmountSql,
   orderItemNetAmountSql,
   orderItemPayableAmountSql,
+  orderItemSalesRecognizedSql,
 } from '../helpers/orderItemSalesAmounts.js';
 import { hasNoPopulatedPaymentMirror } from '../helpers/monthlyFinancials.js';
 import {
@@ -122,7 +123,7 @@ async function getSalesRows(startDate, endDate, category, menuName, search) {
     FROM public.orders o
     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)
     WHERE (
-        COALESCE(item->>'_rowPaid', 'false') = 'true'
+        ${orderItemSalesRecognizedSql('item')}
         OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true)
       )
       AND ${hasNoPopulatedPaymentMirror('o')}
@@ -228,7 +229,7 @@ async function getCogsRows(startDate, endDate, menuName, category, salesRows = [
          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb))
            WITH ORDINALITY AS order_item(item, item_ordinal)
          WHERE (
-             COALESCE(item->>'_rowPaid', 'false') = 'true'
+             ${orderItemSalesRecognizedSql('item')}
              OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true)
            )
            AND ${hasNoPopulatedPaymentMirror('o')}
@@ -475,7 +476,7 @@ router.get('/discount-audit', async (req, res) => {
              THEN COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) ELSE 0 END), 0) AS special_discounts
          FROM public.orders o
          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) order_items(item)
-         WHERE (COALESCE(item->>'_rowPaid', 'false') = 'true'
+         WHERE (${orderItemSalesRecognizedSql('item')}
                 OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true))
            AND ${hasNoPopulatedPaymentMirror('o')}
            AND (COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at)
@@ -506,7 +507,7 @@ router.get('/discount-audit', async (req, res) => {
          FROM public.orders o
          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) order_items(item)
          WHERE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) > 0
-           AND (COALESCE(item->>'_rowPaid', 'false') = 'true'
+           AND (${orderItemSalesRecognizedSql('item')}
                 OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true))
            AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
            AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'

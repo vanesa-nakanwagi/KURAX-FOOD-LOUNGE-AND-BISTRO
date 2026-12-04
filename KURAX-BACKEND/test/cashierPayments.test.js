@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeCashierPaymentLines } from '../helpers/cashierPayments.js';
+import {
+  normalizeCashierCreditSplit,
+  normalizeCashierPaymentLines,
+} from '../helpers/cashierPayments.js';
 
 test('accepts a single cashier-selected method for the exact amount due', () => {
   assert.deepEqual(normalizeCashierPaymentLines([
@@ -56,4 +59,24 @@ test('rejects duplicate methods and non-positive allocations', () => {
   assert.throws(() => normalizeCashierPaymentLines([
     { method: 'Cash', amount: 0 },
   ], 30000), /positive/);
+});
+
+test('accepts a paid-now tender plus the exact remaining credit balance', () => {
+  assert.deepEqual(normalizeCashierCreditSplit([
+    { method: 'Cash', amount: '100000' },
+    { method: 'Credit', amount: '105000' },
+  ], 205000), [
+    { method: 'Cash', amount: 100000, transaction_id: null },
+    { method: 'Credit', amount: 105000, transaction_id: null },
+  ]);
+});
+
+test('rejects credit splits whose paid-now and credit amounts do not total the bill', () => {
+  assert.throws(() => normalizeCashierCreditSplit([
+    { method: 'Cash', amount: 100000 },
+    { method: 'Credit', amount: 104999 },
+  ], 205000), /must total/);
+  assert.throws(() => normalizeCashierCreditSplit([
+    { method: 'Credit', amount: 205000 },
+  ], 205000), /at least one payment method/);
 });

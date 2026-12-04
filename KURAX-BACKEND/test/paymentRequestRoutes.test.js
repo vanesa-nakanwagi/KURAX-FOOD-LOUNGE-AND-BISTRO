@@ -80,7 +80,14 @@ function makeRequestHarness({
         return { rows: [] };
       }
       if (sql.includes('UPDATE public.cashier_queue')) {
-        if (sql.includes("SET status = 'Confirmed'")) {
+        if (sql.includes("SET method = 'Credit', amount = $1")) {
+          queue.method = 'Credit';
+          queue.amount = params[0];
+          queue.payment_details = JSON.parse(params[1]);
+          queue.credit_name = params[2];
+          queue.credit_phone = params[3];
+          queue.status = 'PendingManagerApproval';
+        } else if (sql.includes("SET status = 'Confirmed'")) {
           queue.status = 'Confirmed';
           queue.method = 'Split';
         } else {
@@ -368,5 +375,44 @@ test('a credit request awaiting manager review can be updated and returned to ca
     assert.equal(order.items[0].unitStates[0].paymentRequested, true);
     assert.equal(calls.some(call => call.sql.includes("SET status = 'Cancelled'")), true);
     assert.equal(calls.some(call => call.sql.includes('INSERT INTO public.cashier_queue')), false);
+  });
+});
+
+test('cashier records the paid portion and forwards only the credit balance', async () => {
+  const { app, calls, queue, order } = makeRequestHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const requestUrl = `${url}/api/cashier-ops/cashier-queue/55/forward-credit`;
+    const requestOptions = {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        payment_lines: [
+          { method: 'Cash', amount: 10000 },
+          { method: 'Credit', amount: 5000 },
+        ],
+        credit_info: { name: 'Customer One', phone: '0700000000' },
+      }),
+    };
+    const response = await fetch(requestUrl, requestOptions);
+    const result = await response.json();
+    const retryResponse = await fetch(requestUrl, requestOptions);
+    const retryResult = await retryResponse.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(result.paid_now, 10000);
+    assert.equal(result.credit_amount, 5000);
+    assert.equal(retryResponse.status, 200);
+    assert.equal(retryResult.alreadyForwarded, true);
+    assert.equal(queue.status, 'PendingManagerApproval');
+    assert.equal(queue.amount, 5000);
+    assert.equal(order.items[0].unitStates[0].paidAmount, 10000);
+    assert.equal(order.items[0].unitStates[0].paid, false);
+    assert.equal(order.items[0].unitStates[0].paymentRequested, false);
+    assert.equal(order.items[0].unitStates[0].creditRequested, true);
+    assert.equal(order.items[0].unitStates[0].cashierQueueId, 55);
+    assert.equal(calls.filter(call => call.sql.includes('INSERT INTO public.orders')).length, 1);
+    assert.equal(calls.some(call => call.sql.includes('INSERT INTO public.credits')), true);
   });
 });

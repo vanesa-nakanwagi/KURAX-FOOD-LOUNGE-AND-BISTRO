@@ -433,39 +433,68 @@ export default function CashierDashboard() {
   };
 
   const updatePaymentLine = (index, key, value) => {
-    setCashierPaymentLines((lines) => lines.map((line, lineIndex) => (
-      lineIndex === index ? { ...line, [key]: value } : line
-    )));
+    setCashierPaymentLines((lines) => {
+      const updated = lines.map((line, lineIndex) => (
+        lineIndex === index ? { ...line, [key]: value } : line
+      ));
+      const creditIndex = updated.findIndex((line) => line.method === "Credit");
+      if (creditIndex >= 0 && key === "amount" && index !== creditIndex) {
+        const dueCents = Math.round(Number(cashierAmountDue ?? processingOrder?.amount ?? 0) * 100);
+        const paidCents = updated
+          .filter((line) => line.method && line.method !== "Credit")
+          .reduce((total, line) => total + Math.round(Number(line.amount) * 100), 0);
+        updated[creditIndex] = {
+          ...updated[creditIndex],
+          amount: String(Math.max(0, dueCents - paidCents) / 100),
+        };
+      }
+      return updated;
+    });
   };
 
   const handlePaymentMethodChange = (index, method) => {
-    if (method !== "Credit") {
-      updatePaymentLine(index, "method", method);
-      return;
-    }
-
-    if (cashierPaymentLines.length > 1
-      && !window.confirm("Credit cannot be split with other payment methods. Replace these lines with one full-balance credit request?")) {
-      return;
-    }
-
-    const creditAmount = Number(cashierAmountDue ?? processingOrder?.amount ?? 0);
-    setCashierPaymentLines([{
-      method: "Credit",
-      amount: String(creditAmount),
-      transaction_id: "",
-    }]);
+    setCashierPaymentLines((lines) => {
+      const updated = lines.map((line, lineIndex) => (
+        lineIndex === index ? { ...line, method } : line
+      ));
+      const creditIndex = updated.findIndex((line) => line.method === "Credit");
+      if (creditIndex >= 0) {
+        const dueCents = Math.round(Number(cashierAmountDue ?? processingOrder?.amount ?? 0) * 100);
+        const paidCents = updated
+          .filter((line) => line.method && line.method !== "Credit")
+          .reduce((total, line) => total + Math.round(Number(line.amount) * 100), 0);
+        updated[creditIndex] = {
+          ...updated[creditIndex],
+          amount: String(Math.max(0, dueCents - paidCents) / 100),
+        };
+      }
+      return updated;
+    });
   };
 
   const addPaymentLine = () => {
     setCashierPaymentLines((lines) => {
-      if (lines.length >= 4 || lines.some((line) => line.method === "Credit")) return lines;
+      if (lines.length >= 4) return lines;
       return [...lines, { method: "", amount: "", transaction_id: "" }];
     });
   };
 
   const removePaymentLine = (index) => {
-    setCashierPaymentLines((lines) => lines.filter((_, lineIndex) => lineIndex !== index));
+    setCashierPaymentLines((lines) => {
+      const updated = lines.filter((_, lineIndex) => lineIndex !== index);
+      const creditIndex = updated.findIndex((line) => line.method === "Credit");
+      if (creditIndex >= 0) {
+        const dueCents = Math.round(Number(cashierAmountDue ?? processingOrder?.amount ?? 0) * 100);
+        const paidCents = updated
+          .filter((line) => line.method && line.method !== "Credit")
+          .reduce((total, line) => total + Math.round(Number(line.amount) * 100), 0);
+        updated[creditIndex] = {
+          ...updated[creditIndex],
+          amount: String(Math.max(0, dueCents - paidCents) / 100),
+        };
+      }
+      return updated;
+    });
   };
 
   const handleApplySpecialDiscount = async () => {
@@ -655,12 +684,14 @@ export default function CashierDashboard() {
   };
 
   const handleForwardCredit = async (order) => {
-    if (cashierPaymentLines.length !== 1 || cashierPaymentLines[0]?.method !== "Credit") {
-      alert("Select Credit as the payment method before forwarding for approval.");
+    const creditLine = cashierPaymentLines.find((payment) => payment.method === "Credit");
+    const paidNowLines = cashierPaymentLines.filter((payment) => payment.method !== "Credit");
+    if (!creditLine) {
+      alert("Add a Credit line for the remaining balance before forwarding for approval.");
       return;
     }
     if (!creditAmountMatchesDue) {
-      alert("The credit amount must equal the full amount due.");
+      alert("The paid-now amount and credit balance must equal the amount due.");
       return;
     }
     if (!creditName.trim()) {
@@ -671,7 +702,7 @@ export default function CashierDashboard() {
       alert(" Client phone number is required for credit requests!");
       return;
     }
-    if (!order.amount || order.amount <= 0) {
+    if (!cashierAmountDue || cashierAmountDue <= 0) {
       alert(" Invalid credit amount.");
       return;
     }
@@ -681,6 +712,44 @@ export default function CashierDashboard() {
     }
     setRequestingApproval(true);
     try {
+      if (paidNowLines.length > 0) {
+        const response = await fetch(
+          `${API_URL}/api/cashier-ops/cashier-queue/${order.id}/forward-credit`,
+          {
+            method: "PATCH",
+            headers: cashierAuthHeaders(true),
+            body: JSON.stringify({
+              payment_lines: cashierPaymentLines.map((payment) => ({
+                method: payment.method,
+                amount: Number(payment.amount),
+                transaction_id: String(payment.transaction_id || "").trim() || null,
+              })),
+              credit_info: {
+                name: creditName.trim(),
+                phone: creditPhone.trim(),
+                pay_by: creditPayBy.trim(),
+              },
+            }),
+          }
+        );
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          alert(result.error || "Could not record the payment and forward the remaining balance.");
+          setRequestingApproval(false);
+          return;
+        }
+        await fetchAll();
+        refreshData();
+        setProcessingOrder(null);
+        setRequestingApproval(false);
+        alert(
+          `Partial payment recorded and credit balance forwarded to manager!\n\n`
+          + `Paid now: ${formatFullAmount(result.paid_now ?? paidNowLines.reduce((sum, payment) => sum + Number(payment.amount), 0))}\n`
+          + `Credit requested: ${formatFullAmount(result.credit_amount ?? creditLine.amount)}`
+        );
+        return;
+      }
+
       const methodResponse = await fetch(
         `${API_URL}/api/cashier-ops/payment-requests/${order.id}/payment-method`,
         {
@@ -716,7 +785,7 @@ export default function CashierDashboard() {
         refreshData();
         setProcessingOrder(null);
         setRequestingApproval(false);
-        alert(`Credit request forwarded to manager!\n\nClient: ${creditName.trim()}\nAmount: ${formatFullAmount(order.amount)}`);
+        alert(`Credit request forwarded to manager!\n\nClient: ${creditName.trim()}\nAmount: ${formatFullAmount(creditLine.amount)}`);
         return;
       }
       const error = await res.json();
@@ -856,11 +925,25 @@ export default function CashierDashboard() {
   }, [processingOrder?.id, cashierAmountDue, manualPourItems.length]);
 
   const isCredit = !processingOrder?.is_public_order
-    && cashierPaymentLines.length === 1
-    && cashierPaymentLines[0]?.method === "Credit";
+    && cashierPaymentLines.some((payment) => payment.method === "Credit");
+  const creditPaymentLines = cashierPaymentLines.filter((payment) => payment.method === "Credit");
+  const paymentTotalCents = cashierPaymentLines.reduce((total, payment) => (
+    total + Math.round(Number(payment.amount) * 100)
+  ), 0);
+  const usedPaymentMethods = cashierPaymentLines.map((payment) => payment.method);
   const creditAmountMatchesDue = isCredit
-    && Math.round(Number(cashierPaymentLines[0].amount) * 100)
-      === Math.round(Number(cashierAmountDue || 0) * 100);
+    && creditPaymentLines.length === 1
+    && cashierPaymentLines.length <= 4
+    && new Set(usedPaymentMethods).size === usedPaymentMethods.length
+    && cashierPaymentLines.every((payment) => {
+      const amountCents = Math.round(Number(payment.amount) * 100);
+      if (!Number.isSafeInteger(amountCents) || amountCents <= 0) return false;
+      if (payment.method === "Credit") return true;
+      return ["Cash", "Card", "Momo-MTN", "Momo-Airtel"].includes(payment.method)
+        && (!payment.method.startsWith("Momo-")
+          || /^\d{4}$/.test(String(payment.transaction_id || "").trim()));
+    })
+    && paymentTotalCents === Math.round(Number(cashierAmountDue || 0) * 100);
   const selectedMethod = processingOrder?.is_public_order
     ? processingOrder.method
     : isCredit
@@ -884,10 +967,6 @@ export default function CashierDashboard() {
     && discountPreviewAmount < discountBillAmount
     && discountPreviewAmount <= maximumDiscountAmount
     && specialDiscountReason.trim().length >= 3;
-  const paymentTotalCents = cashierPaymentLines.reduce((total, payment) => (
-    total + Math.round(Number(payment.amount) * 100)
-  ), 0);
-  const usedPaymentMethods = cashierPaymentLines.map((payment) => payment.method);
   const validCashierPayments = cashierPaymentLines.length > 0
     && cashierPaymentLines.length <= 4
     && cashierPaymentLines.every((payment) => {
@@ -1360,7 +1439,7 @@ export default function CashierDashboard() {
                 <div>
                   <p className="text-[10px] font-black uppercase tracking-widest text-yellow-900">Payment method · cashier</p>
                   <p className="mt-1 text-[10px] text-zinc-600">
-                    Split allocations must equal the amount due. Select Credit to send the full balance to a manager for approval.
+                    Enter what is paid now, then add Credit for the remaining balance. The cashier records the payment immediately; a manager reviews only the credit balance.
                   </p>
                 </div>
                 {cashierPaymentLines.map((payment, index) => {
@@ -1446,7 +1525,7 @@ export default function CashierDashboard() {
                 </div>
                 {isCredit && (
                   <p className="rounded-lg bg-purple-50 p-2 text-[10px] font-semibold text-purple-700">
-                    Credit is submitted separately for manager approval and cannot be split with another payment method.
+                    The Credit amount is calculated from the unpaid remainder. If the manager rejects it, the payment already received remains recorded and the balance stays due.
                   </p>
                 )}
               </section>
@@ -1621,7 +1700,7 @@ export default function CashierDashboard() {
                     Client name and phone number are required before forwarding
                   </p>
                   <p className="text-[8px] text-purple-600 text-center mt-1">
-                    Manager approval required · Credit cannot be split with another payment method
+                    Manager approval is required for the remaining credit balance
                   </p>
                 </div>
               </div>

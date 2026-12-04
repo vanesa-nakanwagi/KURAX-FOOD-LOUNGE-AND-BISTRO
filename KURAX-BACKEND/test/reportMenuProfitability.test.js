@@ -73,6 +73,7 @@ test('menu profitability includes sales with empty split-payment mirrors', async
     assert.ok(query);
     assert.match(query, /mirror\.original_order_ids @> jsonb_build_array\(o\.id\)/);
     assert.match(query, /jsonb_array_length\(mirror\.items\) > 0/);
+    assert.match(query, /paidAmount/);
     assert.doesNotMatch(query, /original_order_ids::text LIKE/);
   }
 });
