@@ -18,6 +18,14 @@ function debounce(func, wait) {
   };
 }
 
+const navLinks = [
+  { name: "Home", path: "/" },
+  { name: "Our Offers", path: "/offers" },
+  { name: "Menus", path: "/menus" },
+  { name: "Events", path: "/events" },
+  { name: "Reservations", path: "/reservations" },
+];
+
 export default function TopSection({ searchPlaceholder }) {
   const { cart, setIsCartOpen } = useCart();
   const { scrollY } = useScroll();
@@ -66,10 +74,85 @@ export default function TopSection({ searchPlaceholder }) {
 
   return (
     <>
+      <div className="md:hidden bg-white font-['Outfit']">
+        <div
+          className="max-w-7xl mx-auto flex items-center gap-4 px-6 py-4"
+          onClick={() => navigate("/")}
+        >
+          <img
+            src={logo}
+            alt="Kurax Logo"
+            className="w-14 h-14 shrink-0 rounded-full object-cover border-2 border-yellow-500/30"
+          />
+          <div className="min-w-0">
+            <h1 className="text-xl font-medium tracking-tight text-gray-900">
+              KURAX FOOD LOUNGE &amp; BISTRO
+            </h1>
+            <p className="text-[10px] uppercase tracking-[0.4em] font-bold text-yellow-600">
+              Luxury Dining &amp; Rooftop Vibes
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="md:hidden sticky top-0 z-50 border-b border-gray-100 bg-white font-['Outfit'] shadow-sm">
+        <div className="max-w-7xl mx-auto flex items-center gap-3 px-6 py-2">
+          <div className="relative min-w-0 flex-1">
+            <div className="absolute left-3 top-1/2 -translate-y-1/2 text-yellow-500">
+              <Search size={18} strokeWidth={2} />
+            </div>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={handleSearchChange}
+              onKeyPress={handleKeyPress}
+              placeholder={searchPlaceholder || "Search menus, events..."}
+              className="w-full min-w-0 rounded-full border border-gray-200 bg-white text-sm pl-10 pr-4 py-2.5 text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-yellow-500/30 focus:border-yellow-500 transition-all"
+            />
+          </div>
+          <motion.button
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={() => setIsCartOpen(true)}
+            className="relative h-11 w-11 shrink-0 rounded-full bg-yellow-500 flex items-center justify-center shadow-md hover:bg-yellow-600 transition-all"
+          >
+            <ShoppingCart size={20} className="text-black" />
+            <AnimatePresence>
+              {cart.length > 0 && (
+                <motion.span
+                  initial={{ scale: 0 }}
+                  animate={{ scale: 1 }}
+                  exit={{ scale: 0 }}
+                  className="absolute -top-1 -right-1 bg-black text-yellow-500 text-[10px] font-black min-w-[20px] h-[20px] rounded-full flex items-center justify-center border-2 border-yellow-500"
+                >
+                  {cart.length}
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </motion.button>
+        </div>
+      </div>
+
+      <nav className="md:hidden flex flex-nowrap justify-start items-center gap-2 px-3 py-4 overflow-x-auto no-scrollbar bg-white">
+        {navLinks.map((link) => (
+          <Link
+            key={link.name}
+            to={link.path}
+            className="relative group shrink-0 text-[11px] transition-colors whitespace-nowrap font-medium text-gray-700 hover:text-yellow-600"
+          >
+            {link.name}
+            <span
+              className="absolute -bottom-1 left-0 h-[2px] bg-yellow-500 transition-all duration-200"
+              style={{ width: location.pathname === link.path ? "100%" : "0%" }}
+            />
+          </Link>
+        ))}
+      </nav>
+
       {/* Sticky Header – solid white, no transparency */}
       <motion.header
         style={{ boxShadow: headerShadow }}
-        className="sticky top-0 w-full z-50 bg-white border-b border-gray-100 font-['Outfit']"
+        className="hidden md:block sticky top-0 w-full z-50 bg-white border-b border-gray-100 font-['Outfit']"
       >
         {/* Scroll progress bar */}
         <motion.div
@@ -146,13 +229,7 @@ export default function TopSection({ searchPlaceholder }) {
 
         {/* Navigation links – border line removed */}
         <nav className="flex flex-nowrap justify-start sm:justify-center items-center gap-2 sm:gap-6 py-4 px-3 overflow-x-auto no-scrollbar">
-          {[
-            { name: "Home", path: "/" },
-            { name: "Our Offers", path: "/offers" },
-            { name: "Menus", path: "/menus" },
-            { name: "Events", path: "/events" },
-            { name: "Reservations", path: "/reservations" },
-          ].map((link) => (
+          {navLinks.map((link) => (
             <Link
               key={link.name}
               to={link.path}

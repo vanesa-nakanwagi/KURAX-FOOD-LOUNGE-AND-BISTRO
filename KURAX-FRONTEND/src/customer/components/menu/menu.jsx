@@ -252,26 +252,17 @@ export default function Menu() {
   return (
     /*
       ─── LAYOUT STRATEGY ────────────────────────────────────────────────────────
-      The page is split into two layers:
-
-      1. FIXED HEADER ZONE  — TopSection and the category tabs remain outside the
-                              scrollable content and stay visible.
-
-      2. SCROLLABLE CONTENT — A single <div> with overflow-y-auto that holds the
-                              page header, the menu grid, etc.
-                              Only THIS div scrolls, so window.scrollY stays 0
-                              and the fixed TopSection never disappears.
-
-      The category bar occupies its own row below TopSection, so the content
-      starts beneath both without a measured spacer.
+      Desktop keeps the header and category tabs outside the scrollable content.
+      On mobile the document scrolls normally, allowing the logo, navigation,
+      and category tabs to scroll away while TopSection's search row stays sticky.
       ────────────────────────────────────────────────────────────────────────────
     */
-    <div className="font-['Outfit'] bg-[#f4f3ef] text-zinc-900 h-[100svh] flex flex-col overflow-hidden">
+    <div className="font-['Outfit'] bg-[#f4f3ef] text-zinc-900 min-h-[100svh] md:h-[100svh] flex flex-col overflow-visible md:overflow-hidden">
 
-      {/* ── 1. TOPSECTION (renders its own fixed bar + spacer internally) ── */}
+      {/* ── 1. TOPSECTION ── */}
       <TopSection searchPlaceholder="Search flavors..." />
 
-      {/* ── 2. CATEGORY TABS — fixed strip right below TopSection ── */}
+      {/* ── 2. CATEGORY TABS ── */}
       {!isSearching && (
         <div className="flex-shrink-0 bg-[#f4f3ef]/95 backdrop-blur-xl border-b border-zinc-200 z-40">
           <div className="w-full flex justify-start sm:justify-center overflow-x-auto no-scrollbar">
@@ -300,8 +291,8 @@ export default function Menu() {
         </div>
       )}
 
-      {/* ── 3. SCROLLABLE CONTENT AREA ── */}
-      <div className="flex-1 overflow-y-auto">
+      {/* ── 3. MENU CONTENT ── */}
+      <div className="flex-none md:flex-1 overflow-visible md:overflow-y-auto">
 
         {/* Page header */}
         <header className="max-w-7xl mx-auto px-5 md:px-12 pt-8 pb-4">
