@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import API_URL from "../../../config/api";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
+import OrderBillPreview from "../../components/OrderBillPreview";
 import { filterCreditsForStaff } from "../../../utils/creditSummary";
 import {
   expandOrderItemUnits,
@@ -799,6 +800,7 @@ function OrderCard({
               className="flex-1 py-1.5 sm:py-2.5 border border-yellow-500/40 text-yellow-600 font-black text-[8px] sm:text-[10px] uppercase tracking-widest rounded-lg sm:rounded-xl flex items-center justify-center gap-1 sm:gap-1.5">
               <Plus size={12} strokeWidth={3} /> Add Items
             </button>
+            <OrderBillPreview tableName={order.tableName} items={order.items} theme={theme} />
             {canMarkAllServed && (
               <button onClick={() => onMarkAllServed && onMarkAllServed(order)}
                 className="flex-1 py-1.5 sm:py-2.5 bg-yellow-400 text-black font-black text-[8px] sm:text-[10px] uppercase tracking-widest rounded-lg sm:rounded-xl">

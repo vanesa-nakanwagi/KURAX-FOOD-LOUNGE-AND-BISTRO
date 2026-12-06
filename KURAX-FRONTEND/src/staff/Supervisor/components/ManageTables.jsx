@@ -21,6 +21,7 @@ import {
   isItemReadyForService,
 } from "../../../utils/paymentStatus";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
+import OrderBillPreview from "../../components/OrderBillPreview";
 import {
   expandOrderItemUnits,
   getOrderItemPayableAmount,
@@ -152,6 +153,11 @@ function SupervisorOrderCard({ order, theme, onServeItem, onAddItems, onComplime
             ${isDark ? "bg-white/5 text-zinc-400" : "bg-zinc-50 text-yellow-900"}`}>
           <Utensils size={10} /> {expanded ? "Hide Items" : "View Items"} {expanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
         </button>
+        {!readOnlyDate && (
+          <div className="mt-2 flex justify-center">
+            <OrderBillPreview tableName={order.tableName} items={order.items} theme={theme} />
+          </div>
+        )}
         {onAddItems && !readOnlyDate && (
           <button
             onClick={() => onAddItems(order)}
