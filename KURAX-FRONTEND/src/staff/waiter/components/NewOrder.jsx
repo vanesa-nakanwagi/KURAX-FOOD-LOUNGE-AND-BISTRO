@@ -643,12 +643,13 @@ function CartModal({
                   </div>
                 </div>
                 <div className="px-3 pb-3">
-                  <input
-                    type="text"
+                  <textarea
+                    rows={2}
                     placeholder="Kitchen note (e.g. no onions, extra spicy)..."
                     value={item.note || ""}
                     onChange={(e) => updateNote(item.cartKey || item.id, e.target.value)}
-                    className={`w-full text-xs py-2.5 px-3.5 rounded-xl border bg-transparent outline-none italic transition-all
+                    onFocus={e => e.currentTarget.scrollIntoView({ block: "nearest" })}
+                    className={`w-full min-h-11 resize-y text-xs py-2.5 px-3.5 rounded-xl border bg-transparent outline-none italic transition-all
                       ${isDark
                         ? "border-white/5 focus:border-yellow-500/40 placeholder:text-zinc-600"
                         : "border-black/8 focus:border-yellow-500 placeholder:text-zinc-400"}`}

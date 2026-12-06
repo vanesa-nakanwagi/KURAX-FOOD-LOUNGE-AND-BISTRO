@@ -182,7 +182,7 @@ export default function NewOrder() {
   }), [menus, activeCategory, searchQuery]);
 
   return (
-    <div className={`flex flex-col lg:flex-row h-screen font-[Outfit] overflow-hidden transition-colors duration-500 ${theme === 'dark' ? 'bg-black text-white' : 'bg-gray-50 text-black'}`}>
+    <div className={`flex flex-col lg:flex-row h-[100dvh] font-[Outfit] overflow-hidden transition-colors duration-500 ${theme === 'dark' ? 'bg-black text-white' : 'bg-gray-50 text-black'}`}>
 
       <CartModal 
         isOpen={isCartOpen}
@@ -202,7 +202,7 @@ export default function NewOrder() {
 
       <SuccessOrderModal isOpen={showSuccess} onClose={() => setShowSuccess(false)} theme={theme} />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         <div className={`p-6 border-b ${theme === 'dark' ? 'bg-black/80 border-white/5' : 'bg-white border-black/5'}`}>
           <div className="flex items-center gap-3 mb-6">
             <div className="w-1.5 h-8 bg-yellow-500 rounded-full" />
@@ -275,12 +275,12 @@ function CartModal({
   const searchedTables = activeTables.filter(t => t.toLowerCase().includes(tableSearch.toLowerCase()));
 
   return (
-    <div className="fixed inset-0 z-[300] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-300">
-      <div className={`w-full max-w-2xl h-[90vh] overflow-hidden flex flex-col rounded-[3rem] shadow-2xl transition-all ${
+    <div className="fixed inset-0 z-[300] flex items-center justify-center p-0 sm:p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-300">
+    <div className={`w-full max-w-2xl h-[100dvh] sm:h-[90vh] max-h-[100dvh] overflow-hidden flex flex-col rounded-none sm:rounded-[3rem] shadow-2xl transition-all ${
         theme === 'dark' ? 'bg-zinc-900 border border-white/10 text-white' : 'bg-white text-zinc-900'
       }`}>
         
-        <div className="p-8 border-b border-zinc-500/10 shrink-0">
+        <div className="shrink-0 p-4 sm:p-8 border-b border-zinc-500/10">
           <div className="flex justify-between items-center mb-6">
              <div className="flex items-center gap-4">
                 <h2 className="text-2xl font-black uppercase italic text-yellow-500 tracking-tighter">Current Order</h2>
@@ -312,7 +312,7 @@ function CartModal({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-8 space-y-4 custom-scrollbar">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-8 space-y-4 custom-scrollbar">
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center space-y-4 opacity-20">
                <LayoutGrid className="text-zinc-500" size={64} />
@@ -320,14 +320,14 @@ function CartModal({
             </div>
           ) : (
             cart.map((item) => (
-              <div key={item.id} className={`p-5 rounded-[2.5rem] border ${theme === 'dark' ? 'bg-black/40 border-white/5' : 'bg-zinc-50 border-black/5'}`}>
-                <div className="flex gap-5">
+              <div key={item.id} className={`p-4 sm:p-5 rounded-[2.5rem] border ${theme === 'dark' ? 'bg-black/40 border-white/5' : 'bg-zinc-50 border-black/5'}`}>
+                <div className="flex flex-col sm:flex-row gap-4 sm:gap-5">
                   <img 
                     src={getImageSrc(item.image_url)} 
-                    className="w-20 h-20 rounded-3xl object-cover shadow-lg" alt={item.name} 
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl sm:rounded-3xl object-cover shadow-lg" alt={item.name}
                     onError={(e) => e.target.src = "https://via.placeholder.com/150"}
                   />
-                  <div className="flex-1">
+                  <div className="min-w-0 flex-1">
                     <div className="flex justify-between items-start">
                       <h4 className="font-black uppercase text-base tracking-tight">{item.name}</h4>
                       <button onClick={() => removeFromCart(item.id)} className="text-zinc-400 hover:text-rose-500 transition-colors"><Trash2 size={20} /></button>
@@ -343,21 +343,24 @@ function CartModal({
                         <span className="text-base font-black w-6 text-center">{item.quantity}</span>
                         <button onClick={() => updateQuantity(item.id, 1)} className="p-1 hover:text-yellow-500"><Plus size={16}/></button>
                       </div>
-                      <input 
-                        type="text" placeholder="Add kitchen note..." value={item.note || ""}
-                        onChange={(e) => updateNote(item.id, e.target.value)}
-                        className="flex-1 text-xs py-2 px-4 rounded-xl border bg-transparent outline-none italic border-zinc-500/20 focus:border-yellow-500/50"
-                      />
                     </div>
                   </div>
                 </div>
+                <textarea
+                  rows={2}
+                  placeholder="Add kitchen note..."
+                  value={item.note || ""}
+                  onChange={(e) => updateNote(item.id, e.target.value)}
+                  onFocus={e => e.currentTarget.scrollIntoView({ block: "nearest" })}
+                  className="mt-4 block min-h-11 w-full resize-y text-xs py-2 px-4 rounded-xl border bg-transparent outline-none italic border-zinc-500/20 focus:border-yellow-500/50"
+                />
               </div>
             ))
           )}
         </div>
 
-        <div className={`p-8 border-t ${theme === 'dark' ? 'bg-black/60 border-white/10' : 'bg-zinc-50 border-black/10'}`}>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center mb-8">
+        <div className={`shrink-0 p-4 sm:p-8 border-t ${theme === 'dark' ? 'bg-black/60 border-white/10' : 'bg-zinc-50 border-black/10'}`}>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-8 items-center mb-4 sm:mb-8">
             <div className="w-full">
               <label className="text-[10px] font-black uppercase text-zinc-500 ml-2 mb-2 block">Table Allocation</label>
               <div className={`flex items-center gap-4 px-6 py-5 rounded-2xl border-2 transition-all ${tableName ? 'border-yellow-500 bg-yellow-500/5' : 'border-zinc-500/20'}`}>

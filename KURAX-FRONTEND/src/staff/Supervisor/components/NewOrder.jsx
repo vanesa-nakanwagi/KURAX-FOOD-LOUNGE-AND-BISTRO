@@ -148,7 +148,7 @@ export default function NewOrder({ preSelectedTable, onClearSelection }) {
   };
 
   return (
-    <div className={`flex flex-col h-screen font-[Outfit] overflow-hidden transition-colors duration-500 ${
+    <div className={`flex flex-col h-[100dvh] font-[Outfit] overflow-hidden transition-colors duration-500 ${
       theme === 'dark' ? 'bg-black text-white' : 'bg-gray-50 text-black'
     }`}>
       
@@ -171,7 +171,7 @@ export default function NewOrder({ preSelectedTable, onClearSelection }) {
 
       <SuccessOrderModal isOpen={showSuccess} onClose={() => setShowSuccess(false)} theme={theme} />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {/* --- DYNAMIC HEADER --- */}
         <div className={`${desktopHeaderClass} p-6 border-b ${theme === 'dark' ? 'bg-black/80 border-white/5' : 'bg-white border-black/5'}`}>
           <div className="flex items-center justify-between mb-6">
@@ -494,7 +494,7 @@ function CartModal({
         </div>
 
         {/* ── SCROLL AREA ── */}
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3">
 
           {/* ── EXISTING ITEMS (read-only context) ── */}
           {existingItems.length > 0 && (
@@ -622,12 +622,13 @@ function CartModal({
                   </div>
                 </div>
                 <div className="px-3 pb-3">
-                  <input
-                    type="text"
+                  <textarea
+                    rows={2}
                     placeholder="Kitchen note (e.g. no onions, extra spicy)..."
                     value={item.note || ""}
                     onChange={(e) => updateNote(item.id, e.target.value)}
-                    className={`w-full text-xs py-2.5 px-3.5 rounded-xl border bg-transparent outline-none italic transition-all
+                    onFocus={e => e.currentTarget.scrollIntoView({ block: "nearest" })}
+                    className={`w-full min-h-11 resize-y text-xs py-2.5 px-3.5 rounded-xl border bg-transparent outline-none italic transition-all
                       ${isDark
                         ? "border-white/5 focus:border-yellow-500/40 placeholder:text-zinc-600"
                         : "border-black/8 focus:border-yellow-500 placeholder:text-zinc-400"}`}
