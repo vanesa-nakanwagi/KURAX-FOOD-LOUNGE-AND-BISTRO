@@ -26,7 +26,7 @@ const navLinks = [
   { name: "Reservations", path: "/reservations" },
 ];
 
-export default function TopSection({ searchPlaceholder }) {
+export default function TopSection({ searchPlaceholder, showSearch = true }) {
   const { cart, setIsCartOpen } = useCart();
   const { scrollY } = useScroll();
   const location = useLocation();
@@ -97,19 +97,21 @@ export default function TopSection({ searchPlaceholder }) {
 
       <div className="md:hidden sticky top-0 z-50 border-b border-gray-100 bg-white font-['Outfit'] shadow-sm">
         <div className="max-w-7xl mx-auto flex items-center gap-3 px-6 py-2">
-          <div className="relative min-w-0 flex-1">
-            <div className="absolute left-3 top-1/2 -translate-y-1/2 text-yellow-500">
-              <Search size={18} strokeWidth={2} />
+          {showSearch && (
+            <div className="relative min-w-0 flex-1">
+              <div className="absolute left-3 top-1/2 -translate-y-1/2 text-yellow-500">
+                <Search size={18} strokeWidth={2} />
+              </div>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={handleSearchChange}
+                onKeyPress={handleKeyPress}
+                placeholder={searchPlaceholder || "Search menus, events..."}
+                className="w-full min-w-0 rounded-full border border-gray-200 bg-white text-sm pl-10 pr-4 py-2.5 text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-yellow-500/30 focus:border-yellow-500 transition-all"
+              />
             </div>
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={handleSearchChange}
-              onKeyPress={handleKeyPress}
-              placeholder={searchPlaceholder || "Search menus, events..."}
-              className="w-full min-w-0 rounded-full border border-gray-200 bg-white text-sm pl-10 pr-4 py-2.5 text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-yellow-500/30 focus:border-yellow-500 transition-all"
-            />
-          </div>
+          )}
           <motion.button
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
@@ -189,19 +191,21 @@ export default function TopSection({ searchPlaceholder }) {
           {/* Search + Cart */}
           <div className="w-full md:w-auto flex flex-wrap items-center gap-4">
             {/* Search bar */}
-            <div className="relative group flex-1 min-w-0 md:w-80">
-              <div className="absolute left-3 top-1/2 -translate-y-1/2 text-yellow-500">
-                <Search size={18} strokeWidth={2} />
+            {showSearch && (
+              <div className="relative group flex-1 min-w-0 md:w-80">
+                <div className="absolute left-3 top-1/2 -translate-y-1/2 text-yellow-500">
+                  <Search size={18} strokeWidth={2} />
+                </div>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={handleSearchChange}
+                  onKeyPress={handleKeyPress}
+                  placeholder={searchPlaceholder || "Search menus, events..."}
+                  className="w-full min-w-0 rounded-full border border-gray-200 bg-white text-sm pl-10 pr-4 py-2.5 text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-yellow-500/30 focus:border-yellow-500 transition-all"
+                />
               </div>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={handleSearchChange}
-                onKeyPress={handleKeyPress}
-                placeholder={searchPlaceholder || "Search menus, events..."}
-                className="w-full min-w-0 rounded-full border border-gray-200 bg-white text-sm pl-10 pr-4 py-2.5 text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-yellow-500/30 focus:border-yellow-500 transition-all"
-              />
-            </div>
+            )}
 
             {/* Cart button */}
             <motion.button

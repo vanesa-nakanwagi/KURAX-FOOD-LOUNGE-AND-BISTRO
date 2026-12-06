@@ -92,7 +92,7 @@ export default function ReservationsPage() {
 
   return (
     <div className="min-h-[100svh] font-[Outfit] flex flex-col bg-[#f4f3ef] text-black">
-      <TopSection searchPlaceholder="Search menu items..." />
+      <TopSection showSearch={false} />
 
       <section className="flex-grow px-4 md:px-16 py-12">
         <h2 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-serif leading-[0.85] tracking-tighter text-center">
