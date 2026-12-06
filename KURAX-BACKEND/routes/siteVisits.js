@@ -3,7 +3,6 @@ import pool from '../db.js';
 
 const router = express.Router();
 
-// POST: Track a new visit (Upsert logic)
 router.post('/track', async (req, res) => {
   try {
     await pool.query(

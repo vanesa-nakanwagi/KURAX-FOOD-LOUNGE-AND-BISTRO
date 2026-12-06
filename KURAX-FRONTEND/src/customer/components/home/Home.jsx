@@ -228,6 +228,7 @@ function ChefSection() {
 export default function Home() {
   const [current, setCurrent] = useState(0);
   const [dbMenus, setDbMenus] = useState([]);
+  const [dbDiscounts, setDbDiscounts] = useState([]);
   const [dbCombos, setDbCombos] = useState([]);
   const [selectedImage, setSelectedImage] = useState(null);
   const [dbEvents, setDbEvents] = useState([]);
@@ -282,9 +283,16 @@ export default function Home() {
 
       if (menuResult.status === 'fulfilled') {
         const menuItems = Array.isArray(menuResult.value.data) ? menuResult.value.data : [];
-        setDbMenus(menuItems
+        const availableMenus = menuItems
           .filter(item => item.website_published === true && item.is_available !== false)
-          .map(item => ({ ...item, price: Number(item.website_price ?? item.price) }))
+          .map(item => ({ ...item, price: Number(item.website_price ?? item.price) }));
+        setDbDiscounts(availableMenus
+          .filter(item => (
+            (item.promotion_active === true || item.promotion_active === 'true') &&
+            Number(item.website_list_price ?? item.list_price ?? item.price) > Number(item.price)
+          ))
+          .slice(0, 2));
+        setDbMenus(availableMenus
           .sort((a, b) => Number(b.promotion_active === true || b.promotion_active === 'true')
             - Number(a.promotion_active === true || a.promotion_active === 'true'))
           .slice(0, 4));
@@ -297,7 +305,16 @@ export default function Home() {
         setDbCombos(combos.filter(combo =>
           combo.website_published === true &&
           combo.is_available !== false
-        ).map(combo => ({ ...combo, price: Number(combo.website_price ?? combo.price) })).slice(0, 4));
+        ).map(combo => {
+          const price = Number(combo.website_price ?? combo.price);
+          const websiteListPrice = Number(combo.regular_total ?? price) + Number(combo.website_extra_fee || 0);
+          return {
+            ...combo,
+            price,
+            website_list_price: websiteListPrice,
+            promotion_active: websiteListPrice > price,
+          };
+        }).slice(0, 4));
       } else {
         console.error("❌ COMBO FETCH ERROR:", comboResult.reason);
       }
@@ -394,8 +411,64 @@ export default function Home() {
         </div>
       </section>
 
+      {/* Our Offers Section */}
+      <section id="offers" className="scroll-mt-24 pt-16 pb-8 px-6 bg-[#f4f3ef] border-b border-zinc-200">
+        <div className="max-w-7xl mx-auto px-5 md:px-12">
+          <header className="flex flex-row items-center justify-between mb-10 gap-4">
+            <div className="space-y-2 flex-1">
+              <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">Something special for the table</span>
+              <div className="flex items-center gap-2 md:gap-3">
+                <div className="w-1.5 h-6 md:h-8 bg-yellow-500 rounded-full" />
+                <h2 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-serif leading-[0.85] tracking-tighter">
+                  Our{" "}
+                  <span className="bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-600 bg-clip-text text-transparent">
+                    Offers
+                  </span>
+                </h2>
+              </div>
+            </div>
+            <Link to="/offers" className="text-yellow-600 uppercase tracking-widest text-[10px] sm:text-sm flex items-center gap-2 group shrink-0">
+              View Our Offers <ArrowRight size={16} className="group-hover:translate-x-2 transition-transform" />
+            </Link>
+          </header>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-6 md:gap-8">
+            {loadingMenus || loadingCombos ? (
+              [...Array(4)].map((_, index) => <div key={index} className="h-[400px] bg-zinc-100 rounded-3xl animate-pulse" />)
+            ) : (
+              <>
+                {dbDiscounts.map(item => (
+                  <HomeMenuCard
+                    key={`discount-${item.id}`}
+                    item={item}
+                    badge="Special offer"
+                    onOrder={handleOrder}
+                    onViewImage={() => setSelectedImage({ src: getImageSrc(item.image_url), alt: item.name })}
+                  />
+                ))}
+                {dbCombos.slice(0, 2).map(combo => {
+                  const comboItem = { ...combo, id: `combo-${combo.id}`, combo_id: combo.id, type: "combo" };
+                  return (
+                    <HomeMenuCard
+                      key={comboItem.id}
+                      item={comboItem}
+                      badge="Combo"
+                      onOrder={handleOrder}
+                      onViewImage={() => setSelectedImage({ src: getImageSrc(combo.image_url), alt: combo.name })}
+                    />
+                  );
+                })}
+                {dbDiscounts.length === 0 && dbCombos.length === 0 && (
+                  <p className="col-span-full py-8 text-center italic text-zinc-500">New offers are coming soon.</p>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </section>
+
       {/* Signature Dishes Section */}
-      <section id="menus" className="pt-24 pb-8 px-6 bg-[#f4f3ef] border-b border-zinc-200">
+      <section id="menus" className="pt-12 pb-8 px-6 bg-[#f4f3ef] border-b border-zinc-200">
         <motion.div 
           className="max-w-7xl mx-auto px-5 md:px-12"
           initial="hidden"
@@ -404,7 +477,7 @@ export default function Home() {
         >
           <motion.header variants={fadeInUp} className="mobile-motion-stable flex flex-row items-center justify-between mb-16 gap-4">
             <div className="space-y-2 flex-1">
-              <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">Signature dishes & limited-time offers</span>
+              <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">Signature dishes</span>
               <div className="flex items-center gap-2 md:gap-3">
                 <div className="w-1.5 h-6 md:h-8 bg-yellow-500 rounded-full" />
                 <h2 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-serif leading-[0.85] tracking-tighter">

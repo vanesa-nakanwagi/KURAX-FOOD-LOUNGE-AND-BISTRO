@@ -175,7 +175,7 @@ router.get('/tickets', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 3.  PATCH /api/barista/tickets/:id/status
+// 3./api/barista/tickets/:id/status
 // ─────────────────────────────────────────────────────────────────────────────
 router.patch('/tickets/:id/status', async (req, res) => {
   const { id }     = req.params;
@@ -229,15 +229,14 @@ router.patch('/tickets/:id/status', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 4.  PATCH /api/barista/tickets/:id/assign-barista
+// 4. /api/barista/tickets/:id/assign-barista
 // ─────────────────────────────────────────────────────────────────────────────
 router.patch('/tickets/:id/assign-barista', async (req, res) => {
   res.status(410).json({ error: 'Manual assignments are retired. Claim the item using its station PIN.' });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 5.  PATCH /api/barista/clear-shift
-//     Marks all active tickets cleared — tickets stay in DB for accountant.
+// 5. /api/barista/clear-shift
 // ─────────────────────────────────────────────────────────────────────────────
 router.patch('/clear-shift', async (req, res) => {
   const { cleared_by = 'Head Barista' } = req.body;

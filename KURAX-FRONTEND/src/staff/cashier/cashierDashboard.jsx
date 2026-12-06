@@ -1,5 +1,3 @@
-// ─── CashierDashboard.jsx ─────────────────────────────────────────────────────
-
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import SideBar from "./SideBar";
 import {

@@ -22,6 +22,7 @@ function kampalaDate(d = new Date()) {
   return `${year}-${month}-${day}`;
 }
 
+
 // ── Map settlement method → daily_summary column ─────────────────────────────
 function methodToColumn(method) {
   const m = (method || '').toLowerCase();

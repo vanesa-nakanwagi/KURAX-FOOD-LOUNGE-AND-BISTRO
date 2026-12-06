@@ -5,6 +5,7 @@ import { Menu, X } from "lucide-react";
 
 const navLinks = [
   { name: "Home",         path: "/"              },
+  { name: "Our Offers",   path: "/offers"        },
   { name: "Menus",        path: "/menus"         },
   { name: "Events",       path: "/events"        },
   { name: "Reservations", path: "/reservations"  },

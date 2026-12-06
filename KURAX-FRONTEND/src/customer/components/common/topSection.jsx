@@ -36,7 +36,7 @@ export default function TopSection({ searchPlaceholder }) {
   const debouncedSearch = useCallback(
     debounce((query) => {
       if (query.trim()) {
-        if (!["/menus", "/events"].includes(location.pathname)) {
+        if (!["/menus", "/events", "/offers", "/discounts", "/combos"].includes(location.pathname)) {
           navigate("/menus");
         } else {
           window.dispatchEvent(new CustomEvent("search", { detail: query }));
@@ -56,7 +56,7 @@ export default function TopSection({ searchPlaceholder }) {
 
   const handleKeyPress = (e) => {
     if (e.key === "Enter" && searchQuery.trim()) {
-      if (!["/menus", "/events"].includes(location.pathname)) {
+      if (!["/menus", "/events", "/offers", "/discounts", "/combos"].includes(location.pathname)) {
         navigate("/menus");
       } else {
         window.dispatchEvent(new CustomEvent("search", { detail: searchQuery }));
@@ -148,6 +148,7 @@ export default function TopSection({ searchPlaceholder }) {
         <nav className="flex flex-wrap justify-center items-center gap-6 py-4 overflow-x-auto no-scrollbar">
           {[
             { name: "Home", path: "/" },
+            { name: "Our Offers", path: "/offers" },
             { name: "Menus", path: "/menus" },
             { name: "Events", path: "/events" },
             { name: "Reservations", path: "/reservations" },

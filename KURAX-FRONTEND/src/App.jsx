@@ -5,6 +5,8 @@ import { useData } from "./customer/components/context/DataContext";
 // Public Pages
 import HomePage from "./customer/pages/HomePage.jsx";
 import MenusPage from "./customer/pages/menuPage.jsx";
+import OffersPage, { DiscountsPage } from "./customer/pages/offersPage.jsx";
+import CombosPage from "./customer/pages/combosPage.jsx";
 import EventsPage from "./customer/pages/eventsPage.jsx";
 import ReservationsPage from "./customer/components/reservations/Reservations.jsx";
 import SEO from "./customer/components/common/SEO.jsx";
@@ -263,8 +265,10 @@ export default function App() {
       <Routes>
         {/* --- PUBLIC CUSTOMER PAGES --- */}
         <Route path="/" element={<HomePage />} />
+        <Route path="/offers" element={<OffersPage />} />
+        <Route path="/discounts" element={<DiscountsPage />} />
         <Route path="/menus" element={<MenusPage />} />
-        {/* <Route path="/combos" element={<CombosPage />} /> */}
+        <Route path="/combos" element={<CombosPage />} />
         <Route path="/events" element={<EventsPage />} />
         <Route path="/reservations" element={<ReservationsPage />} />
         <Route path="/staff/waiter/menu" element={<WaiterLayout />} />
