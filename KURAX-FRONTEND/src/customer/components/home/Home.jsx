@@ -8,6 +8,7 @@ import {
 
 // Existing Utils & Components
 import { getImageSrc } from "../../../utils/imageHelper.js";
+import { getNextMenuPromotionBoundaryDelay, isMenuItemDiscounted } from "../../../utils/menuPromotions.js";
 import Navbar from "./Navbar.jsx";
 import API_URL from "../../../config/api";
 import { useCart } from "../context/CartContext.jsx";
@@ -274,26 +275,31 @@ export default function Home() {
   }, [location.hash]);
 
   useEffect(() => {
+    let isCurrent = true;
+    let promotionRefreshTimer;
+
     const fetchRecentData = async () => {
         const [menuResult, comboResult, eventResult] = await Promise.allSettled([
           axios.get(`${API_URL}/api/menus`),
           axios.get(`${API_URL}/api/combos`),
           axios.get(`${API_URL}/api/events`)
       ]);
+      if (!isCurrent) return;
 
       if (menuResult.status === 'fulfilled') {
         const menuItems = Array.isArray(menuResult.value.data) ? menuResult.value.data : [];
         const availableMenus = menuItems
           .filter(item => item.website_published === true && item.is_available !== false)
           .map(item => ({ ...item, price: Number(item.website_price ?? item.price) }));
+        const refreshDelay = getNextMenuPromotionBoundaryDelay(availableMenus);
+        if (refreshDelay !== null) {
+          promotionRefreshTimer = window.setTimeout(fetchRecentData, refreshDelay);
+        }
         setDbDiscounts(availableMenus
-          .filter(item => (
-            Number(item.website_list_price ?? item.list_price ?? item.price) > Number(item.price)
-          ))
+          .filter(isMenuItemDiscounted)
           .slice(0, 2));
         setDbMenus(availableMenus
-          .sort((a, b) => Number(b.promotion_active === true || b.promotion_active === 'true')
-            - Number(a.promotion_active === true || a.promotion_active === 'true'))
+          .filter(item => !isMenuItemDiscounted(item))
           .slice(0, 4));
       } else {
         console.error("❌ MENU FETCH ERROR:", menuResult.reason);
@@ -334,7 +340,11 @@ export default function Home() {
     const interval = setInterval(() => {
       setCurrent((prev) => (prev + 1) % heroImages.length);
     }, 5000);
-    return () => clearInterval(interval);
+    return () => {
+      isCurrent = false;
+      clearInterval(interval);
+      window.clearTimeout(promotionRefreshTimer);
+    };
   }, []);
 
   const handleOrder = (item) => {

@@ -9,13 +9,8 @@ import MenuImageViewer from "../components/menu/MenuImageViewer.jsx";
 import FooterGlobal from "../components/common/footer.jsx";
 import { useCart } from "../components/context/CartContext.jsx";
 import { getImageSrc } from "../../utils/imageHelper.js";
+import { getNextMenuPromotionBoundaryDelay, isMenuItemDiscounted } from "../../utils/menuPromotions.js";
 import API_URL from "../../config/api";
-
-function isDiscountedMenuItem(item) {
-  const listPrice = Number(item.website_list_price ?? item.list_price ?? item.price);
-  const currentPrice = Number(item.website_price ?? item.price);
-  return Number.isFinite(listPrice) && Number.isFinite(currentPrice) && listPrice > currentPrice;
-}
 
 function OfferSectionHeading({ eyebrow, title, action, to }) {
   return (
@@ -76,22 +71,29 @@ function OffersCatalog({ discountsOnly = false }) {
 
   useEffect(() => {
     let isCurrent = true;
+    let promotionRefreshTimer;
 
-    axios.get(`${API_URL}/api/menus`)
-      .then(({ data }) => {
+    const fetchDiscounts = async () => {
+      try {
+        const { data } = await axios.get(`${API_URL}/api/menus`);
         if (!isCurrent) return;
         const availableMenus = (Array.isArray(data) ? data : [])
           .filter((item) => item.website_published === true && item.is_available !== false)
           .map((item) => ({ ...item, price: Number(item.website_price ?? item.price) }));
-        setDiscounts(availableMenus.filter(isDiscountedMenuItem));
-      })
-      .catch((error) => {
+        const refreshDelay = getNextMenuPromotionBoundaryDelay(availableMenus);
+        if (refreshDelay !== null) {
+          promotionRefreshTimer = window.setTimeout(fetchDiscounts, refreshDelay);
+        }
+        setDiscounts(availableMenus.filter(isMenuItemDiscounted));
+        setDiscountsError(false);
+      } catch (error) {
         console.error("Discounted menu fetch error:", error);
         if (isCurrent) setDiscountsError(true);
-      })
-      .finally(() => {
+      } finally {
         if (isCurrent) setDiscountsLoading(false);
-      });
+      }
+    };
+    fetchDiscounts();
 
     if (!discountsOnly) {
       axios.get(`${API_URL}/api/combos`)
@@ -125,6 +127,7 @@ function OffersCatalog({ discountsOnly = false }) {
 
     return () => {
       isCurrent = false;
+      window.clearTimeout(promotionRefreshTimer);
     };
   }, [discountsOnly]);
 

@@ -7,6 +7,7 @@ import FooterGlobal from "../common/footer.jsx";
 import { useCart } from "../context/CartContext.jsx";
 import axios from "axios";
 import { getImageSrc } from "../../../utils/imageHelper.js";
+import { getNextMenuPromotionBoundaryDelay, isMenuItemDiscounted } from "../../../utils/menuPromotions.js";
 import { formatMenuName } from "../../../utils/menuName.js";
 import API_URL from "../../../config/api";
 import MenuImageViewer from "./MenuImageViewer.jsx";
@@ -77,7 +78,7 @@ export function MenuCard({ item, onOrder, onViewImage, isNew, badgeLabel = "NEW"
         <div className="mt-auto flex items-center justify-between border-t border-zinc-200 pt-3 dark:border-zinc-800/50">
           <button
             onClick={() => onOrder(item)}
-            className="group/btn flex items-center gap-1 px-3 py-2.5 bg-yellow-500 hover:bg-yellow-600 text-black text-[10px] uppercase tracking-[0.2em] rounded-xl transition-all duration-300 shadow-md active:scale-95"
+            className="group/btn flex shrink-0 items-center gap-1 whitespace-nowrap px-3 py-2.5 bg-yellow-500 hover:bg-yellow-600 text-black text-[10px] uppercase tracking-[0.2em] rounded-xl transition-all duration-300 shadow-md active:scale-95"
           >
             <Plus size={14} strokeWidth={3} className="transition-transform group-hover/btn:rotate-90" />
             Add to Cart
@@ -140,23 +141,37 @@ export default function Menu() {
 
   // Fetch menus
   useEffect(() => {
+    let isCurrent = true;
+    let promotionRefreshTimer;
+
     const fetchMenus = async () => {
       try {
         const res = await axios.get(`${API_URL}/api/menus`);
-        const sortedLiveItems = (Array.isArray(res.data) ? res.data : [])
+        if (!isCurrent) return;
+        const publishedItems = (Array.isArray(res.data) ? res.data : [])
           .filter((item) => (
             item.is_available !== false &&
             item.website_published === true
-          ))
-          .map((item) => ({ ...item, price: Number(item.website_price ?? item.price) }));
-        setDbMenus(sortedLiveItems);
+          ));
+        const refreshDelay = getNextMenuPromotionBoundaryDelay(publishedItems);
+        if (refreshDelay !== null) {
+          promotionRefreshTimer = window.setTimeout(fetchMenus, refreshDelay);
+        }
+        setDbMenus(publishedItems
+          .map((item) => ({ ...item, price: Number(item.website_price ?? item.price) }))
+          .filter((item) => !isMenuItemDiscounted(item)));
       } catch (err) {
         console.error("Fetch Error:", err);
       } finally {
-        setLoading(false);
+        if (isCurrent) setLoading(false);
       }
     };
     fetchMenus();
+
+    return () => {
+      isCurrent = false;
+      window.clearTimeout(promotionRefreshTimer);
+    };
   }, []);
 
   // Check for search query on mount and when localStorage changes

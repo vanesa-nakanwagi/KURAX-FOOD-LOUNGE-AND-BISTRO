@@ -234,7 +234,7 @@ async function removeMenuImage(imageUrl) {
 router.get('/', async (req, res) => {
   try {
     const key = buildCacheKey({
-      resource: 'menus',
+      resource: 'menus-live-promotion-pricing',
       businessDate: req.businessDate || '',
       authorization: authorizationContext(req),
       filters: { category: 'non-shisha', station: 'non-shisha' },
@@ -253,11 +253,10 @@ router.get('/', async (req, res) => {
           ORDER BY menus.updated_at DESC NULLS LAST, menus.created_at DESC
         `;
         const result = await pool.query(query);
-        const menus = await addInventoryMatchFields(result.rows);
-        return menus.map(serializeMenu);
+        return addInventoryMatchFields(result.rows);
       },
     });
-    res.json(response);
+    res.json(response.map(serializeMenu));
   } catch (err) {
     console.error("❌ FETCH ERROR:", err.message);
     res.status(500).json({ error: "Failed to fetch menus" });
