@@ -145,7 +145,7 @@ export default function TopSection({ searchPlaceholder }) {
         </div>
 
         {/* Navigation links – border line removed */}
-        <nav className="flex flex-wrap justify-center items-center gap-6 py-4 overflow-x-auto no-scrollbar">
+        <nav className="flex flex-nowrap justify-start sm:justify-center items-center gap-2 sm:gap-6 py-4 px-3 overflow-x-auto no-scrollbar">
           {[
             { name: "Home", path: "/" },
             { name: "Our Offers", path: "/offers" },
@@ -156,7 +156,7 @@ export default function TopSection({ searchPlaceholder }) {
             <Link
               key={link.name}
               to={link.path}
-              className="relative group text-[15px] transition-colors whitespace-nowrap font-medium text-gray-700 hover:text-yellow-600"
+              className="relative group shrink-0 text-[11px] sm:text-[15px] transition-colors whitespace-nowrap font-medium text-gray-700 hover:text-yellow-600"
             >
               {link.name}
               <span

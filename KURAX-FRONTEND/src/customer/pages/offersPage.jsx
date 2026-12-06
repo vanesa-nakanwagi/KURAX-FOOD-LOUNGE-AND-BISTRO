@@ -175,23 +175,6 @@ function OffersCatalog({ discountsOnly = false }) {
     <div className="flex min-h-screen flex-col bg-[#f4f3ef] font-['Outfit'] text-zinc-900">
       <TopSection searchPlaceholder={discountsOnly ? "Search discounts..." : "Search offers..."} />
       <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-10 md:px-12 md:py-14">
-        <div className="mb-12 border-b border-zinc-200 pb-8">
-          <p className="mb-2 text-[9px] font-bold uppercase tracking-[0.3em] text-yellow-600">
-            {discountsOnly ? "Limited-time savings" : "Find something special"}
-          </p>
-          <h1 className="font-serif text-4xl tracking-tight sm:text-5xl">
-            Our{" "}
-            <span className="bg-gradient-to-br from-amber-400 via-yellow-500 to-amber-600 bg-clip-text text-transparent">
-              {discountsOnly ? "Discounts" : "Offers"}
-            </span>
-          </h1>
-          <p className="mt-4 max-w-2xl text-sm leading-6 text-zinc-600">
-            {discountsOnly
-              ? "Explore every dish currently available at a special price."
-              : "Discover special prices on our dishes and curated combinations made for sharing."}
-          </p>
-        </div>
-
         <section className="mb-16">
           {!discountsOnly && (
             <OfferSectionHeading
