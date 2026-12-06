@@ -11,14 +11,10 @@ import { useCart } from "../components/context/CartContext.jsx";
 import { getImageSrc } from "../../utils/imageHelper.js";
 import API_URL from "../../config/api";
 
-function isPromotionActive(item) {
-  return item.promotion_active === true || item.promotion_active === "true";
-}
-
 function isDiscountedMenuItem(item) {
   const listPrice = Number(item.website_list_price ?? item.list_price ?? item.price);
   const currentPrice = Number(item.website_price ?? item.price);
-  return isPromotionActive(item) && listPrice > currentPrice;
+  return Number.isFinite(listPrice) && Number.isFinite(currentPrice) && listPrice > currentPrice;
 }
 
 function OfferSectionHeading({ eyebrow, title, action, to }) {

@@ -20,8 +20,9 @@ export function MenuCard({ item, onOrder, onViewImage, isNew, badgeLabel = "NEW"
   const imageUrl = getImageSrc(item.image_url);
   const originalPrice = Number(item.website_list_price ?? item.list_price ?? item.price);
   const currentPrice = Number(item.price);
-  const promotionActive = item.promotion_active === true || item.promotion_active === 'true';
-  const hasPromotion = promotionActive && originalPrice > currentPrice;
+  const hasPromotion = Number.isFinite(originalPrice)
+    && Number.isFinite(currentPrice)
+    && originalPrice > currentPrice;
   const savingsPercent = hasPromotion ? Math.round((originalPrice - currentPrice) / originalPrice * 100) : 0;
 
   return (

@@ -288,7 +288,6 @@ export default function Home() {
           .map(item => ({ ...item, price: Number(item.website_price ?? item.price) }));
         setDbDiscounts(availableMenus
           .filter(item => (
-            (item.promotion_active === true || item.promotion_active === 'true') &&
             Number(item.website_list_price ?? item.list_price ?? item.price) > Number(item.price)
           ))
           .slice(0, 2));
