@@ -60,7 +60,7 @@ export default function OrderBillPreview({ tableName, items = [], theme = "dark"
       <button
         type="button"
         onClick={() => setIsOpen(true)}
-        className="flex items-center justify-center gap-1.5 rounded-lg border border-yellow-500/40 px-3 py-2 text-[9px] font-black uppercase tracking-widest text-yellow-600 transition hover:bg-yellow-500/10"
+        className="flex min-h-11 w-full min-w-0 items-center justify-center gap-1 rounded-lg border border-yellow-500/40 px-2 py-2 text-center text-[8px] font-black uppercase tracking-widest text-yellow-600 transition hover:bg-yellow-500/10 sm:gap-1.5 sm:px-3 sm:text-[9px]"
       >
         <Receipt size={12} /> Preview Bill
       </button>

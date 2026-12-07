@@ -795,15 +795,15 @@ function OrderCard({
 
       <div className={`px-3 sm:px-4 pb-3 sm:pb-4 pt-2 border-t ${isDark ? "border-white/5" : "border-black/5"}`}>
         <div className="flex flex-col gap-2">
-          <div className="flex gap-2">
+          <div className="grid min-w-0 grid-cols-2 gap-2">
             <button onClick={handleAddMore}
-              className="flex-1 py-1.5 sm:py-2.5 border border-yellow-500/40 text-yellow-600 font-black text-[8px] sm:text-[10px] uppercase tracking-widest rounded-lg sm:rounded-xl flex items-center justify-center gap-1 sm:gap-1.5">
+              className="flex min-h-11 w-full min-w-0 items-center justify-center gap-1 rounded-lg border border-yellow-500/40 px-2 py-1.5 text-center text-[8px] font-black uppercase tracking-widest text-yellow-600 sm:gap-1.5 sm:py-2.5 sm:text-[10px] sm:rounded-xl">
               <Plus size={12} strokeWidth={3} /> Add Items
             </button>
             <OrderBillPreview tableName={order.tableName} items={order.items} theme={theme} />
             {canMarkAllServed && (
               <button onClick={() => onMarkAllServed && onMarkAllServed(order)}
-                className="flex-1 py-1.5 sm:py-2.5 bg-yellow-400 text-black font-black text-[8px] sm:text-[10px] uppercase tracking-widest rounded-lg sm:rounded-xl">
+                className="col-span-2 min-h-11 w-full py-1.5 bg-yellow-400 text-black font-black text-[8px] uppercase tracking-widest rounded-lg sm:py-2.5 sm:text-[10px] sm:rounded-xl">
                 Mark All Served
               </button>
             )}
