@@ -13,6 +13,7 @@ import API_URL from "../../../config/api";
 import { useData } from "../../../customer/components/context/DataContext";
 import { buildCreditChartData, filterCreditsForStaff, summarizeCredits } from "../../../utils/creditSummary";
 import { getRevenueTodayAmount } from "../../../utils/revenueToday";
+import TargetAchievementCelebration from "../../components/TargetAchievementCelebration";
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 function getTodayLocal() {
@@ -363,6 +364,27 @@ export default function PerformanceDashboard({ theme = "light" }) {
     return () => clearInterval(interval);
   }, [loadTargets, fetchMonthlyIncome, fetchOrders, fetchConfirmedQueue, fetchCredits]);
 
+  useEffect(() => {
+    const stream = new EventSource(`${API_URL}/api/overview/stream`);
+    stream.onmessage = event => {
+      try {
+        const data = JSON.parse(event.data);
+        if (["SALE", "ORDER_CONFIRMED", "PAYMENT_CONFIRMED", "CASHIER_CONFIRMED", "CREDIT_SETTLED"].includes(data.type)) {
+          fetchMonthlyIncome();
+          fetchOrders();
+          fetchConfirmedQueue();
+          if (data.type === "CREDIT_SETTLED") fetchCredits();
+        }
+      } catch (error) {
+        console.error("Target progress SSE message parse error:", error);
+      }
+    };
+    stream.onerror = error => {
+      console.error("Target progress SSE connection error:", error);
+    };
+    return () => stream.close();
+  }, [fetchMonthlyIncome, fetchOrders, fetchConfirmedQueue, fetchCredits]);
+
   const handleRefreshData = useCallback(async () => {
     setIsLoading(true);
     setFetchError(null);
@@ -542,6 +564,13 @@ export default function PerformanceDashboard({ theme = "light" }) {
               {fmtLargeNumber(monthlyRevenue)}
             </p>
             <p className="text-[9px] text-white/60 mt-0.5">/ {fmtLargeNumber(revenueTarget)}</p>
+            <TargetAchievementCelebration
+              staffId={currentStaffId}
+              period={selectedBusinessDate.slice(0, 7)}
+              target={revenueTarget}
+              revenue={monthlyRevenue}
+              enabled={!isViewingHistoricalDate}
+            />
           </StatCard>
 
           {/* Credits */}
@@ -726,16 +755,12 @@ export default function PerformanceDashboard({ theme = "light" }) {
         </div>
 
         {/* ── ACHIEVEMENT ── */}
-        {(orderProgress >= 100 || revenueProgress >= 100) && (
+        {orderProgress >= 100 && (
           <div className="rounded-2xl bg-yellow-500 p-4 text-center">
             <div className="flex items-center justify-center gap-2">
               <Award size={18} className="text-black" />
               <span className="text-[11px] font-black text-black uppercase tracking-wider">
-                {orderProgress >= 100 && revenueProgress >= 100
-                  ? "Double Achievement! Both targets crushed!"
-                  : orderProgress >= 100
-                    ? "Daily target achieved!"
-                    : "Monthly revenue target achieved!"}
+                Daily target achieved!
               </span>
             </div>
           </div>
