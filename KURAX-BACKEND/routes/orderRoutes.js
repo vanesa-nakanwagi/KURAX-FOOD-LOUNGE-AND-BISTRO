@@ -97,6 +97,43 @@ async function authenticateComplimentaryStaff(req, res, next) {
   return next();
 }
 
+async function authenticateVoidReviewer(req, res, next) {
+  const token = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : '';
+  if (!token) return res.status(401).json({ error: 'Sign in to review void requests.' });
+
+  let session;
+  try {
+    session = readSessionToken(token);
+  } catch {
+    return res.status(401).json({ error: 'Staff session is invalid or has expired.' });
+  }
+
+  const role = String(session.role || '').toUpperCase();
+  if (session.scope !== 'restaurant' || !Number.isInteger(Number(session.id))
+    || Number(session.id) < 1 || !['ACCOUNTANT', 'MANAGER'].includes(role)) {
+    return res.status(403).json({ error: 'Only accountants and managers can review void requests.' });
+  }
+
+  try {
+    const result = await pool.query(
+      'SELECT id, name, role, is_active FROM public.staff WHERE id = $1',
+      [session.id]
+    );
+    const reviewer = result.rows[0];
+    if (!reviewer || reviewer.is_active === false
+      || String(reviewer.role || '').toUpperCase() !== role) {
+      return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
+    }
+    req.voidReviewer = reviewer;
+    return next();
+  } catch (error) {
+    console.error('Void reviewer authentication failed:', error);
+    return res.status(500).json({ error: 'Could not verify void reviewer access.' });
+  }
+}
+
 function parseOrderItems(value) {
   const items = typeof value === 'string' ? JSON.parse(value || '[]') : value;
   return Array.isArray(items) ? items : [];
@@ -447,7 +484,7 @@ router.get('/credits', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/orders/void-requests - Fetch pending void requests for accountant
 // ─────────────────────────────────────────────────────────────────────────────
-router.get('/void-requests', async (req, res) => {
+router.get('/void-requests', authenticateVoidReviewer, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT vr.*, 
@@ -487,7 +524,7 @@ router.get('/void-requests', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/orders/void-requests/history - Fetch resolved voids for today
 // ─────────────────────────────────────────────────────────────────────────────
-router.get('/void-requests/history', async (req, res) => {
+router.get('/void-requests/history', authenticateVoidReviewer, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT vr.*, 
@@ -1925,9 +1962,10 @@ async function notifyWaiterOfVoidDecision(voidRequest, status, decidedBy) {
   }
 }
 
-router.patch('/void-requests/:id/approve', async (req, res) => {
+router.patch('/void-requests/:id/approve', authenticateVoidReviewer, async (req, res) => {
   const { id } = req.params;
-  const { approved_by } = req.body;
+  const reviewer = req.voidReviewer;
+  const decidedBy = reviewer.name;
   const client = await pool.connect();
   let vr;
   let result;
@@ -2038,7 +2076,7 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
         orderId: vr.order_id,
         items: [wasteItem],
         businessDate: req.businessDate,
-        createdBy: approved_by || 'Accountant',
+        createdBy: decidedBy,
         queryable: client,
         onlyOrderItemIndex: 0,
       });
@@ -2059,7 +2097,7 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
             orderId: vr.order_id,
             orderItemIndex: voidedItemIndex,
             businessDate: req.businessDate,
-            createdBy: approved_by || 'Accountant',
+            createdBy: decidedBy,
             queryable: client,
             quantityRatio: unpreparedRatio,
           });
@@ -2079,7 +2117,7 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
           unitCount: getOrderItemUnitCount(voidedItem),
         } : {}),
         businessDate: req.businessDate,
-        createdBy: approved_by || 'Accountant',
+        createdBy: decidedBy,
         queryable: client,
       });
       inventoryTreatment = reversal.status === 'REVERSED' || reversal.status === 'ALREADY_REVERSED'
@@ -2100,7 +2138,7 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
           creditRejected: false,
           creditRejectionReason: null,
           voidRequestId: Number(id),
-          voidApprovedBy: approved_by || 'Accountant',
+          voidApprovedBy: decidedBy,
           voidApprovedAt: new Date().toISOString(),
           voidReason: vr.reason,
           voidPreparedQuantity: preparedQuantity,
@@ -2121,7 +2159,7 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
         status: 'VOIDED',
         voidProcessed: true,
         voidRequestId: Number(id),
-        voidApprovedBy: approved_by || 'Accountant',
+        voidApprovedBy: decidedBy,
         voidApprovedAt: new Date().toISOString(),
         voidReason: vr.reason,
         voidPreparedQuantity: preparedQuantity,
@@ -2158,15 +2196,15 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
            resolved_at = NOW()
        WHERE id = $2
        RETURNING *`,
-      [approved_by || 'Accountant', id]
+      [decidedBy, id]
     );
     await client.query('COMMIT');
     await invalidateCacheGroups(['orders', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary']);
 
     await logActivity(pool, {
       type: 'VOID_APPROVED',
-      actor: approved_by || 'Accountant',
-      role: 'ACCOUNTANT',
+      actor: decidedBy,
+      role: String(reviewer.role).toUpperCase(),
       message: `Approved void request for ${vr.item_name} (Order #${vr.order_id}) - Chef: ${vr.chef_name || 'Unknown'}`,
       meta: {
         void_id: id,
@@ -2177,7 +2215,7 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
         prepared_quantity: preparedQuantity,
       }
     });
-    await notifyWaiterOfVoidDecision(vr, 'Approved', approved_by || 'Accountant');
+    await notifyWaiterOfVoidDecision(vr, 'Approved', decidedBy);
     
     res.json(result.rows[0]);
   } catch (err) {
@@ -2192,9 +2230,10 @@ router.patch('/void-requests/:id/approve', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /api/orders/void-requests/:id/reject - Accountant rejects void
 // ─────────────────────────────────────────────────────────────────────────────
-router.patch('/void-requests/:id/reject', async (req, res) => {
+router.patch('/void-requests/:id/reject', authenticateVoidReviewer, async (req, res) => {
   const { id } = req.params;
-  const { rejected_by } = req.body;
+  const reviewer = req.voidReviewer;
+  const decidedBy = reviewer.name;
   
   try {
     const voidReq = await pool.query(
@@ -2229,7 +2268,7 @@ router.patch('/void-requests/:id/reject', async (req, res) => {
               ...state,
               voidRequested: false,
               voidRejected: true,
-              voidRejectedBy: rejected_by || 'Accountant',
+              voidRejectedBy: decidedBy,
               voidRejectedAt: new Date().toISOString(),
             };
           });
@@ -2241,7 +2280,7 @@ router.patch('/void-requests/:id/reject', async (req, res) => {
             ...item,
             voidRequested: false,
             voidRejected: true,
-            voidRejectedBy: rejected_by || 'Accountant',
+            voidRejectedBy: decidedBy,
             voidRejectedAt: new Date().toISOString()
           };
         }
@@ -2262,17 +2301,17 @@ router.patch('/void-requests/:id/reject', async (req, res) => {
            resolved_at = NOW()
        WHERE id = $2 AND status = 'Pending'
        RETURNING *`,
-      [rejected_by || 'Accountant', id]
+      [decidedBy, id]
     );
     
     await logActivity(pool, {
       type: 'VOID_REJECTED',
-      actor: rejected_by || 'Accountant',
-      role: 'ACCOUNTANT',
+      actor: decidedBy,
+      role: String(reviewer.role).toUpperCase(),
       message: `Rejected void request for ${vr.item_name} (Order #${vr.order_id})`,
       meta: { void_id: id, order_id: vr.order_id, item: vr.item_name }
     });
-    await notifyWaiterOfVoidDecision(vr, 'Rejected', rejected_by || 'Accountant');
+    await notifyWaiterOfVoidDecision(vr, 'Rejected', decidedBy);
     
     res.json(result.rows[0]);
   } catch (err) {

@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { 
-  Lock, ShieldCheck, RefreshCcw, Clock,
+  Lock, ShieldCheck, RefreshCcw, Clock, AlertTriangle,
   Menu as MenuIcon, Zap, Bell, CreditCard 
 } from "lucide-react"; 
 
@@ -21,6 +21,7 @@ import DepartmentHod from "../../DepartmentHod";
 import AccountingAuditTrail from "../../components/AccountingAuditTrail";
 import ShishaSalesReports from "../../Shisha/ShishaSalesReports";
 import ComplimentaryItemsReport from "../../Accountant/ComplimentaryItemsReport";
+import LiveAudit from "../../Accountant/sections/LiveAudit";
 import useOrderPermission from "../../hooks/useOrderPermission";
 
 import { useTheme } from "../../../customer/components/context/ThemeContext";
@@ -33,6 +34,11 @@ export default function ManagerLayout() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [openMenuRequest, setOpenMenuRequest] = useState(0);
   const [isArchiving,      setIsArchiving]      = useState(false);
+  const [voidRequests, setVoidRequests] = useState([]);
+  const [voidRequestsLoading, setVoidRequestsLoading] = useState(false);
+  const [voidHistory, setVoidHistory] = useState([]);
+  const [voidHistoryLoading, setVoidHistoryLoading] = useState(false);
+  const [voidActionError, setVoidActionError] = useState("");
   
   const { theme } = useTheme();
   const { currentUser } = useData();
@@ -47,6 +53,69 @@ export default function ManagerLayout() {
   
   const currentStaffId   = currentUser?.id   || savedUser?.id;
   const currentStaffName = currentUser?.name || savedUser?.name || "Manager";
+  const staffToken = currentUser?.token || savedUser?.token;
+
+  const loadVoidRequests = useCallback(async () => {
+    setVoidRequestsLoading(true);
+    try {
+      const response = await fetch(`${API_URL}/api/orders/void-requests`, {
+        headers: staffToken ? { Authorization: `Bearer ${staffToken}` } : {},
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "Could not load void requests.");
+      setVoidRequests(await response.json());
+    } catch (error) {
+      console.error("Manager void requests:", error);
+      setVoidActionError(error.message || "Could not load void requests.");
+    } finally {
+      setVoidRequestsLoading(false);
+    }
+  }, [staffToken]);
+
+  const loadVoidHistory = useCallback(async () => {
+    setVoidHistoryLoading(true);
+    try {
+      const response = await fetch(`${API_URL}/api/orders/void-requests/history`, {
+        headers: staffToken ? { Authorization: `Bearer ${staffToken}` } : {},
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "Could not load void history.");
+      setVoidHistory(await response.json());
+    } catch (error) {
+      console.error("Manager void history:", error);
+      setVoidActionError(error.message || "Could not load void history.");
+    } finally {
+      setVoidHistoryLoading(false);
+    }
+  }, [staffToken]);
+
+  const refreshVoidAudit = useCallback(() => {
+    setVoidActionError("");
+    loadVoidRequests();
+    loadVoidHistory();
+  }, [loadVoidRequests, loadVoidHistory]);
+
+  useEffect(() => {
+    refreshVoidAudit();
+    const intervalId = setInterval(refreshVoidAudit, 15000);
+    return () => clearInterval(intervalId);
+  }, [refreshVoidAudit]);
+
+  const decideVoidRequest = async (id, decision) => {
+    setVoidActionError("");
+    try {
+      const response = await fetch(`${API_URL}/api/orders/void-requests/${id}/${decision}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...(staffToken ? { Authorization: `Bearer ${staffToken}` } : {}),
+        },
+      });
+      if (!response.ok) throw new Error((await response.json()).error || `Could not ${decision} void request.`);
+      await Promise.all([loadVoidRequests(), loadVoidHistory()]);
+    } catch (error) {
+      console.error(`Manager void ${decision}:`, error);
+      setVoidActionError(error.message || `Could not ${decision} void request.`);
+    }
+  };
 
   const handleFinalizeShift = async () => {
     if (isArchiving) return;
@@ -85,6 +154,26 @@ export default function ManagerLayout() {
         if (!isGranted) return <LockedView name={currentStaffName} role={currentUser?.role} theme={theme} />;
         return <NewOrder staffRole="MANAGER" />;
       case "status":  return <LiveOrderStatus />;
+      case "live-audit": return (
+        <div className="space-y-3">
+          {voidActionError && (
+            <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">
+              <AlertTriangle size={16} className="mr-2 inline" />{voidActionError}
+            </p>
+          )}
+          <LiveAudit
+            voidRequests={voidRequests}
+            voidRequestsLoading={voidRequestsLoading}
+            voidHistory={voidHistory}
+            voidHistoryLoading={voidHistoryLoading}
+            approveVoid={(id) => decideVoidRequest(id, "approve")}
+            rejectVoid={(id) => decideVoidRequest(id, "reject")}
+            loadVoidRequests={loadVoidRequests}
+            loadVoidHistory={loadVoidHistory}
+            isDark={isDark}
+          />
+        </div>
+      );
       case "tables":  return <LiveTableGrid />; 
       case "target":  return <TargetSettings />;
       case "history": return <PerformanceDashboard />;

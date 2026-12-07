@@ -34,6 +34,15 @@ function getBusinessSettingsKey() {
   }
 }
 
+function getStaffAuthHeaders() {
+  try {
+    const user = JSON.parse(localStorage.getItem("kurax_user") || "{}");
+    return user.token ? { Authorization: `Bearer ${user.token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 // ─── MAIN DASHBOARD ───────────────────────────────────────────────────────────
 export default function AccountantLayout() {
   const location = useLocation();
@@ -438,8 +447,11 @@ export default function AccountantLayout() {
   const loadVoidHistory = useCallback(async () => {
     setVoidHistoryLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/orders/void-requests/history`);
-      if (res.ok) setVoidHistory(await res.json());
+      const res = await fetch(`${API_URL}/api/orders/void-requests/history`, {
+        headers: getStaffAuthHeaders(),
+      });
+      if (!res.ok) throw new Error((await res.json()).error || "Could not load void history.");
+      setVoidHistory(await res.json());
     } catch (e) { console.error("void history:", e); }
     setVoidHistoryLoading(false);
   }, []);
@@ -447,8 +459,11 @@ export default function AccountantLayout() {
   const loadVoidRequests = useCallback(async () => {
     setVoidRequestsLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/orders/void-requests`);
-      if (res.ok) setVoidRequests(await res.json());
+      const res = await fetch(`${API_URL}/api/orders/void-requests`, {
+        headers: getStaffAuthHeaders(),
+      });
+      if (!res.ok) throw new Error((await res.json()).error || "Could not load void requests.");
+      setVoidRequests(await res.json());
     } catch (e) { console.error("void requests:", e); }
     setVoidRequestsLoading(false);
     loadVoidHistory();
@@ -593,26 +608,26 @@ export default function AccountantLayout() {
     : creditFilter === "rejected" ? creditsLedger.filter(c => getCreditStatus(c) === "rejected")
     : creditsLedger;
 
-  const loggedInUserObj = JSON.parse(localStorage.getItem("kurax_user") || "{}");
-
   const approveVoid = async (id) => {
     try {
-      await fetch(`${API_URL}/api/orders/void-requests/${id}/approve`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ approved_by: loggedInUserObj?.name || "Accountant" }),
+      const response = await fetch(`${API_URL}/api/orders/void-requests/${id}/approve`, {
+        method: "PATCH",
+        headers: { ...getStaffAuthHeaders(), "Content-Type": "application/json" },
       });
+      if (!response.ok) throw new Error((await response.json()).error || "Could not approve void request.");
       loadVoidRequests();
-    } catch (e) { console.error("void approve:", e); }
+    } catch (e) { console.error("void approve:", e); alert(e.message || "Could not approve void request."); }
   };
 
   const rejectVoid = async (id) => {
     try {
-      await fetch(`${API_URL}/api/orders/void-requests/${id}/reject`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rejected_by: loggedInUserObj?.name || "Accountant" }),
+      const response = await fetch(`${API_URL}/api/orders/void-requests/${id}/reject`, {
+        method: "PATCH",
+        headers: { ...getStaffAuthHeaders(), "Content-Type": "application/json" },
       });
+      if (!response.ok) throw new Error((await response.json()).error || "Could not reject void request.");
       loadVoidRequests();
-    } catch (e) { console.error("void reject:", e); }
+    } catch (e) { console.error("void reject:", e); alert(e.message || "Could not reject void request."); }
   };
 
   const handleDayClosure = async () => {

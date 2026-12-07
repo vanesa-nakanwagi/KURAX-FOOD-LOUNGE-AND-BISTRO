@@ -16,6 +16,7 @@ import {
   CircleDollarSign,
   Flame,
   Gift,
+  CheckCircle2,
 } from "lucide-react";
 import logo from "../../../customer/assets/images/logo.jpeg";
 import { useData } from "../../../customer/components/context/DataContext";
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { id: "order",   label: "Take Order",       short: "Order",   icon: ClipboardList },
   { id: "history", label: "Performance Hub",   short: "Performance", icon: History },
   { id: "manage",  label: "Manage Table",      short: "Table",   icon: Table },
+  { id: "live-audit", label: "Live Audit", short: "Audit", icon: CheckCircle2 },
   { id: "tables",  label: "All Floor",         short: "Floor",   icon: LayoutDashboard },
   { id: "status",  label: "Order Status",      short: "Status",  icon: Clock },
   { id: "reconciliation", label: "Payment Reconciliation", short: "Reconcile", icon: WalletCards },
