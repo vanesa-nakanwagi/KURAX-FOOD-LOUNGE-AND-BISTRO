@@ -23,16 +23,25 @@ import {
 import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
 
 test('EFRIS maps Barista station menu items as non-stock services', () => {
-  assert.equal(getEfrisMenuMappings({
+  const baristaMappings = getEfrisMenuMappings({
     id: 311,
     name: 'Mint, Cucumber, Ginger',
     station: 'Barista',
-  }).efris_goods_type_code, '102');
+    efris_measure_unit: '101',
+  });
+  assert.equal(baristaMappings.efris_goods_type_code, '102');
+  assert.equal(baristaMappings.efris_measure_unit, '102');
   assert.equal(getEfrisMenuMappings({
     id: 7,
     name: 'Beef Burger',
     station: 'Kitchen',
   }).efris_goods_type_code, '101');
+  assert.equal(getEfrisMenuMappings({
+    id: 7,
+    name: 'Beef Burger',
+    station: 'Kitchen',
+    efris_measure_unit: '101',
+  }).efris_measure_unit, '101');
 });
 
 test('EFRIS global info uses the dedicated sandbox device and T101 fields', () => {
@@ -577,6 +586,7 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
   assert.equal(goods.goodsCode, 'KURAX-ITEM-42');
   assert.equal(baristaGoods.goodsCode, 'KURAX-ITEM-45');
   assert.equal(baristaGoods.goodsTypeCode, '102');
+  assert.equal(baristaGoods.measureUnit, '102');
   assert.equal(goods.measureUnit, '101');
   assert.equal(goods.commodityCategoryId, '90101501');
   assert.equal(goods.currency, '101');

@@ -29,9 +29,8 @@ function defaultCommodityCategory(menu) {
 }
 
 export function getEfrisMenuMappings(menu, env = process.env) {
-  const goodsTypeCode = String(menu.station || '').trim().toLowerCase() === 'barista'
-    ? '102'
-    : '101';
+  const isBaristaService = String(menu.station || '').trim().toLowerCase() === 'barista';
+  const goodsTypeCode = isBaristaService ? '102' : '101';
   const goodsCode = String(
     menu.efris_goods_code
       || menu.sku
@@ -45,9 +44,9 @@ export function getEfrisMenuMappings(menu, env = process.env) {
   const commodityCategoryCode = configuredCommodityCategoryCode === '50202300'
     ? defaultCommodityCategory(menu)
     : configuredCommodityCategoryCode || defaultCommodityCategory(menu);
-  const measureUnit = String(
-    menu.efris_measure_unit || menu.efris_unit_of_measure || '101',
-  ).trim();
+  const measureUnit = isBaristaService
+    ? '102'
+    : String(menu.efris_measure_unit || menu.efris_unit_of_measure || '101').trim();
   const taxCategory = String(
     menu.efris_tax_category
       || menu.efris_tax_category_code
