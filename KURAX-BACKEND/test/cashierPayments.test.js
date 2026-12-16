@@ -4,7 +4,11 @@ import {
   normalizeCashierCreditSplit,
   normalizeCashierPaymentLines,
 } from '../helpers/cashierPayments.js';
-import { settleCashierItemUnitsForFiscalization } from '../helpers/cashierFiscalItems.js';
+import {
+  buildCashierItemFiscalSnapshot,
+  resolveCashierQueueItem,
+  settleCashierItemUnitsForFiscalization,
+} from '../helpers/cashierFiscalItems.js';
 
 test('accepts a single cashier-selected method for the exact amount due', () => {
   assert.deepEqual(normalizeCashierPaymentLines([
@@ -52,6 +56,51 @@ test('whole-item cashier confirmation snapshots only unpaid, non-voided units', 
     queueId: 12,
     orderItemIndex: 4,
     paymentMethod: 'cash',
+  });
+
+  test('resolves a stale item index only when the source item name is unique', () => {
+    const sourceOrders = new Map([
+      [12, [{ name: 'Other item' }, { name: 'Tusker Cider' }]],
+    ]);
+    assert.deepEqual(
+      resolveCashierQueueItem({
+        name: 'Tusker Cider',
+        _orderId: 12,
+        _orderItemIndex: 0,
+      }, sourceOrders),
+      { orderId: 12, itemIndex: 1, item: { name: 'Tusker Cider' } },
+    );
+    assert.equal(resolveCashierQueueItem({
+      name: 'Tusker Cider',
+      _orderId: 12,
+    }, new Map([[12, [{ name: 'Tusker Cider' }, { name: 'Tusker Cider' }]]])), null);
+  });
+
+  test('builds a payment snapshot from only the cashier-selected item and amount', () => {
+    const snapshot = buildCashierItemFiscalSnapshot({
+      name: 'Tusker Cider',
+      quantity: 1,
+    }, {
+      amount: 7000,
+      paymentMethod: 'cash',
+    });
+    assert.deepEqual({
+      ...snapshot,
+      paid_at: undefined,
+    }, {
+      name: 'Tusker Cider',
+      quantity: 1,
+      _rowPaid: true,
+      paidAmount: 7000,
+      line_total: 7000,
+      payableAmount: 7000,
+      paid_at: undefined,
+      payment_confirmed: true,
+      payment_method: 'cash',
+      transaction_id: null,
+      paymentRequested: false,
+    });
+    assert.ok(Number.isFinite(Date.parse(snapshot.paid_at)));
   });
 
   assert.equal(result.fiscalItems.length, 1);

@@ -27,7 +27,11 @@ import {
   normalizeCashierPaymentLines,
 } from '../helpers/cashierPayments.js';
 import { applyProportionalPartialPayment } from '../helpers/cashierCreditPayments.js';
-import { settleCashierItemUnitsForFiscalization } from '../helpers/cashierFiscalItems.js';
+import {
+  buildCashierItemFiscalSnapshot,
+  resolveCashierQueueItem,
+  settleCashierItemUnitsForFiscalization,
+} from '../helpers/cashierFiscalItems.js';
 import {
   applyCashierPourPrice,
   collectCashierPourTargets,
@@ -1748,6 +1752,14 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       if (typeof items === 'string') items = JSON.parse(items || '[]');
       return [Number(row.id), Array.isArray(items) ? items : []];
     }));
+    const selectedQueueItem = q.is_item === true
+      ? resolveCashierQueueItem(q.item, sourceOrders)
+      : null;
+    if (q.is_item === true && !selectedQueueItem) {
+      return res.status(409).json({
+        error: 'The selected item could not be matched to one unpaid source item. Refresh the table and submit a new request.',
+      });
+    }
     let pourPricing;
     try {
       pourPricing = prepareCashierPourPricing({
@@ -1918,10 +1930,10 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             });
           }
           let itemUpdated = false;
-          const isSelectedUnit = q.is_item === true
-            && q.item?.name === item.name
-            && Number(q.item?._orderItemIndex) === itemIndex
-            && Number(q.item?._orderId) === Number(orderId)
+          const isSelectedQueueItem = q.is_item === true
+            && selectedQueueItem?.itemIndex === itemIndex
+            && selectedQueueItem?.orderId === Number(orderId);
+          const isSelectedUnit = isSelectedQueueItem
             && Number.isInteger(Number(q.item?._unitIndex));
 
           if (isSelectedUnit) {
@@ -1980,9 +1992,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             return newItem;
           }
 
-          if (q.is_item && q.item?.name && item.name === q.item.name
-            && (q.item._orderId === undefined || Number(q.item._orderId) === Number(orderId))
-            && (q.item._orderItemIndex === undefined || q.item._orderItemIndex === itemIndex)) {
+          if (isSelectedQueueItem) {
             // Single-item payment: only stamp the matching item
             if (Array.isArray(item.unitStates)) {
               const settlement = settleCashierItemUnitsForFiscalization(newItem, {
@@ -2136,6 +2146,88 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
           }
         } catch (error) {
           console.error(`Recipe consumption failed for confirmed order #${orderId}:`, error.message);
+        }
+      }
+    }
+    if (confirmedItems.length === 0 && q.is_item === true && selectedQueueItem
+      && !Number.isInteger(Number(q.item?._unitIndex))) {
+      const currentOrderResult = await pool.query(
+        'SELECT items FROM public.orders WHERE id = $1',
+        [selectedQueueItem.orderId],
+      );
+      let currentItems = currentOrderResult.rows[0]?.items;
+      if (typeof currentItems === 'string') currentItems = JSON.parse(currentItems || '[]');
+      const currentItem = Array.isArray(currentItems)
+        ? currentItems[selectedQueueItem.itemIndex]
+        : null;
+      const currentItemMatches = currentItem
+        && String(currentItem.name || '').trim().toLowerCase()
+          === String(q.item.name || '').trim().toLowerCase()
+        && currentItem._rowPaid !== true
+        && currentItem.voidProcessed !== true
+        && String(currentItem.status || '').toUpperCase() !== 'VOIDED'
+        && currentItem.creditRequested !== true
+        && !String(currentItem.payment_method || '').toUpperCase().includes('CREDIT');
+      if (currentItemMatches) {
+        let effectiveItem = applyCashierPourPrice(
+          currentItem,
+          pourPricing?.overrides.get(getCashierPourPriceKey(
+            selectedQueueItem.orderId,
+            selectedQueueItem.itemIndex,
+          )),
+        );
+        if (Array.isArray(currentItem.unitStates)) {
+          currentItem.unitStates.forEach((state, unitIndex) => {
+            if (!state) return;
+            effectiveItem = applyCashierPourPrice(
+              effectiveItem,
+              pourPricing?.overrides.get(getCashierPourPriceKey(
+                selectedQueueItem.orderId,
+                selectedQueueItem.itemIndex,
+                unitIndex,
+              )),
+            );
+          });
+          const settlement = settleCashierItemUnitsForFiscalization(effectiveItem, {
+            queueId: id,
+            orderItemIndex: selectedQueueItem.itemIndex,
+            paymentMethod: orderPaymentMethod,
+            transactionId,
+          });
+          if (settlement.fiscalItems.length > 0) {
+            confirmedItems.push(...settlement.fiscalItems);
+            currentItems[selectedQueueItem.itemIndex] = settlement.item;
+            await pool.query(
+              'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
+              [JSON.stringify(currentItems), selectedQueueItem.orderId],
+            );
+          }
+        } else {
+          const itemPaymentAmount = Math.max(
+            0,
+            getOrderItemPayableAmount(effectiveItem) - getOrderItemPaidAmount(effectiveItem),
+          );
+          const snapshot = buildCashierItemFiscalSnapshot(
+            { ...effectiveItem, ...q.item },
+            { amount: amountDue, paymentMethod: orderPaymentMethod, transactionId },
+          );
+          if (itemPaymentAmount > 0 && snapshot) {
+            confirmedItems.push(snapshot);
+            currentItems[selectedQueueItem.itemIndex] = {
+              ...effectiveItem,
+              _rowPaid: true,
+              paidAmount: getOrderItemPayableAmount(effectiveItem),
+              paid_at: snapshot.paid_at,
+              payment_confirmed: true,
+              payment_method: orderPaymentMethod,
+              transaction_id: transactionId || null,
+              paymentRequested: false,
+            };
+            await pool.query(
+              'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
+              [JSON.stringify(currentItems), selectedQueueItem.orderId],
+            );
+          }
         }
       }
     }
