@@ -220,6 +220,30 @@ test('T109 payload prefixes the local reference and maps paid POS lines', () => 
   assert.deepEqual(sequencedPayload.goodsDetails.map((item) => item.orderNumber), [0, 1]);
 });
 
+test('T109 tax summaries include the rounded tax from every goods line', () => {
+  const payload = buildT109Payload({
+    id: 48,
+    payment_method: 'Cash',
+    items: ['Item one', 'Item two'].map((name) => ({
+      name,
+      quantity: 1,
+      price: 0.04,
+      total: 0.04,
+      efris_goods_code: name,
+      efris_commodity_category_code: '90101501',
+      efris_measure_unit: '102',
+      efris_tax_category: '01',
+      efris_tax_rate: 0.18,
+    })),
+  }, {});
+
+  assert.deepEqual(payload.goodsDetails.map((item) => item.tax), ['0.01', '0.01']);
+  assert.equal(payload.taxDetails[0].taxAmount, '0.02');
+  assert.equal(payload.summary.taxAmount, '0.02');
+  assert.equal(payload.taxDetails[0].grossAmount, '0.08');
+  assert.equal(payload.taxDetails[0].netAmount, '0.06');
+});
+
 test('T109 refuses menu lines without explicit URA tax mappings', () => {
   assert.throws(() => buildT109Payload({
     id: 43,

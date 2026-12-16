@@ -159,6 +159,10 @@ function formatAmount(amount) {
   return Number(amount).toFixed(2);
 }
 
+function roundAmount(amount) {
+  return Number(formatAmount(amount));
+}
+
 function finitePositive(value, label, context = 'Cannot fiscalize order') {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) {
@@ -299,13 +303,14 @@ function eligibleItems(orderItems, { includePaymentMode = true } = {}) {
 
     const quantity = finitePositive(item.quantity ?? item.qty ?? 1, `item ${index + 1} quantity`);
     const originalUnitPrice = finitePositive(item.unitPrice ?? item.price ?? item.unit_price, `item ${index + 1} price`);
-    const gross = Number(item.payableAmount ?? item.total ?? originalUnitPrice * quantity);
-    if (!Number.isFinite(gross) || gross < 0) {
+    const rawGross = Number(item.payableAmount ?? item.total ?? originalUnitPrice * quantity);
+    if (!Number.isFinite(rawGross) || rawGross < 0) {
       throw new EfrisError(`Cannot fiscalize order: item ${index + 1} total is invalid.`, {
         statusCode: 400,
         code: 'EFRIS_INVALID_ORDER',
       });
     }
+    const gross = roundAmount(rawGross);
     if (gross <= 0) continue;
 
     const goodsCategoryId = String(
@@ -335,8 +340,8 @@ function eligibleItems(orderItems, { includePaymentMode = true } = {}) {
         code: 'EFRIS_INVALID_TAX_RATE',
       });
     }
-    const net = taxRate === 0 ? gross : gross / (1 + taxRate);
-    const tax = gross - net;
+    const net = taxRate === 0 ? gross : roundAmount(gross / (1 + taxRate));
+    const tax = roundAmount(gross - net);
     lines.push({
       item,
       orderNumber: lines.length,
@@ -406,9 +411,9 @@ export function buildT109Payload(order, taxpayer, { env = process.env, now = new
     }
   }
 
-  const netAmount = lines.reduce((total, line) => total + line.net, 0);
-  const taxAmount = lines.reduce((total, line) => total + line.tax, 0);
-  const grossAmount = lines.reduce((total, line) => total + line.gross, 0);
+  const netAmount = roundAmount(lines.reduce((total, line) => total + line.net, 0));
+  const taxAmount = roundAmount(lines.reduce((total, line) => total + line.tax, 0));
+  const grossAmount = roundAmount(lines.reduce((total, line) => total + line.gross, 0));
   if (hasExplicitPaymentLines) {
     groupedPayments.clear();
     let paymentTotal = 0;
@@ -489,11 +494,11 @@ export function buildT109Payload(order, taxpayer, { env = process.env, now = new
       buyerReferenceNo: String(buyer.buyerReferenceNo || ''),
     },
     goodsDetails: lines.map((line) => {
-      const originalGross = finitePositive(
+      const originalGross = roundAmount(finitePositive(
         line.item.unitPrice ?? line.item.price ?? line.item.unit_price,
         `item ${line.orderNumber} price`,
-      ) * line.quantity;
-      const discount = Math.max(0, originalGross - line.gross);
+      ) * line.quantity);
+      const discount = roundAmount(Math.max(0, originalGross - line.gross));
       return {
         item: String(line.item.name || line.item.menu_name || line.item.item || `Item ${line.orderNumber}`),
         itemCode: line.goodsCode,
