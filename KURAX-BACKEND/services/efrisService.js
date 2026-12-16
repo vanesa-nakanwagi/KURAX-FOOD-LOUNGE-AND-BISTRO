@@ -271,9 +271,14 @@ export function buildComplimentaryPaymentItems(item, paymentMethod, paymentAmoun
       { statusCode: 409, code: 'EFRIS_PAYMENT_TOTAL_MISMATCH' },
     );
   }
+  const quantity = Number(item.quantity || 1);
+  const netUnitPrice = payableAmount / quantity;
   return [{
     ...item,
     complimentary: false,
+    unitPrice: netUnitPrice,
+    price: netUnitPrice,
+    total: payableAmount,
     payableAmount,
     payment_method: paymentMethod,
   }];

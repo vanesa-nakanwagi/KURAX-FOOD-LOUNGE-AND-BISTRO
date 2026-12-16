@@ -215,8 +215,11 @@ test('complimentary item payments fiscalize only the payable balance after the w
   }, {});
 
   assert.equal(item.complimentary, false);
+  assert.equal(item.price, 10000);
   assert.equal(payload.summary.grossAmount, '10000.00');
-  assert.equal(payload.goodsDetails[0].discountTotal, '5000.00');
+  assert.equal(payload.goodsDetails[0].discountFlag, '2');
+  assert.equal(payload.goodsDetails[0].discountTotal, '');
+  assert.equal(payload.goodsDetails[0].unitPrice, '10000.00');
   assert.equal(payload.payWay[0].paymentAmount, '10000.00');
   assert.equal(payload.taxDetails[0].grossAmount, '10000.00');
   assert.throws(
