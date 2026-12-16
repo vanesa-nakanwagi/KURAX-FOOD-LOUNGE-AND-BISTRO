@@ -98,21 +98,35 @@ export function buildSafeLegacyFullPaymentSnapshot({
 }
 
 export function resolveCashierQueueItem(queueItem, sourceOrders) {
-  const itemName = String(queueItem?.name || '').trim().toLowerCase();
-  if (!itemName || !(sourceOrders instanceof Map)) return null;
+  if (!queueItem || !(sourceOrders instanceof Map)) return null;
 
-  const hintedOrderId = Number(queueItem._orderId);
+  const itemName = String(queueItem.name || '').trim().toLowerCase();
+  const queueItemId = queueItem.menu_item_id
+    ?? queueItem.menuItemId
+    ?? queueItem.menuId
+    ?? queueItem.id;
+  const hintedOrderId = Number(queueItem._orderId ?? queueItem.orderId ?? queueItem.order_id);
   const candidateOrders = Number.isInteger(hintedOrderId) && sourceOrders.has(hintedOrderId)
     ? [[hintedOrderId, sourceOrders.get(hintedOrderId)]]
     : [...sourceOrders.entries()];
-  const hintedIndex = Number(queueItem._orderItemIndex);
+  const hintedIndex = Number(
+    queueItem._orderItemIndex ?? queueItem.orderItemIndex ?? queueItem.itemIndex,
+  );
+  const matchesItem = (item) => {
+    if (!item || typeof item !== 'object') return false;
+    const sourceItemId = item.menu_item_id ?? item.menuItemId ?? item.menuId ?? item.id;
+    return (queueItemId != null && sourceItemId != null
+      && String(sourceItemId) === String(queueItemId))
+      || (Boolean(itemName)
+        && String(item.name || '').trim().toLowerCase() === itemName);
+  };
 
-  if (Number.isInteger(hintedIndex)) {
+  if (Number.isInteger(hintedIndex) && hintedIndex >= 0) {
     const [orderId, items] = candidateOrders.find(([candidateId]) => (
       Number(candidateId) === hintedOrderId
     )) || [];
     const item = Array.isArray(items) ? items[hintedIndex] : null;
-    if (item && String(item.name || '').trim().toLowerCase() === itemName) {
+    if (matchesItem(item)) {
       return { orderId: Number(orderId), itemIndex: hintedIndex, item };
     }
   }
@@ -120,7 +134,7 @@ export function resolveCashierQueueItem(queueItem, sourceOrders) {
   const matches = candidateOrders.flatMap(([orderId, items]) => (
     Array.isArray(items)
       ? items.flatMap((item, itemIndex) => (
-        String(item?.name || '').trim().toLowerCase() === itemName
+        matchesItem(item)
           ? [{ orderId: Number(orderId), itemIndex, item }]
           : []
       ))
@@ -152,22 +166,248 @@ export function buildCashierItemFiscalSnapshot(item, {
   };
 }
 
-export function matchesCashierItemOutstandingAmount(item, amount) {
-  const paymentAmount = roundMoney(Number(amount));
-  if (!item || item._rowPaid === true || item.voidProcessed === true
-    || String(item.status || '').toUpperCase() === 'VOIDED'
-    || item.creditRequested === true
-    || String(item.payment_method || '').toUpperCase().includes('CREDIT')
-    || !Number.isFinite(paymentAmount) || paymentAmount <= 0) {
-    return false;
+function getCashierQueueItemReferences(queue) {
+  const selectedItems = Array.isArray(queue?.selectedItems) ? queue.selectedItems : [];
+  const queuedItems = Array.isArray(queue?.items) ? queue.items : [];
+  if (queue?.is_item === true) {
+    return [queue.item || selectedItems[0] || queuedItems[0]].filter(Boolean);
+  }
+  return selectedItems.length ? selectedItems : queuedItems;
+}
+
+function getCashierFiscalItemIneligibilityReason(item) {
+  if (!item || typeof item !== 'object') return 'The selected source item is invalid.';
+  if (item._rowPaid === true || item.paid_at) return 'The selected source item is already paid.';
+  if (item.voidProcessed === true || String(item.status || '').toUpperCase() === 'VOIDED') {
+    return 'The selected source item is voided.';
+  }
+  if (item.creditRequested === true || String(item.payment_method || '').toUpperCase().includes('CREDIT')) {
+    return 'The selected source item is credit-only.';
+  }
+  if (item.complimentary === true || Number(item.complimentaryWaivedAmount || 0) > 0) {
+    return 'The selected source item is complimentary.';
+  }
+  return null;
+}
+
+function cents(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? Math.round(amount * 100) : null;
+}
+
+export function buildCashierPaymentSnapshotFromOrders({
+  queue,
+  sourceOrders,
+  amount,
+  paymentMethod,
+  transactionId,
+  paidAt = new Date().toISOString(),
+} = {}) {
+  const failure = (reason) => ({ items: null, updatedOrders: [], reason });
+  if (!(sourceOrders instanceof Map)) return failure('Source orders were not available as a map.');
+
+  const explicitItems = getCashierQueueItemReferences(queue);
+  let entries;
+  if (queue?.is_item === true || explicitItems.length > 0) {
+    entries = explicitItems.map((reference) => {
+      const resolved = resolveCashierQueueItem(reference, sourceOrders);
+      if (resolved) return { ...resolved, reference };
+      return sourceOrders.size === 0
+        ? { orderId: null, itemIndex: null, item: reference, reference }
+        : null;
+    });
+    if (!entries.length || entries.some((entry) => !entry)) {
+      return failure('A queued item could not be matched to a unique source-order line.');
+    }
+  } else {
+    entries = [...sourceOrders.entries()].flatMap(([orderId, items]) => (
+      Array.isArray(items)
+        ? items.map((item, itemIndex) => ({
+          orderId: Number(orderId),
+          itemIndex,
+          item,
+          reference: null,
+        }))
+        : []
+    ));
   }
 
-  const outstandingAmount = roundMoney(Math.max(
-    0,
-    getOrderItemPayableAmount(item) - getOrderItemPaidAmount(item),
-  ));
-  return outstandingAmount > 0
-    && Math.round(outstandingAmount * 100) === Math.round(paymentAmount * 100);
+  const requestedAmountCents = cents(amount);
+  if (requestedAmountCents == null || requestedAmountCents <= 0) {
+    return failure('The payment amount is not a positive valid amount.');
+  }
+
+  const updatedOrders = new Map();
+  const snapshots = [];
+  const seenEntries = new Set();
+  let snapshotTotalCents = 0;
+  const queueId = Number(queue?.id);
+
+  for (const entry of entries) {
+    const { orderId, itemIndex, reference } = entry;
+    let item = entry.item;
+    const ineligibilityReason = getCashierFiscalItemIneligibilityReason(item);
+    if (ineligibilityReason) {
+      if (queue?.is_item === true || explicitItems.length > 0) {
+        return failure(ineligibilityReason);
+      }
+      continue;
+    }
+
+    const entryKey = `${orderId ?? 'queue'}:${itemIndex ?? 'item'}`;
+    if (seenEntries.has(entryKey)) return failure('The queue references the same item more than once.');
+    seenEntries.add(entryKey);
+
+    const updatedItems = orderId != null
+      ? updatedOrders.get(orderId) || [...sourceOrders.get(orderId)]
+      : null;
+    if (updatedItems) item = updatedItems[itemIndex];
+
+    const requestedUnitIndex = Number(
+      reference?._unitIndex ?? reference?.unitIndex,
+    );
+    const hasRequestedUnitIndex = (reference?._unitIndex != null || reference?.unitIndex != null)
+      && Number.isInteger(requestedUnitIndex)
+      && requestedUnitIndex >= 0;
+    const unitStates = Array.isArray(item.unitStates) ? [...item.unitStates] : [];
+    if (unitStates.length > 0) {
+      const unitIndexes = hasRequestedUnitIndex
+        ? [requestedUnitIndex]
+        : unitStates.map((_, index) => index);
+      const originalAmount = getOrderItemOriginalAmount(item);
+      const grossPerUnit = originalAmount / unitStates.length;
+      const fiscalUnits = [];
+
+      for (const unitIndex of unitIndexes) {
+        const state = unitStates[unitIndex];
+        if (!state || state.paid === true || state.voidProcessed === true
+          || state.voidRequested === true || state.creditRequested === true) {
+          continue;
+        }
+        if (state.paymentRequested === true
+          && Number(state.cashierQueueId) !== queueId) {
+          continue;
+        }
+        if (queue?.is_item === true && hasRequestedUnitIndex
+          && (state.paymentRequested !== true
+            || Number(state.cashierQueueId) !== queueId)) {
+          return failure('The selected item unit is not pending on this cashier request.');
+        }
+
+        const payableAmount = roundMoney(Math.max(
+          0,
+          getOrderItemUnitPayableAmount(item, unitIndex) - Number(state.paidAmount || 0),
+        ));
+        if (payableAmount <= 0) continue;
+
+        unitStates[unitIndex] = {
+          ...state,
+          paid: true,
+          paidAmount: roundMoney(Number(state.paidAmount || 0) + payableAmount),
+          paymentRequested: false,
+          cashierQueueId: null,
+          paidAt,
+          paymentMethod: String(paymentMethod || '').toLowerCase(),
+          transactionId: transactionId || null,
+        };
+        fiscalUnits.push({
+          ...item,
+          quantity: 1,
+          price: grossPerUnit,
+          originalUnitPrice: grossPerUnit,
+          originalLineAmount: grossPerUnit,
+          payableAmount,
+          paidAmount: payableAmount,
+          line_total: payableAmount,
+          _rowPaid: true,
+          unitStates: undefined,
+          _unitIndex: unitIndex,
+          _unitCount: unitStates.length,
+          _orderId: orderId ?? item._orderId ?? item.orderId ?? null,
+          _orderItemIndex: itemIndex ?? item._orderItemIndex ?? item.itemIndex ?? null,
+          _approvedUnitSale: true,
+          paid_at: paidAt,
+          payment_confirmed: true,
+          payment_method: String(paymentMethod || '').toLowerCase(),
+          transaction_id: transactionId || null,
+          paymentRequested: false,
+        });
+      }
+
+      if (!fiscalUnits.length) {
+        if (queue?.is_item === true || explicitItems.length > 0) {
+          return failure('The selected item has no unpaid eligible units.');
+        }
+        continue;
+      }
+      snapshots.push(...fiscalUnits);
+      snapshotTotalCents += fiscalUnits.reduce(
+        (total, fiscalItem) => total + (cents(fiscalItem.payableAmount) || 0),
+        0,
+      );
+      if (updatedItems) {
+        const activeUnits = unitStates.filter((state) => state?.voidProcessed !== true);
+        updatedItems[itemIndex] = {
+          ...item,
+          unitStates,
+          _rowPaid: activeUnits.length > 0 && activeUnits.every((state) => state?.paid === true),
+          paidAmount: getOrderItemPaidAmount({ ...item, unitStates }),
+        };
+        updatedOrders.set(orderId, updatedItems);
+      }
+      continue;
+    }
+
+    if (hasRequestedUnitIndex && orderId != null) {
+      return failure('The selected item unit could not be found in its source order.');
+    }
+    const payableAmount = getOrderItemPayableAmount(item);
+    const paidAmount = getOrderItemPaidAmount(item);
+    const outstandingAmount = roundMoney(Math.max(0, payableAmount - paidAmount));
+    if (outstandingAmount <= 0) {
+      if (queue?.is_item === true || explicitItems.length > 0) {
+        return failure('The selected item has no outstanding payable balance.');
+      }
+      continue;
+    }
+
+    const fiscalItem = buildCashierItemFiscalSnapshot(item, {
+      amount: outstandingAmount,
+      paymentMethod: String(paymentMethod || '').toLowerCase(),
+      transactionId,
+      paidAt,
+    });
+    snapshots.push({
+      ...fiscalItem,
+      _orderId: orderId ?? item._orderId ?? item.orderId ?? null,
+      _orderItemIndex: itemIndex ?? item._orderItemIndex ?? item.itemIndex ?? null,
+    });
+    snapshotTotalCents += cents(outstandingAmount);
+    if (updatedItems) {
+      updatedItems[itemIndex] = {
+        ...item,
+        _rowPaid: true,
+        paidAmount: payableAmount,
+        paid_at: paidAt,
+        payment_confirmed: true,
+        payment_method: String(paymentMethod || '').toLowerCase(),
+        transaction_id: transactionId || null,
+        paymentRequested: false,
+      };
+      updatedOrders.set(orderId, updatedItems);
+    }
+  }
+
+  if (!snapshots.length) return failure('No unpaid eligible source items were found.');
+  if (snapshotTotalCents !== requestedAmountCents) {
+    return failure(
+      `Resolved item total UGX ${snapshotTotalCents / 100} does not match payment amount UGX ${requestedAmountCents / 100}.`,
+    );
+  }
+  return {
+    items: snapshots,
+    updatedOrders: [...updatedOrders.entries()].map(([orderId, items]) => ({ orderId, items })),
+  };
 }
 
 export function settleCashierItemUnitsForFiscalization(item, {

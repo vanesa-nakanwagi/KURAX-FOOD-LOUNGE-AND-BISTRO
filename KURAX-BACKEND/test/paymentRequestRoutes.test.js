@@ -19,6 +19,8 @@ function makeRequestHarness({
   queueStatus = 'Pending',
   ownerId = actor.id,
   hasCreditRecord = queueStatus === 'PendingManagerApproval',
+  queueOverrides = {},
+  orderItems,
 } = {}) {
   const queue = {
     id: 55,
@@ -37,12 +39,13 @@ function makeRequestHarness({
     },
     requested_by: actor.name,
     public_order_ref: null,
+    ...queueOverrides,
   };
   const order = {
     id: 1,
     staff_id: ownerId,
     staff_name: ownerId === actor.id ? actor.name : 'Another Waiter',
-    items: [{
+    items: orderItems || [{
       name: 'Mojito',
       quantity: 2,
       price: 15000,
@@ -110,6 +113,19 @@ function makeRequestHarness({
     if (sql.includes('SELECT staff_name FROM orders')) return { rows: [{ staff_name: order.staff_name }] };
     if (sql.includes('FROM public.orders') && sql.includes('ANY($1::int[])')) {
       return { rows: [{ id: order.id, items: order.items }] };
+    }
+    if (sql.includes('SELECT items FROM orders WHERE id = $1')
+      || sql.includes('SELECT items FROM public.orders WHERE id = $1')) {
+      return { rows: [{ items: order.items }] };
+    }
+    if (sql.includes('INSERT INTO public.orders')) return { rows: [{ id: 900 }] };
+    if (sql.includes('UPDATE cashier_queue')) {
+      queue.status = 'Confirmed';
+      return { rows: [{ id: queue.id }] };
+    }
+    if (sql.includes('UPDATE orders SET items = $1')) {
+      order.items = JSON.parse(params[0]);
+      return { rows: [] };
     }
     if (sql.includes('FROM public.chart_of_accounts')) {
       return { rows: [{ code: params[0], name: `Account ${params[0]}` }] };
@@ -355,6 +371,93 @@ test('cashier confirmation rejects payment allocations that do not equal the amo
     assert.equal(response.status, 400);
     assert.match(result.error, /must total/);
     assert.equal(calls.some(call => call.sql === 'BEGIN'), false);
+  });
+});
+
+test('cashier confirms a 10000 single-item cash payment and saves its fiscal snapshot', async () => {
+  const { app, calls, queue } = makeRequestHarness({
+    queueOverrides: {
+      order_ids: [1],
+      label: 'Test drink',
+      amount: 10000,
+      method: 'Cash',
+      is_item: true,
+      item: {
+        name: 'Test drink',
+        menuItemId: 501,
+        orderId: 1,
+        orderItemIndex: 0,
+      },
+    },
+    orderItems: [{
+      name: 'Test drink',
+      menu_item_id: 501,
+      quantity: 1,
+      price: 10000,
+    }],
+  });
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/cashier-queue/55/confirm`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payment_lines: [{ method: 'Cash', amount: 10000 }] }),
+    });
+    const result = await response.json();
+    const insert = calls.find((call) => (
+      call.sql.includes('INSERT INTO public.orders')
+      && call.sql.includes('efris_fiscal_items')
+    ));
+
+    assert.equal(response.status, 200);
+    assert.equal(result.amount, 10000);
+    assert.equal(queue.status, 'Confirmed');
+    assert.ok(insert);
+    const snapshot = JSON.parse(insert.params[1]);
+    assert.equal(snapshot.length, 1);
+    assert.equal(snapshot[0].name, 'Test drink');
+    assert.equal(snapshot[0].payableAmount, 10000);
+  });
+});
+
+test('cashier confirms a 10000 multi-item cash payment and saves every paid line', async () => {
+  const { app, calls, queue } = makeRequestHarness({
+    queueOverrides: {
+      order_ids: [],
+      orderId: 1,
+      label: 'Full Table',
+      amount: 10000,
+      method: 'Cash',
+      is_item: false,
+      item: null,
+    },
+    orderItems: [
+      { name: 'Test snack', quantity: 1, price: 4000 },
+      { name: 'Test juice', quantity: 1, price: 6000 },
+    ],
+  });
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/cashier-queue/55/confirm`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payment_lines: [{ method: 'Cash', amount: 10000 }] }),
+    });
+    const result = await response.json();
+    const insert = calls.find((call) => (
+      call.sql.includes('INSERT INTO public.orders')
+      && call.sql.includes('efris_fiscal_items')
+    ));
+
+    assert.equal(response.status, 200);
+    assert.equal(result.amount, 10000);
+    assert.equal(queue.status, 'Confirmed');
+    assert.ok(insert);
+    const snapshot = JSON.parse(insert.params[1]);
+    assert.deepEqual(snapshot.map((item) => item.name), ['Test snack', 'Test juice']);
+    assert.equal(snapshot.reduce((total, item) => total + item.payableAmount, 0), 10000);
   });
 });
 

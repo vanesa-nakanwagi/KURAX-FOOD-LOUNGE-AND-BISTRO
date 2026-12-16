@@ -28,8 +28,7 @@ import {
 } from '../helpers/cashierPayments.js';
 import { applyProportionalPartialPayment } from '../helpers/cashierCreditPayments.js';
 import {
-  buildCashierItemFiscalSnapshot,
-  matchesCashierItemOutstandingAmount,
+  buildCashierPaymentSnapshotFromOrders,
   resolveCashierQueueItem,
   settleCashierItemUnitsForFiscalization,
 } from '../helpers/cashierFiscalItems.js';
@@ -216,8 +215,28 @@ function parseQueueItem(value) {
   return value && typeof value === 'object' ? value : null;
 }
 
+function parseQueueItems(value) {
+  const parsed = parseQueueItem(value);
+  if (Array.isArray(parsed)) return parsed;
+  return parsed && typeof parsed === 'object' ? [parsed] : [];
+}
+
+function hasQueueUnitIndex(item) {
+  return item?._unitIndex !== undefined
+    && item?._unitIndex !== null
+    && Number.isInteger(Number(item._unitIndex));
+}
+
 function getQueueOrderIds(value) {
-  return [...new Set(parseOrderIds(value).filter(id => Number.isInteger(id) && id > 0))];
+  let normalized = value;
+  if (typeof value === 'string') {
+    try {
+      normalized = JSON.parse(value);
+    } catch {
+      normalized = value;
+    }
+  }
+  return [...new Set(parseOrderIds(normalized).filter(id => Number.isInteger(id) && id > 0))];
 }
 
 // ─── HELPER: derive order status from its items array ────────────────────────
@@ -1756,9 +1775,25 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     }
 
     q.item = parseQueueItem(q.item);
+    if (!q.item && q.is_item === true) {
+      q.item = parseQueueItems(q.selectedItems)[0] || parseQueueItems(q.items)[0] || null;
+    }
+    const queuedItemReferences = [
+      q.item,
+      ...parseQueueItems(q.items),
+      ...parseQueueItems(q.selectedItems),
+    ].filter(Boolean);
     const sourceOrderIds = [...new Set([
-      ...getQueueOrderIds(q.order_ids || []),
-      Number(q.item?._orderId),
+      ...getQueueOrderIds(q.order_ids),
+      ...getQueueOrderIds(q.orderIds),
+      ...getQueueOrderIds(q.original_order_ids),
+      ...getQueueOrderIds(q.order_id),
+      ...getQueueOrderIds(q.orderId),
+      ...queuedItemReferences.flatMap((item) => [
+        ...getQueueOrderIds(item._orderId),
+        ...getQueueOrderIds(item.order_id),
+        ...getQueueOrderIds(item.orderId),
+      ]),
     ].filter((orderId) => Number.isInteger(orderId) && orderId > 0))];
     const sourceOrdersResult = sourceOrderIds.length
       ? await pool.query(
@@ -1774,7 +1809,8 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     const selectedQueueItem = q.is_item === true
       ? resolveCashierQueueItem(q.item, sourceOrders)
       : null;
-    if (q.is_item === true && !selectedQueueItem) {
+    if (q.is_item === true && !selectedQueueItem
+      && (sourceOrderIds.length > 0 || !q.item)) {
       return res.status(409).json({
         error: 'The selected item could not be matched to one unpaid source item. Refresh the table and submit a new request.',
       });
@@ -1850,7 +1886,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     const paymentMethod = payment.method;
     const orderPaymentMethod = paymentMethod.toLowerCase();
     const transactionId = payment.transaction_id || '';
-    if (q.is_item === true && Number.isInteger(Number(q.item?._unitIndex))) {
+    if (q.is_item === true && hasQueueUnitIndex(q.item)) {
       const sourceOrderId = Number(q.item?._orderId);
       const sourceIndex = Number(q.item?._orderItemIndex);
       const unitIndex = Number(q.item?._unitIndex);
@@ -1875,7 +1911,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       }
     }
 
-    const revenueBreakdown = await getSaleRevenueBreakdown(parseOrderIds(q.order_ids || []), {
+    const revenueBreakdown = await getSaleRevenueBreakdown(sourceOrderIds, {
       item: q.item,
       isItem: q.is_item,
       amount: amountDue,
@@ -1883,8 +1919,8 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       sourceOrders,
     });
     let waiterName = null;
-    if (q.order_ids && q.order_ids.length) {
-      waiterName = await getStaffNameFromOrderIds(q.order_ids, q.requested_by || null);
+    if (sourceOrderIds.length) {
+      waiterName = await getStaffNameFromOrderIds(sourceOrderIds, q.requested_by || null);
     }
     if (!waiterName) waiterName = q.requested_by || null;
 
@@ -1908,10 +1944,12 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
         let updated = false;
         const unitPaidItems = [];
         const updatedItems = items.map((item, itemIndex) => {
-          let newItem = applyCashierPourPrice(
-            item,
-            pourPricing?.overrides.get(getCashierPourPriceKey(Number(orderId), itemIndex))
-          );
+          let newItem = {
+            ...applyCashierPourPrice(
+              item,
+              pourPricing?.overrides.get(getCashierPourPriceKey(Number(orderId), itemIndex))
+            ),
+          };
           if (Array.isArray(item.unitStates)) {
             item.unitStates.forEach((state, unitIndex) => {
               if (!state) return;
@@ -1926,7 +1964,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             && selectedQueueItem?.itemIndex === itemIndex
             && selectedQueueItem?.orderId === Number(orderId);
           const isSelectedUnit = isSelectedQueueItem
-            && Number.isInteger(Number(q.item?._unitIndex));
+            && hasQueueUnitIndex(q.item);
 
           if (isSelectedUnit) {
             const unitIndex = Number(q.item._unitIndex);
@@ -2127,7 +2165,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             orderId,
             items: unitPaidItems.length
               ? unitPaidItems
-              : q.is_item === true && Number.isInteger(Number(q.item?._unitIndex))
+              : q.is_item === true && hasQueueUnitIndex(q.item)
                 ? []
                 : updatedItems,
             businessDate: req.businessDate,
@@ -2142,140 +2180,66 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       }
     }
     let missingSnapshotContext = null;
-    if (confirmedItems.length === 0 && q.is_item === true && selectedQueueItem
-      && !Number.isInteger(Number(q.item?._unitIndex))) {
-      const currentOrderResult = await pool.query(
-        'SELECT items FROM public.orders WHERE id = $1',
-        [selectedQueueItem.orderId],
-      );
-      let currentItems = currentOrderResult.rows[0]?.items;
-      if (typeof currentItems === 'string') currentItems = JSON.parse(currentItems || '[]');
-      const currentItem = Array.isArray(currentItems)
-        ? currentItems[selectedQueueItem.itemIndex]
-        : null;
-      const currentItemMatches = currentItem
-        && String(currentItem.name || '').trim().toLowerCase()
-          === String(q.item.name || '').trim().toLowerCase()
-        && matchesCashierItemOutstandingAmount(currentItem, amountDue);
-      missingSnapshotContext = {
-        queueId: Number(id),
-        sourceOrderId: selectedQueueItem.orderId,
-        sourceItemIndex: selectedQueueItem.itemIndex,
-        itemName: String(q.item.name || ''),
-        requestedAmount: Number(amountDue),
-        sourceRowPaid: currentItem?._rowPaid === true,
-        sourceItemPaymentRequested: currentItem?.paymentRequested === true,
-        sourcePaidAmount: currentItem ? getOrderItemPaidAmount(currentItem) : null,
-        sourceOutstandingAmount: currentItem
-          ? Math.max(0, getOrderItemPayableAmount(currentItem) - getOrderItemPaidAmount(currentItem))
-          : null,
-        sourceUnitStates: Array.isArray(currentItem?.unitStates)
-          ? currentItem.unitStates.map((state) => ({
-            paid: state?.paid === true,
-            paymentRequested: state?.paymentRequested === true,
-            cashierQueueId: state?.cashierQueueId ?? null,
-            paidAmount: Number(state?.paidAmount || 0),
-            voidProcessed: state?.voidProcessed === true,
-            voidRequested: state?.voidRequested === true,
-          }))
-          : null,
-        sourceItemMatched: Boolean(currentItemMatches),
-      };
-      if (currentItemMatches) {
-        let effectiveItem = applyCashierPourPrice(
-          currentItem,
-          pourPricing?.overrides.get(getCashierPourPriceKey(
-            selectedQueueItem.orderId,
-            selectedQueueItem.itemIndex,
-          )),
-        );
-        if (Array.isArray(currentItem.unitStates)) {
-          currentItem.unitStates.forEach((state, unitIndex) => {
-            if (!state) return;
-            effectiveItem = applyCashierPourPrice(
-              effectiveItem,
-              pourPricing?.overrides.get(getCashierPourPriceKey(
-                selectedQueueItem.orderId,
-                selectedQueueItem.itemIndex,
-                unitIndex,
-              )),
-            );
-          });
-          const settlement = settleCashierItemUnitsForFiscalization(effectiveItem, {
-            queueId: id,
-            orderItemIndex: selectedQueueItem.itemIndex,
-            paymentMethod: orderPaymentMethod,
-            transactionId,
-          });
-          if (settlement.fiscalItems.length > 0) {
-            const settledAmount = settlement.fiscalItems.reduce(
-              (total, fiscalItem) => total + Number(fiscalItem.payableAmount || 0),
-              0,
-            );
-            if (Math.round(settledAmount * 100) === Math.round(Number(amountDue) * 100)) {
-              confirmedItems.push(...settlement.fiscalItems);
-              currentItems[selectedQueueItem.itemIndex] = settlement.item;
-              await pool.query(
-                'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
-                [JSON.stringify(currentItems), selectedQueueItem.orderId],
-              );
-            }
-          }
-        } else {
-          const snapshot = buildCashierItemFiscalSnapshot(
-            { ...effectiveItem, ...q.item },
-            { amount: amountDue, paymentMethod: orderPaymentMethod, transactionId },
+    if (confirmedItems.length === 0) {
+      const currentSourceResult = sourceOrderIds.length
+        ? await pool.query(
+          'SELECT id, items FROM public.orders WHERE id = ANY($1::int[])',
+          [sourceOrderIds],
+        )
+        : { rows: [] };
+      const currentSourceOrders = new Map(currentSourceResult.rows.map((row) => {
+        let items = row.items;
+        if (typeof items === 'string') items = JSON.parse(items || '[]');
+        return [Number(row.id), Array.isArray(items) ? items : []];
+      }));
+      const snapshotResult = buildCashierPaymentSnapshotFromOrders({
+        queue: q,
+        sourceOrders: currentSourceOrders,
+        amount: amountDue,
+        paymentMethod: orderPaymentMethod,
+        transactionId,
+      });
+      if (snapshotResult.items) {
+        confirmedItems.push(...snapshotResult.items);
+        for (const updatedOrder of snapshotResult.updatedOrders) {
+          await pool.query(
+            'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
+            [JSON.stringify(updatedOrder.items), updatedOrder.orderId],
           );
-          if (matchesCashierItemOutstandingAmount(effectiveItem, amountDue) && snapshot) {
-            confirmedItems.push(snapshot);
-            currentItems[selectedQueueItem.itemIndex] = {
-              ...effectiveItem,
-              _rowPaid: true,
-              paidAmount: getOrderItemPayableAmount(effectiveItem),
-              paid_at: snapshot.paid_at,
-              payment_confirmed: true,
-              payment_method: orderPaymentMethod,
-              transaction_id: transactionId || null,
-              paymentRequested: false,
-            };
-            await pool.query(
-              'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
-              [JSON.stringify(currentItems), selectedQueueItem.orderId],
+          try {
+            const orderSnapshotItems = snapshotResult.items.filter(
+              (item) => Number(item._orderId) === Number(updatedOrder.orderId),
             );
+            const consumption = await consumeSoldOrderItems({
+              orderId: updatedOrder.orderId,
+              items: orderSnapshotItems,
+              businessDate: req.businessDate,
+              createdBy: confirmed_by || 'Cashier',
+            });
+            for (const entry of consumption.filter((record) => (
+              !['CONSUMED', 'CONSUMED_COST_REVIEW', 'ALREADY_CONSUMED'].includes(record.status)
+            ))) {
+              console.warn(`Recipe consumption ${entry.status} for order #${updatedOrder.orderId}: ${entry.order_item}`);
+            }
+          } catch (error) {
+            console.error(`Recipe consumption failed for confirmed order #${updatedOrder.orderId}:`, error.message);
           }
         }
+      } else {
+        missingSnapshotContext = {
+          queueId: Number(id),
+          isItem: q.is_item === true,
+          sourceOrderIds,
+          itemReferences: queuedItemReferences.map((item) => ({
+            name: item.name || null,
+            itemId: item.menu_item_id ?? item.menuItemId ?? item.menuId ?? item.id ?? null,
+            orderId: item._orderId ?? item.order_id ?? item.orderId ?? null,
+            orderItemIndex: item._orderItemIndex ?? item.orderItemIndex ?? item.itemIndex ?? null,
+          })),
+          requestedAmount: Number(amountDue),
+          reason: snapshotResult.reason,
+        };
       }
-    }
-    if (confirmedItems.length === 0 && q.is_item && q.item && sourceOrderIds.length === 0) {
-      let paidItem = applyCashierPourPrice(
-        q.item,
-        pourPricing?.overrides.get(getCashierPourPriceKey(
-          q.item._orderId ?? null,
-          q.item._orderItemIndex ?? null
-        ))
-      );
-      if (Number.isInteger(Number(q.item._unitIndex))) {
-        paidItem = applyCashierPourPrice(
-          paidItem,
-          pourPricing?.overrides.get(getCashierPourPriceKey(
-            q.item._orderId ?? null,
-            q.item._orderItemIndex ?? null,
-            Number(q.item._unitIndex)
-          ))
-        );
-      }
-      confirmedItems.push({
-        ...paidItem,
-        _rowPaid: true,
-        paidAmount: Number(amountDue),
-        line_total: Number(amountDue),
-        payableAmount: Number(amountDue),
-        paid_at: new Date().toISOString(),
-        payment_confirmed: true,
-        payment_method: orderPaymentMethod,
-        transaction_id: transactionId || null,
-        paymentRequested: false,
-      });
     }
     if (confirmedItems.length === 0) {
       console.warn('Cashier payment confirmation produced no item snapshot:', missingSnapshotContext || {
@@ -2766,7 +2730,7 @@ router.patch("/cashier-queue/cancel-pending", async (req, res) => {
             && q.item?.name === item.name
             && Number(q.item?._orderItemIndex) === itemIndex
             && Number(q.item?._orderId) === Number(orderId)
-            && Number.isInteger(Number(q.item?._unitIndex));
+            && hasQueueUnitIndex(q.item);
           if (isSelectedUnit && Array.isArray(item.unitStates)) {
             const unitIndex = Number(q.item._unitIndex);
             const unitStates = getOrderItemUnitStates(item);
@@ -2871,7 +2835,7 @@ router.patch("/cashier-queue/:id/reject", requireCashier, async (req, res) => {
                 && q.item?.name === item.name
                 && Number(q.item?._orderItemIndex) === itemIndex
                 && Number(q.item?._orderId) === Number(orderId)
-                && Number.isInteger(Number(q.item?._unitIndex));
+                && hasQueueUnitIndex(q.item);
               if (isSelectedUnit && Array.isArray(item.unitStates)) {
                 const unitIndex = Number(q.item._unitIndex);
                 const unitStates = getOrderItemUnitStates(item);

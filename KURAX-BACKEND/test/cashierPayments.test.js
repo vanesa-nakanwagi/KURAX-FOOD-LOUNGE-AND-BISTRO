@@ -7,7 +7,7 @@ import {
 import {
   buildSafeLegacyFullPaymentSnapshot,
   buildCashierItemFiscalSnapshot,
-  matchesCashierItemOutstandingAmount,
+  buildCashierPaymentSnapshotFromOrders,
   resolveCashierQueueItem,
   settleCashierItemUnitsForFiscalization,
 } from '../helpers/cashierFiscalItems.js';
@@ -105,17 +105,55 @@ test('whole-item cashier confirmation snapshots only unpaid, non-voided units', 
     assert.ok(Number.isFinite(Date.parse(snapshot.paid_at)));
   });
 
-  test('matches a single-item payment only to the uniquely selected line outstanding amount', () => {
-    const item = {
-      name: 'Tusker Cider',
-      quantity: 1,
-      price: 7000,
-      paidAmount: 0,
-    };
-    assert.equal(matchesCashierItemOutstandingAmount(item, 7000), true);
-    assert.equal(matchesCashierItemOutstandingAmount(item, 6999), false);
-    assert.equal(matchesCashierItemOutstandingAmount({ ...item, _rowPaid: true }, 7000), false);
-    assert.equal(matchesCashierItemOutstandingAmount({ ...item, paidAmount: 1000 }, 7000), false);
+  test('builds a 10000 single-item cashier snapshot using menu-item ID aliases', () => {
+    const sourceOrders = new Map([
+      [17, [{ name: 'Test drink', menu_item_id: 501, quantity: 1, price: 10000 }]],
+    ]);
+    const result = buildCashierPaymentSnapshotFromOrders({
+      queue: {
+        id: 55,
+        is_item: true,
+        item: { name: 'Test drink', menuItemId: 501, orderId: 17, orderItemIndex: 0 },
+      },
+      sourceOrders,
+      amount: 10000,
+      paymentMethod: 'cash',
+    });
+
+    assert.equal(result.reason, undefined);
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].payableAmount, 10000);
+    assert.equal(result.items[0]._orderId, 17);
+    assert.equal(result.updatedOrders[0].items[0]._rowPaid, true);
+  });
+
+  test('builds a 10000 table snapshot from all unpaid source-order items', () => {
+    const sourceOrders = new Map([
+      [18, [
+        { name: 'Test snack', quantity: 1, price: 4000 },
+        { name: 'Test juice', quantity: 1, price: 6000 },
+      ]],
+    ]);
+    const result = buildCashierPaymentSnapshotFromOrders({
+      queue: { id: 56, orderId: 18, is_item: false },
+      sourceOrders,
+      amount: 10000,
+      paymentMethod: 'cash',
+    });
+
+    assert.equal(result.reason, undefined);
+    assert.equal(result.items.length, 2);
+    assert.equal(result.items.reduce((total, item) => total + item.payableAmount, 0), 10000);
+    assert.equal(result.updatedOrders[0].items.every((item) => item._rowPaid), true);
+
+    const mismatch = buildCashierPaymentSnapshotFromOrders({
+      queue: { id: 56, orderId: 18, is_item: false },
+      sourceOrders,
+      amount: 9000,
+      paymentMethod: 'cash',
+    });
+    assert.equal(mismatch.items, null);
+    assert.match(mismatch.reason, /does not match payment amount/);
   });
 
   test('allows legacy snapshot backfill only for one full, non-split payment', () => {
