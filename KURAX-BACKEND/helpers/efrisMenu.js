@@ -31,13 +31,13 @@ function defaultCommodityCategory(menu) {
 export function getEfrisMenuMappings(menu, env = process.env) {
   const isBaristaService = String(menu.station || '').trim().toLowerCase() === 'barista';
   const goodsTypeCode = isBaristaService ? '102' : '101';
-  const goodsCode = String(
-    menu.efris_goods_code
-      || menu.sku
-      || menu.item_sku
-      || menu.item_code
-      || (menu.id ? `KURAX-ITEM-${menu.id}` : ''),
+  const savedGoodsCode = String(
+    menu.efris_goods_code || menu.sku || menu.item_sku || menu.item_code || '',
   ).trim();
+  const legacyAutoGoodsCode = menu.id ? `KURAX-ITEM-${menu.id}` : '';
+  const goodsCode = isBaristaService && (!savedGoodsCode || savedGoodsCode === legacyAutoGoodsCode)
+    ? (menu.id ? `KURAX-SVC-${menu.id}` : '')
+    : savedGoodsCode || legacyAutoGoodsCode;
   const configuredCommodityCategoryCode = String(
     menu.efris_commodity_category_code || menu.efris_goods_category_id || '',
   ).trim();

@@ -27,8 +27,10 @@ test('EFRIS maps Barista station menu items as non-stock services', () => {
     id: 311,
     name: 'Mint, Cucumber, Ginger',
     station: 'Barista',
+    efris_goods_code: 'KURAX-ITEM-311',
     efris_measure_unit: '101',
   });
+  assert.equal(baristaMappings.efris_goods_code, 'KURAX-SVC-311');
   assert.equal(baristaMappings.efris_goods_type_code, '102');
   assert.equal(baristaMappings.efris_measure_unit, '102');
   assert.equal(getEfrisMenuMappings({
@@ -425,7 +427,7 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
       } else if (interfaceCode === 'T130') {
         if ([1, 3].includes(t130Requests.length)) {
           responseContent = [{
-            goodsCode: t130Requests.length === 1 ? 'KURAX-ITEM-42' : 'KURAX-ITEM-45',
+            goodsCode: t130Requests.length === 1 ? 'KURAX-ITEM-42' : 'KURAX-SVC-45',
             returnCode: '00',
             returnMessage: 'Success',
           }];
@@ -584,7 +586,7 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
     originalQuantity: '',
   });
   assert.equal(goods.goodsCode, 'KURAX-ITEM-42');
-  assert.equal(baristaGoods.goodsCode, 'KURAX-ITEM-45');
+  assert.equal(baristaGoods.goodsCode, 'KURAX-SVC-45');
   assert.equal(baristaGoods.goodsTypeCode, '102');
   assert.equal(baristaGoods.measureUnit, '102');
   assert.equal(goods.measureUnit, '101');
