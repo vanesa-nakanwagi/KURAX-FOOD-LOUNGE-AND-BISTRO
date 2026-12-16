@@ -2885,8 +2885,26 @@ router.patch("/credit-approvals/:id/approve", async (req, res) => {
 router.get("/cashier-history", async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT cq.*
+      `SELECT cq.*,
+              e.efris_status,
+              e.efris_fdn,
+              e.efris_verification_code,
+              e.efris_qr_code,
+              e.efris_error
        FROM cashier_queue cq
+       LEFT JOIN LATERAL (
+         SELECT o.efris_status,
+                o.efris_fdn,
+                o.efris_verification_code,
+                o.efris_qr_code,
+                o.efris_error
+         FROM public.orders o
+         JOIN jsonb_array_elements_text(
+           CASE WHEN jsonb_typeof(cq.order_ids) = 'array' THEN cq.order_ids ELSE '[]'::jsonb END
+         ) AS order_id(value) ON o.id = order_id.value::integer
+         ORDER BY o.id ASC
+         LIMIT 1
+       ) e ON TRUE
        WHERE cq.status IN ('Confirmed', 'Rejected')
          AND cq.method != 'Credit'
          AND COALESCE(cq.business_date, (cq.created_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date

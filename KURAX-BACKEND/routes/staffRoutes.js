@@ -157,7 +157,6 @@ router.post('/login', async (req, res) => {
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
-    const databaseResult = await pool.query('SELECT current_database() AS database_name');
     const userResult = await pool.query(
       `SELECT id, email, name, role, pin_salt, pin_hash, is_active, is_permitted,
               monthly_income_target, daily_order_target
@@ -165,18 +164,7 @@ router.post('/login', async (req, res) => {
        WHERE lower(trim(email)) = $1`,
       [normalizedEmail]
     );
-    let databaseHost = 'not-configured';
-    try {
-      databaseHost = new URL(process.env.DATABASE_URL).hostname;
-    } catch {
-      databaseHost = 'invalid-database-url';
-    }
-
     console.info('[staff-login] lookup result', {
-      databaseHost,
-      database: databaseResult.rows[0]?.database_name || 'unknown',
-      schema: 'public',
-      table: 'staff',
       matchCount: userResult.rowCount,
       found: userResult.rowCount > 0,
     });

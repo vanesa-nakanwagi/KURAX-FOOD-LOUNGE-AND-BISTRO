@@ -119,7 +119,7 @@ router.delete('/riders/:id', async (req, res) => {
 
 // ── GET /api/delivery/orders ──────────────────────────────────────────────────
 router.get('/orders', async (req, res) => {
-  const today = kampalaDate();
+  const today = req.businessDate || kampalaDate();
   try {
     const result = await pool.query(
       `SELECT
@@ -134,7 +134,7 @@ router.get('/orders', async (req, res) => {
        FROM orders o
        LEFT JOIN staff s ON s.id = o.staff_id
        WHERE o.order_type = 'delivery'
-         AND (o.created_at AT TIME ZONE 'Africa/Nairobi')::date = $1
+         AND COALESCE(o.business_date, (o.created_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date
        ORDER BY o.created_at DESC`,
       [today]
     );
@@ -262,8 +262,10 @@ router.patch('/orders/:id/delivered', async (req, res) => {
         await pool.query(
           `INSERT INTO cashier_queue
              (order_ids, table_name, label, method, amount, status,
-              confirmed_by, confirmed_at, created_at, business_date)
-           VALUES ($1::jsonb, $2, $3, $4, $5, 'Confirmed', $6, NOW(), NOW(), $7::date)`,
+              confirmed_by, confirmed_at, created_at, business_date,
+              order_type, rider_id, rider_name)
+           VALUES ($1::jsonb, $2, $3, $4, $5, 'Confirmed', $6, NOW(), NOW(), $7::date,
+              'delivery', $8, $9)`,
           [
             JSON.stringify([Number(id)]),
             order.table_name || 'DELIVERY',
@@ -272,6 +274,8 @@ router.patch('/orders/:id/delivered', async (req, res) => {
             Number(amount_collected || order.total || 0),
             confirmed_by,
             req.businessDate,
+            order.rider_id,
+            order.rider_name,
           ]
         );
       } catch (qErr) {
@@ -295,7 +299,7 @@ router.patch('/orders/:id/delivered', async (req, res) => {
 
 // ── GET /api/delivery/stats ───────────────────────────────────────────────────
 router.get('/stats', async (req, res) => {
-  const today = kampalaDate();
+  const today = req.businessDate || kampalaDate();
   try {
     const result = await pool.query(
       `SELECT
@@ -307,7 +311,7 @@ router.get('/stats', async (req, res) => {
          COALESCE(SUM(total) FILTER (WHERE delivery_status = 'paid'), 0) AS revenue
        FROM orders
        WHERE order_type = 'delivery'
-         AND (created_at AT TIME ZONE 'Africa/Nairobi')::date = $1`,
+         AND COALESCE(business_date, (created_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date`,
       [today]
     );
     // Always return an object — never crash
@@ -320,29 +324,12 @@ router.get('/stats', async (req, res) => {
 
 // ── GET /api/delivery/rider-ledger ────────────────────────────────────────────
 router.get('/rider-ledger', async (req, res) => {
-  const date = req.query.date || kampalaDate();
-  try {
-    const summaryRes = await pool.query(
-      `SELECT
-         o.rider_id, o.rider_name,
-         COUNT(*)                                                          AS total_orders,
-         COUNT(*) FILTER (WHERE o.delivery_status='paid' OR o.status='Paid') AS paid_orders,
-         COUNT(*) FILTER (WHERE o.delivery_status = 'out')                AS out_orders,
-         COUNT(*) FILTER (WHERE o.delivery_status = 'pending')            AS pending_orders,
-         COUNT(*) FILTER (WHERE o.delivery_status = 'delivered')          AS delivered_unpaid,
-         COALESCE(SUM(o.total), 0)                                        AS gross_total,
-         COALESCE(SUM(o.total) FILTER (
-           WHERE o.delivery_status='paid' OR o.status='Paid'
-         ), 0) AS collected
-       FROM orders o
-       WHERE o.order_type = 'delivery'
-         AND (o.created_at AT TIME ZONE 'Africa/Nairobi')::date = $1
-         AND o.rider_id IS NOT NULL
-       GROUP BY o.rider_id, o.rider_name
-       ORDER BY collected DESC`,
-      [date]
-    );
+  const today = req.businessDate || kampalaDate();
+  const startDate = req.query.startDate || req.query.date || today;
+  const endDate = req.query.endDate || startDate;
+  const riderId = req.query.riderId ? Number(req.query.riderId) : null;
 
+  try {
     const ordersRes = await pool.query(
       `SELECT
          o.id, o.rider_id, o.rider_name,
@@ -354,10 +341,12 @@ router.get('/rider-ledger', async (req, res) => {
        FROM orders o
        LEFT JOIN staff s ON s.id = o.staff_id
        WHERE o.order_type = 'delivery'
-         AND (o.created_at AT TIME ZONE 'Africa/Nairobi')::date = $1
+         AND (COALESCE(o.business_date, (o.created_at AT TIME ZONE 'Africa/Nairobi')::date)
+              BETWEEN $1::date AND $2::date)
          AND o.rider_id IS NOT NULL
+         AND ($3::integer IS NULL OR o.rider_id = $3)
        ORDER BY o.rider_id, o.created_at DESC`,
-      [date]
+      [startDate, endDate, riderId]
     );
 
     const ordersByRider = ordersRes.rows.reduce((acc, row) => {
@@ -367,12 +356,67 @@ router.get('/rider-ledger', async (req, res) => {
       return acc;
     }, {});
 
-    const ledger = summaryRes.rows.map(rider => ({
-      ...rider,
-      orders: ordersByRider[rider.rider_id] || [],
-    }));
+    const collectionsRes = await pool.query(
+      `SELECT
+         cq.id, cq.amount, cq.method, cq.confirmed_at, cq.created_at,
+         COALESCE(cq.rider_id, o.rider_id) AS rider_id,
+         COALESCE(cq.rider_name, o.rider_name, 'Unknown Rider') AS rider_name,
+         COALESCE(cq.business_date,
+                  (COALESCE(cq.confirmed_at, cq.created_at) AT TIME ZONE 'Africa/Nairobi')::date
+         ) AS collection_date,
+         o.id AS order_id,
+         COALESCE(o.client_name, o.table_name, 'Delivery') AS client_name
+       FROM cashier_queue cq
+       CROSS JOIN LATERAL jsonb_array_elements_text(
+         CASE WHEN jsonb_typeof(cq.order_ids) = 'array' THEN cq.order_ids ELSE '[]'::jsonb END
+       ) AS order_id_text(value)
+       LEFT JOIN orders o ON o.id = NULLIF(order_id_text.value, '')::integer
+       WHERE cq.status = 'Confirmed'
+         AND o.order_type = 'delivery'
+         AND COALESCE(cq.business_date,
+                     (COALESCE(cq.confirmed_at, cq.created_at) AT TIME ZONE 'Africa/Nairobi')::date
+            ) BETWEEN $1::date AND $2::date
+         AND COALESCE(cq.rider_id, o.rider_id) IS NOT NULL
+         AND ($3::integer IS NULL OR COALESCE(cq.rider_id, o.rider_id) = $3)
+       ORDER BY COALESCE(cq.confirmed_at, cq.created_at) DESC`,
+      [startDate, endDate, riderId]
+    );
 
-    res.json({ date, ledger });
+    const collectionsByRider = collectionsRes.rows.reduce((acc, row) => {
+      const key = row.rider_id;
+      if (!acc[key]) acc[key] = [];
+      acc[key].push(row);
+      return acc;
+    }, {});
+
+    const riderIds = new Set([
+      ...Object.keys(ordersByRider).map(Number),
+      ...Object.keys(collectionsByRider).map(Number),
+    ]);
+
+    const riderNames = {};
+    ordersRes.rows.forEach(row => { riderNames[row.rider_id] = row.rider_name; });
+    collectionsRes.rows.forEach(row => { riderNames[row.rider_id] = row.rider_name; });
+
+    const ledger = [...riderIds].map(riderIdValue => {
+      const orders = ordersByRider[riderIdValue] || [];
+      const collections = collectionsByRider[riderIdValue] || [];
+      const collected = collections.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+      const grossTotal = orders.reduce((sum, row) => sum + Number(row.total || 0), 0);
+      const paidOrders = orders.filter(row => row.delivery_status === 'paid').length;
+      return {
+        rider_id: riderIdValue,
+        rider_name: riderNames[riderIdValue] || 'Unknown Rider',
+        total_orders: orders.length,
+        paid_orders: paidOrders,
+        gross_total: grossTotal,
+        collected,
+        collections,
+        orders,
+      };
+    }).sort((a, b) => b.collected - a.collected);
+
+    res.json({ startDate, endDate, ledger });
   } catch (err) {
     console.error('Rider ledger error:', err.message);
     res.status(500).json({ error: err.message });

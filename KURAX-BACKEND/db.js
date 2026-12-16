@@ -62,6 +62,7 @@ export async function ensureDatabaseSchema() {
       paid_at TIMESTAMPTZ,
       transaction_id TEXT,
       public_order_ref TEXT,
+      client_submission_key TEXT,
       client_name TEXT,
       client_phone TEXT,
       order_type TEXT DEFAULT 'Dine-in',
@@ -81,6 +82,10 @@ export async function ensureDatabaseSchema() {
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS transaction_id TEXT;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS public_order_ref TEXT;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS client_submission_key TEXT;`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS orders_client_submission_key_unique
+       ON public.orders (client_submission_key)
+       WHERE client_submission_key IS NOT NULL;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS sent_to_cashier BOOLEAN DEFAULT false;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT false;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS date TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;`,
@@ -103,6 +108,15 @@ export async function ensureDatabaseSchema() {
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS void_reason TEXT;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS payment_method TEXT DEFAULT 'Cash';`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS is_paid BOOLEAN DEFAULT false;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_fdn TEXT;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_verification_code TEXT;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_qr_code TEXT;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_business_tin TEXT;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_business_address TEXT;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_tax_details JSONB;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_status TEXT;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_error TEXT;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS special_bill_discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0;`,
     `CREATE TABLE IF NOT EXISTS public.notification_devices (
       id SERIAL PRIMARY KEY,
@@ -194,6 +208,7 @@ export async function ensureDatabaseSchema() {
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS shift_cleared BOOLEAN DEFAULT false;`,
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS order_type TEXT DEFAULT 'dine-in';`,
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS rider_name TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS rider_id INTEGER;`,
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();`,
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS business_date DATE;`,
 
@@ -219,6 +234,29 @@ export async function ensureDatabaseSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE IF EXISTS public.menus
+       ADD COLUMN IF NOT EXISTS efris_goods_category_id TEXT,
+       ADD COLUMN IF NOT EXISTS efris_goods_category_name TEXT,
+       ADD COLUMN IF NOT EXISTS efris_unit_of_measure TEXT,
+       ADD COLUMN IF NOT EXISTS efris_tax_category_code TEXT,
+       ADD COLUMN IF NOT EXISTS efris_tax_rate NUMERIC(6,4);`,
+    `ALTER TABLE IF EXISTS public.menus
+       ADD COLUMN IF NOT EXISTS efris_goods_code TEXT,
+       ADD COLUMN IF NOT EXISTS efris_commodity_category_code TEXT,
+       ADD COLUMN IF NOT EXISTS efris_measure_unit TEXT,
+       ADD COLUMN IF NOT EXISTS efris_tax_category TEXT,
+       ADD COLUMN IF NOT EXISTS efris_synced BOOLEAN NOT NULL DEFAULT false,
+       ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;`,
+    `UPDATE public.menus
+       SET efris_commodity_category_code = COALESCE(NULLIF(BTRIM(efris_commodity_category_code), ''), NULLIF(BTRIM(efris_goods_category_id), '')),
+           efris_measure_unit = COALESCE(NULLIF(BTRIM(efris_measure_unit), ''), NULLIF(BTRIM(efris_unit_of_measure), '')),
+           efris_tax_category = COALESCE(NULLIF(BTRIM(efris_tax_category), ''), NULLIF(BTRIM(efris_tax_category_code), ''))
+       WHERE efris_commodity_category_code IS NULL
+          OR efris_measure_unit IS NULL
+          OR efris_tax_category IS NULL;`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS menus_efris_goods_code_unique
+       ON public.menus (efris_goods_code)
+       WHERE efris_goods_code IS NOT NULL AND BTRIM(efris_goods_code) <> '';`,
     `ALTER TABLE IF EXISTS public.menus ADD COLUMN IF NOT EXISTS description TEXT;`,
     `ALTER TABLE IF EXISTS public.menus ADD COLUMN IF NOT EXISTS image_url TEXT;`,
     `ALTER TABLE IF EXISTS public.menus ADD COLUMN IF NOT EXISTS is_available BOOLEAN DEFAULT true;`,
@@ -377,6 +415,7 @@ export async function ensureDatabaseSchema() {
       payment_details JSONB,
       order_type TEXT DEFAULT 'dine-in',
       rider_name TEXT,
+      rider_id INTEGER,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW(),
       shift_cleared BOOLEAN DEFAULT false,
@@ -463,7 +502,8 @@ export async function ensureDatabaseSchema() {
     `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS rejected_by_staff_id INTEGER;`,
     `CREATE UNIQUE INDEX IF NOT EXISTS public_payment_requests_request_key_unique
        ON public.public_payment_requests (request_key) WHERE request_key IS NOT NULL;`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS public_payment_requests_transaction_id_unique
+    `DROP INDEX IF EXISTS public.public_payment_requests_transaction_id_unique;`,
+    `CREATE INDEX IF NOT EXISTS public_payment_requests_transaction_id_lookup_idx
        ON public.public_payment_requests (LOWER(transaction_id)) WHERE transaction_id IS NOT NULL;`,
     `CREATE INDEX IF NOT EXISTS public_payment_requests_status_idx
        ON public.public_payment_requests (status, created_at DESC);`,
@@ -1056,9 +1096,14 @@ export async function ensureDatabaseSchema() {
   await pool.query(`CREATE TABLE IF NOT EXISTS public.system_business_context (
     id SMALLINT PRIMARY KEY CHECK (id = 1),
     business_date DATE,
+    is_manual_override BOOLEAN NOT NULL DEFAULT false,
     updated_by TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
+  await pool.query(
+    `ALTER TABLE public.system_business_context
+     ADD COLUMN IF NOT EXISTS is_manual_override BOOLEAN NOT NULL DEFAULT false`
+  );
   await pool.query(
     `INSERT INTO public.system_business_context (id, business_date, updated_by)
      VALUES (1, NULL, 'System')

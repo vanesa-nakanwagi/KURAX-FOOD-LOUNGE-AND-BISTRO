@@ -57,7 +57,7 @@ const Reserve = () => {
   };
 
   return (
-    <section className="relative w-full py-20 md:py-20 overflow-hidden bg-white dark:bg-[#030303] transition-colors duration-500 font-['Outfit']">
+    <section className="relative w-full py-20 md:py-24 overflow-hidden bg-white dark:bg-[#030303] transition-colors duration-500 font-['Outfit']">
 
       {/* Luxury Background Glow */}
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full pointer-events-none overflow-hidden">
@@ -85,6 +85,7 @@ const Reserve = () => {
                   key={current}
                   src={images[current]}
                   alt={`Dining atmosphere ${current + 1}`}
+                  loading="lazy"
                   className="absolute inset-0 w-full h-full object-cover rounded-none"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}

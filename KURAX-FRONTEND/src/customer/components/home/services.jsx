@@ -54,7 +54,7 @@ export default function Services() {
   };
 
   return (
-    <section className="relative w-full py-20 md:py-20 overflow-hidden bg-white dark:bg-[#030303] transition-colors duration-500">
+    <section className="relative w-full py-20 md:py-24 overflow-hidden bg-white dark:bg-[#030303] transition-colors duration-500">
       
       {/* --- 💡 LUXURY BACKGROUND ELEMENTS --- */}
       <div className="absolute top-0 left-0 w-full h-full pointer-events-none">

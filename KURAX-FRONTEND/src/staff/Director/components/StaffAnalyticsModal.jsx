@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { X, FileText, CalendarDays, BarChart2, BookOpen, Clock } from "lucide-react";
 import API_URL from "../../../config/api";
+import { useData } from "../../../customer/components/context/DataContext";
 
 function kampalaToday() {
   return new Date(
@@ -63,7 +64,8 @@ function ContentManagerStats({ staffId, today }) {
 // ── Main Modal ────────────────────────────────────────────────────────────────
 export default function StaffAnalyticsModal({ staff, orders, onClose, shiftEnded = false }) {
   const role  = (staff.role || "").toUpperCase();
-  const today = kampalaToday();
+  const { businessDate } = useData();
+  const today = businessDate || kampalaToday();
 
   const [shifts,        setShifts]        = useState([]);
   const [shiftsLoading, setShiftsLoading] = useState(false);

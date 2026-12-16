@@ -663,7 +663,7 @@ export default function AccountantLayout() {
 
       const res = await fetch(`${API_URL}/api/day-closure/close-day`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getStaffAuthHeaders() },
         body: JSON.stringify({
           closing_date: businessDate,
           closed_by: actor,
@@ -685,6 +685,7 @@ export default function AccountantLayout() {
         return; 
       }
 
+      window.dispatchEvent(new CustomEvent("kurax:business-date-changed"));
       alert(historicalMode
         ? `✅ Business date ${businessDate} closed successfully.\n\nOrders archived: ${data.cleared_orders}\nTickets cleared: ${data.cleared_tickets}\n\nToday's live tables and totals were left unchanged.`
         : `✅ Day closed successfully!\n\nOrders Archived: ${data.cleared_orders}\nTickets Cleared: ${data.cleared_tickets}\n\nThe page will now refresh to show zero totals.`);

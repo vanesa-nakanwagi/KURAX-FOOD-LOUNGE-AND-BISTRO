@@ -233,9 +233,11 @@ export default function BaristaDisplay() {
   useEffect(() => {
     if (isProductionWorker) return undefined;
     let mounted = true;
-    const loadTickets = async () => {
+    const loadTickets = async (orderId = null) => {
       try {
-        const res = await fetch(`${API_URL}/api/barista/tickets?active=true`);
+        const query = new URLSearchParams({ active: 'true' });
+        if (orderId) query.set('order_id', String(orderId));
+        const res = await fetch(`${API_URL}/api/barista/tickets?${query}`);
         if (res.ok) {
           const rows = await res.json();
           if (!mounted) return;
@@ -244,10 +246,20 @@ export default function BaristaDisplay() {
         }
       } catch (e) { console.error("Load barista tickets:", e); }
     };
+    const handleStationOrder = event => {
+      if (!event.detail?.stations?.includes('barista')) return;
+      loadTickets(event.detail.order_id);
+      refreshData?.();
+    };
+    window.addEventListener('kurax:station-order-created', handleStationOrder);
     loadTickets();
     const timer = setInterval(loadTickets, 10000);
-    return () => { mounted = false; clearInterval(timer); };
-  }, [isProductionWorker]);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+      window.removeEventListener('kurax:station-order-created', handleStationOrder);
+    };
+  }, [isProductionWorker, refreshData]);
 
   // ── Filter helpers — FIXED: ONLY station === 'barista' ─────────────────────
   const isBaristaItem = (item) =>

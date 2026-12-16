@@ -6,6 +6,7 @@ import logActivity, { registerSSEClient, removeSSEClient } from '../utils/logsAc
 import { createPettyExpense, getCounterCash } from '../helpers/pettyCash.js';
 import { getPageWindow, parsePagination, toSearchPattern } from '../helpers/pagination.js';
 import {
+
   isCashbookCashAccount,
   createCashbookTransaction,
   allocateCashbookSupplierReceipt,
@@ -17,6 +18,7 @@ import {
   saveCashbookReconciliation,
   updateCashbookTransaction,
 } from '../helpers/cashbook.js';
+
 import {
   ACCOUNTANT_PURCHASE_PAYMENT_METHODS,
   accountantPurchasePaymentStatus,
@@ -161,7 +163,8 @@ router.get('/today', async (req, res) => {
     || parsedBusinessDate.toISOString().slice(0, 10) !== businessDate) {
     return res.status(400).json({ error: 'A valid business date is required.' });
   }
-  const isLiveDate = businessDate === kampalaDate();
+  const isActiveBusinessDate = businessDate === req.businessDate
+    && req.businessDateMode !== 'HISTORICAL';
   console.log(`🔵 /today endpoint called for date: ${businessDate}`);
   
   try {
@@ -176,7 +179,7 @@ router.get('/today', async (req, res) => {
       ttlSeconds: 5,
       groups: ['daily-summary', 'accountant-today', 'cashier-queue'],
       load: async () => {
-        if (isLiveDate) {
+        if (isActiveBusinessDate) {
           await pool.query(
             `INSERT INTO daily_summary
               (summary_date, total_gross, total_cash, total_card, total_mtn, total_airtel,
@@ -221,12 +224,12 @@ router.get('/today', async (req, res) => {
     
     res.json(response);
   } catch (err) {
-    console.error('❌ Today Summary Error:', err.message);
+    console.error(' Today Summary Error:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
-// ─── 2a. CREATE TODAY'S SUMMARY IF NOT EXISTS ────────────────────────────────
+
 router.post('/ensure-today', async (req, res) => {
   const today = req.businessDate || kampalaDate();
   try {
@@ -246,7 +249,7 @@ router.post('/ensure-today', async (req, res) => {
   }
 });
 
-// ─── 3. MONTHLY CREDIT SUMMARY ────────────────────────────────────────────────
+
 router.get('/credit-summary-monthly', async (req, res) => {
   const { month } = req.query;
   const targetMonth = month || req.businessDate.slice(0, 7);
@@ -304,7 +307,7 @@ router.get('/credit-summary-monthly', async (req, res) => {
   }
 });
 
-// ─── 4. ACTIVITY LOGS — initial page load ────────────────────────────────────
+
 router.get('/logs', async (req, res) => {
   const limit = Math.min(parseInt(req.query.limit) || 30, 100);
   try {
@@ -319,7 +322,6 @@ router.get('/logs', async (req, res) => {
   }
 });
 
-// ─── 5. SSE — REAL-TIME ACTIVITY STREAM ──────────────────────────────────────
 router.get('/stream', (req, res) => {
   console.log('SSE stream connection established');
   res.setHeader('Content-Type',      'text/event-stream');
@@ -432,7 +434,7 @@ router.get('/shifts', async (req, res) => {
   }
 });
 
-// ─── 8. PETTY CASH — GET today's entries ─────────────────────────────────────
+
 router.get('/petty-cash', async (req, res) => {
   const today = req.businessDate || kampalaDate();
   console.log(`/petty-cash GET called for ${today}`);
@@ -460,7 +462,7 @@ router.get('/petty-cash', async (req, res) => {
   }
 });
 
-// ─── 9. PETTY CASH — POST new entry ──────────────────────────────────────────
+
 router.post('/petty-cash', async (req, res) => {
   const { amount, direction, category, description, logged_by } = req.body;
   const expenseAmount = Number(amount);
@@ -523,7 +525,7 @@ router.post('/petty-cash', async (req, res) => {
   }
 });
 
-// ─── 10. PETTY CASH — DELETE entry ───────────────────────────────────────────
+
 router.delete('/petty-cash/:id', async (req, res) => {
   const { id } = req.params;
   try {
@@ -565,7 +567,7 @@ router.delete('/petty-cash/:id', async (req, res) => {
   }
 });
 
-// ─── 11. DIRECTOR DAILY SUMMARY (combined endpoint) ──────────────────────────
+// ─── 11. DIRECTOR DAILY SUMMARY  ──────────────────────────
 router.get('/director/daily-summary', async (req, res) => {
   const today = req.businessDate || kampalaDate();
   try {
@@ -646,7 +648,7 @@ router.get('/director/daily-summary', async (req, res) => {
   }
 });
 
-// ─── 12. PHYSICAL COUNT – GET latest unsaved entry (if any) ─────────────────
+// ─── 12. PHYSICAL COUNT – GET latest unsaved entry ─────────────────
 router.get('/physical-count', async (req, res) => {
   console.log(' GET /physical-count called');
   try {
@@ -697,7 +699,7 @@ router.get('/physical-count', async (req, res) => {
   }
 });
 
-// ─── 13. PHYSICAL COUNT – SAVE (or update) ──────────────────────────────────
+// ─── 13. PHYSICAL COUNT  ──────────────────────────────────
 router.post('/physical-count', async (req, res) => {
   const {
     cash, mtn, airtel, card, notes,
@@ -711,7 +713,7 @@ router.post('/physical-count', async (req, res) => {
   }
 
   try {
-    // Mark any previous unsaved records as saved 
+    
     await pool.query(`UPDATE physical_counts SET saved = true WHERE saved = false`);
 
     const result = await pool.query(
@@ -739,7 +741,6 @@ router.post('/physical-count', async (req, res) => {
   }
 });
 
-// ========== INVENTORY AND REPORTS ROUTES (ADDED) ==========
 
 // ─── 14. ACCOUNTANT PURCHASES ────────────────────────────────────────────────
 router.get('/purchases/options', authenticateCashbookActor, async (req, res) => {
@@ -1017,7 +1018,7 @@ router.get('/purchases', authenticateCashbookActor, async (req, res) => {
   }
 });
 
-// ─── 16. INVENTORY SNAPSHOTS ────────────────────────────
+
 router.post('/inventory-snapshots', async (req, res) => {
   const { snapshot_date, total_value, notes } = req.body;
   if (!snapshot_date || total_value === undefined) {
@@ -1037,7 +1038,7 @@ router.post('/inventory-snapshots', async (req, res) => {
   }
 });
 
-// ─── 17. INVENTORY SNAPSHOTS – Get snapshots (by date or latest) ────────────
+ 
 router.get('/inventory-snapshots', async (req, res) => {
   const { date, latest } = req.query;
   try {
@@ -1925,8 +1926,6 @@ router.post('/accounting/sales', async (req, res) => {
     const entry = await createSalesJournalEntry({
       amount,
       paymentMethod,
-
-      //the way individual chefs/barman/barista see their panels  is the same way shisha mixers must see their panels
       settlementStatus,
       revenueAccountCode,
       description,

@@ -257,7 +257,7 @@ function MobileOrderRow({ item }) {
 export default function PerformanceDashboard({ theme = "light" }) {
   const { businessDate, businessDateMode, globalResetKey, refreshData, currentUser } = useData();
   const selectedBusinessDate = businessDate || getTodayLocal();
-  const isViewingHistoricalDate = businessDateMode === "HISTORICAL" || selectedBusinessDate < getTodayLocal();
+  const isViewingHistoricalDate = businessDateMode === "HISTORICAL";
   const [staffTargets, setStaffTargets] = useState({ daily_order_target: null, monthly_income_target: null });
   const [confirmedQueue, setConfirmedQueue] = useState([]);
   const [orders, setOrders] = useState([]);

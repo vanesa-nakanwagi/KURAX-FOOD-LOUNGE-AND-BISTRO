@@ -4,6 +4,7 @@ import {
   CheckCircle, XCircle, ShieldCheck, AlertTriangle, Loader
 } from "lucide-react";
 import API_URL from "../../../config/api";
+import { useData } from "../../../customer/components/context/DataContext";
 
 function kampalaToday() {
   return new Date(
@@ -33,9 +34,10 @@ export default function ShiftReportModal({
   isOpen, onClose, onConfirm, isArchiving,
   staffId, managerName, theme,
 }) {
+  const { businessDate } = useData();
   const isDark = theme === "dark";
   const cardBg = isDark ? "bg-zinc-800/60 border-white/5" : "bg-zinc-50 border-black/5";
-  const today  = kampalaToday();
+  const today  = businessDate || kampalaToday();
 
   const [loading,     setLoading]     = useState(false);
   const [orderCount,  setOrderCount]  = useState(0);

@@ -17,6 +17,7 @@ import {
 import { createJournalEntry } from '../helpers/accounting.js';
 import notificationService from '../helpers/notificationService.js';
 import { buildStationOrderNotifications } from '../helpers/stationOrderNotifications.js';
+import { syncRoutableStationTickets } from '../helpers/stationOrderTickets.js';
 import {
   applyComplimentaryTerms,
   getOrderItemOriginalAmount,
@@ -39,6 +40,7 @@ import { getMenuInventoryMatchFields } from '../helpers/menuInventoryMatch.js';
 import { getLiveBusinessDate } from '../helpers/businessDateFormat.js';
 import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
 import requireCashier from '../middleware/cashierAuth.js';
+import { fiscalizePaidOrder } from './efrisRoutes.js';
 
 const router = express.Router();
 
@@ -159,7 +161,8 @@ function kampalaDate() {
   return getLiveBusinessDate();
 }
 
-function isHistoricalBusinessDate(date) {
+function isHistoricalBusinessDate(date, mode) {
+  if (mode) return mode === 'HISTORICAL';
   return Boolean(date) && date < kampalaDate();
 }
 
@@ -547,7 +550,11 @@ router.get('/void-requests/history', authenticateVoidReviewer, async (req, res) 
 // POST /api/orders - Create new order (FIXED: No default payment_method)
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/', async (req, res) => {
-  const { staffId, staffRole, tableName, items, total, sendToStations = false } = req.body;
+  const {
+    staffId, staffRole, tableName, items, total, sendToStations = false,
+    submissionKey: rawSubmissionKey,
+  } = req.body;
+  const submissionKey = typeof rawSubmissionKey === 'string' ? rawSubmissionKey.trim() : '';
 
   try {
     const token = req.headers.authorization?.startsWith('Bearer ')
@@ -580,6 +587,46 @@ router.post('/', async (req, res) => {
     if (['MANAGER', 'SUPERVISOR'].includes(actorRole) && actor.is_permitted !== true) {
       return res.status(403).json({ error: 'The Director must grant you permission before you can take orders.' });
     }
+    if (sendToStations === true && !submissionKey) {
+      return res.status(400).json({ error: 'Reload the order screen before sending this order to the stations.' });
+    }
+    if (submissionKey.length > 128) {
+      return res.status(400).json({ error: 'The order submission key is invalid. Reload the order screen and try again.' });
+    }
+
+    const syncStationTicketsForOrder = async (order) => {
+      if (sendToStations !== true) return [];
+      const stationNotifications = buildStationOrderNotifications(
+        order.id,
+        parseOrderItems(order.items)
+      );
+      await Promise.all(stationNotifications.map(({ station }) => (
+        syncRoutableStationTickets(pool, station, Number(order.id))
+      )));
+      return stationNotifications;
+    };
+
+    const respondWithExistingSubmission = async (existingOrder) => {
+      if (!existingOrder) return false;
+      if (Number(existingOrder.staff_id) !== Number(actor.id)) {
+        res.status(409).json({ error: 'This order submission key is already in use.' });
+        return true;
+      }
+      await syncStationTicketsForOrder(existingOrder);
+      res.status(200).json({
+        ...existingOrder,
+        items: parseOrderItems(existingOrder.items),
+      });
+      return true;
+    };
+
+    if (submissionKey) {
+      const existingOrderResult = await pool.query(
+        'SELECT * FROM public.orders WHERE client_submission_key = $1',
+        [submissionKey]
+      );
+      if (await respondWithExistingSubmission(existingOrderResult.rows[0])) return;
+    }
 
     const submittedItems = Array.isArray(items)
       ? items.map((item) => (
@@ -596,7 +643,12 @@ router.post('/', async (req, res) => {
       : [];
     const catalogResult = catalogNames.length || itemIds.length
       ? await pool.query(
-        `SELECT menus.id, menus.name, menus.price, menus.category, menus.station, menus.promotion_enabled, menus.promotion_discount_type,
+        `SELECT menus.id, menus.name, menus.price, menus.category, menus.station,
+                menus.efris_goods_category_id, menus.efris_goods_category_name,
+                menus.efris_unit_of_measure, menus.efris_tax_category_code, menus.efris_tax_rate,
+                menus.efris_goods_code, menus.efris_commodity_category_code,
+                menus.efris_measure_unit, menus.efris_tax_category, menus.efris_synced,
+                menus.promotion_enabled, menus.promotion_discount_type,
                 promotion_discount_value, promotion_discount_percent,
                 promotion_starts_at, promotion_ends_at, menus.bottle_volume_ml, menus.inventory_item_id,
                 menus.shot_inventory_item_id, menus.shot_volume_ml, menus.shot_price,
@@ -625,7 +677,19 @@ router.post('/', async (req, res) => {
         || (item?.menu_name && String(menu.name).trim().toLowerCase() === String(item.menu_name).trim().toLowerCase())
         || (item?.name && String(menu.name).trim().toLowerCase() === String(item.name).trim().toLowerCase())
       ));
-      return snapshotConfiguredDrinkServing(item, catalogItem, inventoryResult.rows);
+      return {
+        ...snapshotConfiguredDrinkServing(item, catalogItem, inventoryResult.rows),
+        efris_goods_category_id: catalogItem?.efris_goods_category_id || null,
+        efris_goods_category_name: catalogItem?.efris_goods_category_name || null,
+        efris_unit_of_measure: catalogItem?.efris_unit_of_measure || null,
+        efris_tax_category_code: catalogItem?.efris_tax_category_code || null,
+        efris_tax_rate: catalogItem?.efris_tax_rate ?? null,
+        efris_goods_code: catalogItem?.efris_goods_code || null,
+        efris_commodity_category_code: catalogItem?.efris_commodity_category_code || null,
+        efris_measure_unit: catalogItem?.efris_measure_unit || null,
+        efris_tax_category: catalogItem?.efris_tax_category || null,
+        efris_synced: catalogItem?.efris_synced === true,
+      };
     });
     const invalidServing = orderItems.find((item) => item?._invalidDrinkServing);
     if (invalidServing) {
@@ -639,8 +703,10 @@ router.post('/', async (req, res) => {
     const orderResult = await pool.query(
       `INSERT INTO orders (
          staff_id, staff_role, table_name,
-         items, total, payment_method, status, date, created_at, business_date
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, NOW(), $8::date)
+         items, total, payment_method, status, date, created_at, business_date,
+         client_submission_key
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, NOW(), $8::date, $9)
+       ON CONFLICT (client_submission_key) WHERE client_submission_key IS NOT NULL DO NOTHING
        RETURNING *`,
       [
         actor.id,
@@ -651,8 +717,18 @@ router.post('/', async (req, res) => {
         null,  // ← FIXED: No default payment method
         'Pending',   // ← FIXED: Status is Pending, not Served
         req.businessDate,
+        submissionKey || null,
       ]
     );
+
+    if (!orderResult.rows[0]) {
+      const existingOrderResult = await pool.query(
+        'SELECT * FROM public.orders WHERE client_submission_key = $1',
+        [submissionKey]
+      );
+      if (await respondWithExistingSubmission(existingOrderResult.rows[0])) return;
+      throw new Error('The order submission could not be confirmed. Retry the same order.');
+    }
 
     const newOrder = orderResult.rows[0];
     
@@ -660,8 +736,12 @@ router.post('/', async (req, res) => {
     if (typeof parsedItems === 'string') {
       parsedItems = JSON.parse(parsedItems);
     }
+    const stationNotifications = await syncStationTicketsForOrder({
+      id: newOrder.id,
+      items: parsedItems,
+    });
 
-    if (tableName && tableName !== 'WALK-IN' && !isHistoricalBusinessDate(req.businessDate)) {
+    if (tableName && tableName !== 'WALK-IN' && !isHistoricalBusinessDate(req.businessDate, req.businessDateMode)) {
       await pool.query(
         `INSERT INTO tables (name, status, last_order_id, updated_at)
          VALUES ($1, 'Occupied', $2, NOW())
@@ -678,11 +758,15 @@ router.post('/', async (req, res) => {
       actor:   `Staff ID: ${staffId}`,
       role:    staffRole,
       message: `New order created for ${tableName}`,
-      meta:    { order_id: newOrder.id, total: newOrder.total },
+      meta:    {
+        order_id: newOrder.id,
+        total: newOrder.total,
+        stations: stationNotifications.map(({ station }) => station),
+      },
     });
 
     if (sendToStations === true) {
-      for (const notification of buildStationOrderNotifications(newOrder.id, parsedItems)) {
+      for (const notification of stationNotifications) {
         void notificationService.sendToRoles(notification.roles, notification.event)
           .catch((error) => {
             console.error(`Could not send ${notification.station} order notification:`, error.message);
@@ -1841,7 +1925,7 @@ router.patch('/:id/pay', requireCashier, async (req, res) => {
     }
  
     // Update table status if no more pending orders
-    if (updatedOrder.table_name && updatedOrder.table_name !== 'WALK-IN' && !isHistoricalBusinessDate(req.businessDate)) {
+    if (updatedOrder.table_name && updatedOrder.table_name !== 'WALK-IN' && !isHistoricalBusinessDate(req.businessDate, req.businessDateMode)) {
       try {
         const pendingCheck = await pool.query(
           `SELECT COUNT(*) AS cnt FROM orders
@@ -1911,6 +1995,16 @@ router.patch('/:id/pay', requireCashier, async (req, res) => {
       message: `Order #${id} (${updatedOrder.table_name}) paid via ${payment_method} - UGX ${paidNow.toLocaleString()}`,
       meta: { order_id: id, amount: paidNow, method: payment_method, cashier_id: req.cashier.id }
     });
+
+    if (
+      String(process.env.EFRIS_AUTO_FISCALIZE).toLowerCase() === 'true'
+      && updatedOrder.status === 'Paid'
+      && updatedOrder.is_paid === true
+    ) {
+      void fiscalizePaidOrder(updatedOrder.id).catch((error) => {
+        console.error(`Automatic EFRIS fiscalization deferred/failed for order #${updatedOrder.id}:`, error.message);
+      });
+    }
  
     res.json({
       ...updatedOrder,

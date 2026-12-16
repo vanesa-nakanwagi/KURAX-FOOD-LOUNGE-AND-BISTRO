@@ -39,7 +39,7 @@ const NAV_ITEMS = [
   { id: "audit-trail", label: "Audit Trail", short: "Audit", icon: ClipboardList },
 ];
 
-export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 0, openMenuRequest = 0 }) {
+export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 0, voidCount = 0, openMenuRequest = 0 }) {
   const { theme } = useTheme();
   const { currentUser } = useData();
   const navigate = useNavigate();
@@ -74,7 +74,12 @@ export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 
   const NavBtn = ({ item, showLabel = true }) => {
     const Icon = item.icon;
     const isActive = activeTab === item.id;
-    const hasBadge = item.id === "tables" && debtorCount > 0; // adjust if needed
+    const badgeCount = item.id === "tables"
+      ? debtorCount
+      : item.id === "live-audit"
+        ? voidCount
+        : 0;
+    const hasBadge = badgeCount > 0;
 
     return (
       <button
@@ -98,7 +103,7 @@ export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 
             className={`ml-auto px-1.5 py-0.5 rounded-full text-[8px] font-black shrink-0
               ${isActive ? "bg-black text-yellow-500" : "bg-rose-500 text-white"}`}
           >
-            {debtorCount}
+            {badgeCount}
           </span>
         )}
       </button>

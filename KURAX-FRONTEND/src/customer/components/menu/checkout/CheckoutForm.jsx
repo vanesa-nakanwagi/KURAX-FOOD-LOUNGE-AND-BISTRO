@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { AlertCircle, CheckCircle, Clock3, Smartphone, XCircle } from "lucide-react";
+import { AlertCircle, CheckCircle, Clock3, Smartphone, X, XCircle } from "lucide-react";
 import API_URL from "../../../../config/api";
 import { formatMenuName } from "../../../../utils/menuName.js";
 
@@ -182,6 +182,7 @@ export default function CheckoutForm({
   const [paymentStatus, setPaymentStatus] = useState(() => readSavedPaymentRequest(cartKey)?.status || "Pending");
   const [statusError, setStatusError] = useState("");
   const [showInstructions, setShowInstructions] = useState(false);
+  const [dismissedPaymentReference, setDismissedPaymentReference] = useState(null);
   const submitting = useRef(false);
   const requestKey = useRef(window.crypto.randomUUID());
 
@@ -388,20 +389,31 @@ export default function CheckoutForm({
         </p>
       )}
 
-      {paymentRequest && (
-        <div className={`rounded-lg border p-3 text-sm ${
+      {paymentRequest && dismissedPaymentReference !== paymentRequest.orderReference && (
+        <div role="status" className={`flex items-start justify-between gap-3 rounded-lg border p-3 text-sm ${
           paymentStatus === "Confirmed" ? "border-green-200 bg-green-50 text-green-800"
             : paymentStatus === "Rejected" ? "border-red-200 bg-red-50 text-red-800"
               : "border-amber-200 bg-amber-50 text-amber-900"
         }`}>
-          <p className="font-bold">
-            {paymentStatus === "Confirmed" ? "Payment confirmed"
-              : paymentStatus === "Rejected" ? "Payment request rejected"
-                : "Payment pending"}
-          </p>
-          <p>Order reference: {paymentRequest.orderReference}</p>
-          <button type="button" onClick={() => setShowInstructions(true)} className="mt-2 font-semibold underline">
-            View order and payment status
+          <div>
+            <p className="font-bold">
+              {paymentStatus === "Confirmed" ? "Payment confirmed"
+                : paymentStatus === "Rejected" ? "Payment request rejected"
+                  : "Payment pending"}
+            </p>
+            <p>Order reference: {paymentRequest.orderReference}</p>
+            <button type="button" onClick={() => setShowInstructions(true)} className="mt-2 font-semibold underline">
+              View order and payment status
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissedPaymentReference(paymentRequest.orderReference)}
+            aria-label="Dismiss payment status"
+            title="Dismiss payment status"
+            className="shrink-0 rounded-full p-1 transition hover:bg-black/5 focus:outline-none focus:ring-2 focus:ring-current dark:hover:bg-white/10"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}

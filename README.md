@@ -53,6 +53,25 @@ FRONTEND_URL=http://localhost:5173
 
 For Gmail, `SMTP_PASS` must be an App Password for the sending account, not its normal sign-in password. Use your deployed frontend URL for `FRONTEND_URL` in production. Configure SMTP before creating accounts; never commit the app password.
 
+### EFRIS Sandbox Device
+
+EFRIS integration is disabled by default. To enable the dedicated test device, configure these backend variables in the repository root `.env` or `KURAX-BACKEND/.env`, then restart the backend:
+
+```env
+EFRIS_ENABLED=true
+EFRIS_ENV=test
+EFRIS_USERNAME=<sandbox username assigned to the device>
+EFRIS_TAXPAYER_ID=<sandbox taxpayer ID assigned to the device>
+EFRIS_DEVICE_MAC=<MAC address registered for the sandbox device>
+EFRIS_PRIVATE_KEY_PATH=./keys/efris_private.pem
+EFRIS_DEFAULT_TAX_RATE=0.18
+EFRIS_DEFAULT_CATEGORY_CODE=01
+```
+
+`EFRIS_DEVICE_MAC` must not be empty and should match the device identity supplied by URA for the sandbox account. The TIN and device number remain fixed by the implementation to the dedicated sandbox device.
+
+The Content Manager menu editor accepts per-item EFRIS goods, commodity category, unit, and tax mappings. Content Managers and Directors can use **Sync EFRIS Test Menu** (or `POST /api/efris/sync-menu`) to apply missing defaults and register active menu items in the test sandbox. Food defaults to `90101501`; drinks/cocktails, wine, and champagne use leaf categories `50202207`, `50202203`, and `50202205`, respectively. Other non-alcoholic drinks default to `50202306`; the default unit is `101`. Paid-order T109 fiscalization also checks/syncs the corresponding catalog items first.
+
 ## Menu Image Storage
 
 Menu images use the `menu-images` Supabase Storage bucket when `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are configured on the backend. Create that bucket as public so its image URLs can be displayed on the website, and set `MENU_IMAGE_BUCKET` if using a different bucket name. The service-role key must remain backend-only. If Supabase Storage is not configured, menu images are saved in `KURAX-BACKEND/uploads/`; for deployments with ephemeral filesystems, mount persistent storage at this directory.

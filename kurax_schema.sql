@@ -4850,10 +4850,10 @@ CREATE INDEX public_payment_requests_status_idx ON public.public_payment_request
 
 
 --
--- Name: public_payment_requests_transaction_id_unique; Type: INDEX; Schema: public; Owner: -
+-- Name: public_payment_requests_transaction_id_lookup_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX public_payment_requests_transaction_id_unique ON public.public_payment_requests USING btree (lower(transaction_id)) WHERE (transaction_id IS NOT NULL);
+CREATE INDEX public_payment_requests_transaction_id_lookup_idx ON public.public_payment_requests USING btree (lower(transaction_id)) WHERE (transaction_id IS NOT NULL);
 
 
 --

@@ -78,9 +78,45 @@ CREATE TABLE IF NOT EXISTS menus (
   promotion_discount_percent NUMERIC(5,2) NOT NULL DEFAULT 0,
   promotion_starts_at TIMESTAMPTZ,
   promotion_ends_at TIMESTAMPTZ,
+  efris_goods_category_id TEXT,
+  efris_goods_category_name TEXT,
+  efris_unit_of_measure TEXT,
+  efris_tax_category_code TEXT,
+  efris_tax_rate NUMERIC(6,4),
+  efris_goods_code TEXT,
+  efris_commodity_category_code TEXT,
+  efris_measure_unit TEXT,
+  efris_tax_category TEXT,
+  efris_synced BOOLEAN NOT NULL DEFAULT false,
+  efris_synced_at TIMESTAMPTZ,
   created_at  TIMESTAMPTZ DEFAULT NOW(),
   updated_at  TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.menus
+  ADD COLUMN IF NOT EXISTS efris_goods_category_id TEXT,
+  ADD COLUMN IF NOT EXISTS efris_goods_category_name TEXT,
+  ADD COLUMN IF NOT EXISTS efris_unit_of_measure TEXT,
+  ADD COLUMN IF NOT EXISTS efris_tax_category_code TEXT,
+  ADD COLUMN IF NOT EXISTS efris_tax_rate NUMERIC(6,4),
+  ADD COLUMN IF NOT EXISTS efris_goods_code TEXT,
+  ADD COLUMN IF NOT EXISTS efris_commodity_category_code TEXT,
+  ADD COLUMN IF NOT EXISTS efris_measure_unit TEXT,
+  ADD COLUMN IF NOT EXISTS efris_tax_category TEXT,
+  ADD COLUMN IF NOT EXISTS efris_synced BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;
+
+UPDATE public.menus
+SET efris_commodity_category_code = COALESCE(NULLIF(BTRIM(efris_commodity_category_code), ''), NULLIF(BTRIM(efris_goods_category_id), '')),
+    efris_measure_unit = COALESCE(NULLIF(BTRIM(efris_measure_unit), ''), NULLIF(BTRIM(efris_unit_of_measure), '')),
+    efris_tax_category = COALESCE(NULLIF(BTRIM(efris_tax_category), ''), NULLIF(BTRIM(efris_tax_category_code), ''))
+WHERE efris_commodity_category_code IS NULL
+   OR efris_measure_unit IS NULL
+   OR efris_tax_category IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS menus_efris_goods_code_unique
+  ON public.menus (efris_goods_code)
+  WHERE efris_goods_code IS NOT NULL AND BTRIM(efris_goods_code) <> '';
 
 ALTER TABLE public.menus
   ADD COLUMN IF NOT EXISTS promotion_enabled BOOLEAN NOT NULL DEFAULT false,
@@ -212,6 +248,7 @@ CREATE TABLE IF NOT EXISTS orders (
   paid_at         TIMESTAMPTZ,
   transaction_id  TEXT,
   public_order_ref TEXT,
+  client_submission_key TEXT,
   client_name     TEXT,
   client_phone    TEXT,
   order_type      TEXT        DEFAULT 'Dine-in',
@@ -225,6 +262,17 @@ CREATE TABLE IF NOT EXISTS orders (
   created_at      TIMESTAMPTZ DEFAULT NOW(),
   updated_at      TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS efris_fdn TEXT,
+  ADD COLUMN IF NOT EXISTS efris_verification_code TEXT,
+  ADD COLUMN IF NOT EXISTS efris_qr_code TEXT,
+  ADD COLUMN IF NOT EXISTS efris_business_tin TEXT,
+  ADD COLUMN IF NOT EXISTS efris_business_address TEXT,
+  ADD COLUMN IF NOT EXISTS efris_tax_details JSONB,
+  ADD COLUMN IF NOT EXISTS efris_status TEXT,
+  ADD COLUMN IF NOT EXISTS efris_error TEXT,
+  ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;
 
 ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS special_bill_discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0;
@@ -259,6 +307,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_staff_id      ON orders (staff_id);
 CREATE INDEX IF NOT EXISTS idx_orders_table_name    ON orders (table_name);
 CREATE UNIQUE INDEX IF NOT EXISTS orders_public_order_ref_unique
   ON orders (public_order_ref) WHERE public_order_ref IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS orders_client_submission_key_unique
+  ON orders (client_submission_key) WHERE client_submission_key IS NOT NULL;
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- 4. VOID REQUESTS
@@ -391,7 +441,7 @@ CREATE TABLE IF NOT EXISTS public_payment_requests (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS public_payment_requests_transaction_id_unique
+CREATE INDEX IF NOT EXISTS public_payment_requests_transaction_id_lookup_idx
   ON public_payment_requests (LOWER(transaction_id)) WHERE transaction_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS public_payment_requests_status_idx
   ON public_payment_requests (status, created_at DESC);

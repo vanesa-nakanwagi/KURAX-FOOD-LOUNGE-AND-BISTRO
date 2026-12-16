@@ -456,7 +456,7 @@ export default function SupervisorDashboard({ onAddItems }) {
   const currentStaffId = staffUser?.id;
   const currentStaffName = staffUser?.name || "Supervisor";
   const selectedBusinessDate = businessDate || getTodayLocal();
-  const isReadOnlyDate = businessDateMode !== "LIVE" || selectedBusinessDate !== getTodayLocal();
+  const isReadOnlyDate = businessDateMode === "HISTORICAL";
   const sourceOrders = isReadOnlyDate ? allOrders : orders;
 
   const [activeTab, setActiveTab] = useState("Live");

@@ -2,8 +2,11 @@ import React, { useState, useEffect, useCallback } from "react";
 import {
   Bike, ChevronDown, ChevronUp, RefreshCw,
   Phone, MapPin, Clock, CheckCircle2, Package,
-  AlertTriangle, ChevronLeft, ChevronRight
+  AlertTriangle, ChevronLeft, ChevronRight, Download,
+  FileText, CalendarDays
 } from "lucide-react";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 import API_URL from "../../../config/api";
 
 // ─── STATUS CONFIG ────────────────────────────────────────────────────────────
@@ -44,15 +47,57 @@ function nextDay(d) {
 }
 
 export default function RiderLedger() {
+  const [period,   setPeriod]   = useState("daily");
   const [date,     setDate]     = useState(kampalaToday());
+  const [customStart, setCustomStart] = useState(kampalaToday());
+  const [customEnd, setCustomEnd] = useState(kampalaToday());
+  const [riderFilter, setRiderFilter] = useState("");
+  const [riders, setRiders] = useState([]);
   const [data,     setData]     = useState(null);
   const [loading,  setLoading]  = useState(true);
   const [expanded, setExpanded] = useState({});
 
+  const getRange = useCallback(() => {
+    if (period === "custom") {
+      return {
+        startDate: customStart,
+        endDate: customEnd >= customStart ? customEnd : customStart,
+      };
+    }
+    if (period === "weekly") {
+      const selected = new Date(`${date}T00:00:00`);
+      const day = selected.getDay();
+      const mondayOffset = day === 0 ? -6 : 1 - day;
+      const monday = new Date(selected);
+      monday.setDate(selected.getDate() + mondayOffset);
+      const sunday = new Date(monday);
+      sunday.setDate(monday.getDate() + 6);
+      return {
+        startDate: monday.toISOString().split("T")[0],
+        endDate: sunday.toISOString().split("T")[0],
+      };
+    }
+    if (period === "monthly") {
+      const [year, month] = date.split("-").map(Number);
+      const lastDay = new Date(year, month, 0).getDate();
+      return {
+        startDate: `${year}-${String(month).padStart(2, "0")}-01`,
+        endDate: `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+      };
+    }
+    return { startDate: date, endDate: date };
+  }, [period, date, customStart, customEnd]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res  = await fetch(`${API_URL}/api/delivery/rider-ledger?date=${date}`);
+      const range = getRange();
+      const params = new URLSearchParams({
+        startDate: range.startDate,
+        endDate: range.endDate,
+      });
+      if (riderFilter) params.set("riderId", riderFilter);
+      const res  = await fetch(`${API_URL}/api/delivery/rider-ledger?${params}`);
       const json = await res.json();
       setData(json);
     } catch (err) {
@@ -60,9 +105,15 @@ export default function RiderLedger() {
     } finally {
       setLoading(false);
     }
-  }, [date]);
+  }, [getRange, riderFilter]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    fetch(`${API_URL}/api/delivery/riders?includeInactive=1`)
+      .then(res => res.json())
+      .then(result => setRiders(Array.isArray(result) ? result : []))
+      .catch(() => setRiders([]));
+  }, []);
 
   const toggleRider = (id) => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
   const isToday     = date === kampalaToday();
@@ -71,6 +122,82 @@ export default function RiderLedger() {
   const totalCollected = ledger.reduce((s, r) => s + Number(r.collected || 0), 0);
   const totalOrders    = ledger.reduce((s, r) => s + Number(r.total_orders || 0), 0);
   const totalPaid      = ledger.reduce((s, r) => s + Number(r.paid_orders || 0), 0);
+  const range = getRange();
+
+  const downloadCsv = () => {
+    const rows = [["Rider", "Period", "Orders", "Paid Orders", "Gross Total", "Collected", "Outstanding"]];
+    ledger.forEach(rider => {
+      const collected = Number(rider.collected || 0);
+      const gross = Number(rider.gross_total || 0);
+      rows.push([
+        rider.rider_name,
+        `${range.startDate} to ${range.endDate}`,
+        Number(rider.total_orders || 0),
+        Number(rider.paid_orders || 0),
+        gross,
+        collected,
+        Math.max(gross - collected, 0),
+      ]);
+    });
+    const csv = rows.map(row => row.map(value => `"${String(value ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `rider-report-${range.startDate}-to-${range.endDate}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const downloadPdf = () => {
+    const doc = new jsPDF({ orientation: "landscape" });
+    doc.setFontSize(16);
+    doc.text("Kurax Rider Collection Report", 14, 16);
+    doc.setFontSize(9);
+    doc.text(`Period: ${range.startDate} to ${range.endDate}`, 14, 23);
+
+    autoTable(doc, {
+      startY: 28,
+      head: [["Rider", "Orders", "Paid", "Gross Total", "Collected", "Outstanding"]],
+      body: ledger.map(rider => {
+        const collected = Number(rider.collected || 0);
+        const gross = Number(rider.gross_total || 0);
+        return [
+          rider.rider_name,
+          Number(rider.total_orders || 0),
+          Number(rider.paid_orders || 0),
+          `UGX ${gross.toLocaleString()}`,
+          `UGX ${collected.toLocaleString()}`,
+          `UGX ${Math.max(gross - collected, 0).toLocaleString()}`,
+        ];
+      }),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [234, 179, 8], textColor: [0, 0, 0] },
+    });
+
+    ledger.forEach(rider => {
+      const collections = rider.collections || [];
+      if (!collections.length) return;
+      doc.addPage();
+      doc.setFontSize(13);
+      doc.text(`${rider.rider_name} - Collections`, 14, 16);
+      autoTable(doc, {
+        startY: 22,
+        head: [["Date", "Order", "Client", "Method", "Amount"]],
+        body: collections.map(row => [
+          row.collection_date ? fmtDate(row.collection_date) : "—",
+          row.order_id ? `#${row.order_id}` : "—",
+          row.client_name || "—",
+          row.method || "—",
+          `UGX ${Number(row.amount || 0).toLocaleString()}`,
+        ]),
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [234, 179, 8], textColor: [0, 0, 0] },
+      });
+    });
+
+    doc.save(`rider-report-${range.startDate}-to-${range.endDate}.pdf`);
+  };
 
   return (
     <div className="space-y-4">
@@ -81,27 +208,71 @@ export default function RiderLedger() {
           <h3 className="text-xl font-black uppercase italic text-gray-900">Rider Ledger</h3>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button 
-            onClick={() => setDate(prevDay(date))} 
-            className="p-2 rounded-xl border border-gray-200 bg-white text-gray-500 hover:text-gray-700 hover:bg-gray-50 transition-all"
-          >
-            <ChevronLeft size={14}/>
-          </button>
-          <div className="px-4 py-2 rounded-xl border border-gray-200 bg-white text-xs font-black uppercase tracking-widest text-gray-800">
-            {isToday ? "Today" : fmtDate(date)}
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          <div className="flex rounded-xl border border-gray-200 bg-white p-1">
+            {[
+              ["daily", "Daily"],
+              ["weekly", "Weekly"],
+              ["monthly", "Monthly"],
+              ["custom", "Custom"],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                onClick={() => setPeriod(value)}
+                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all ${
+                  period === value ? "bg-yellow-500 text-black" : "text-gray-500 hover:bg-gray-50"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <button 
-            onClick={() => setDate(nextDay(date))} 
-            disabled={isToday} 
-            className={`p-2 rounded-xl border border-gray-200 bg-white text-gray-500 hover:text-gray-700 hover:bg-gray-50 transition-all ${isToday ? "opacity-30 cursor-not-allowed" : ""}`}
-          >
-            <ChevronRight size={14}/>
+
+          {period === "daily" && (
+            <div className="flex items-center gap-1">
+              <button onClick={() => setDate(prevDay(date))} className="p-2 rounded-xl border border-gray-200 bg-white text-gray-500">
+                <ChevronLeft size={14}/>
+              </button>
+              <input
+                type="date"
+                value={date}
+                max={kampalaToday()}
+                onChange={event => setDate(event.target.value)}
+                className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold"
+              />
+              <button onClick={() => setDate(nextDay(date))} disabled={isToday} className="p-2 rounded-xl border border-gray-200 bg-white text-gray-500 disabled:opacity-30">
+                <ChevronRight size={14}/>
+              </button>
+            </div>
+          )}
+          {period === "weekly" && (
+            <input type="date" value={date} onChange={event => setDate(event.target.value)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold" />
+          )}
+          {period === "monthly" && (
+            <input type="month" value={date.slice(0, 7)} onChange={event => setDate(`${event.target.value}-01`)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold" />
+          )}
+          {period === "custom" && (
+            <div className="flex items-center gap-2">
+              <input type="date" value={customStart} max={kampalaToday()} onChange={event => setCustomStart(event.target.value)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold" />
+              <span className="text-[9px] font-black uppercase text-gray-400">to</span>
+              <input type="date" value={customEnd} max={kampalaToday()} onChange={event => setCustomEnd(event.target.value)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold" />
+            </div>
+          )}
+
+          <select value={riderFilter} onChange={event => setRiderFilter(event.target.value)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-700">
+            <option value="">All Riders</option>
+            {riders.map(rider => (
+              <option key={rider.id} value={rider.id}>{rider.name}</option>
+            ))}
+          </select>
+
+          <button onClick={downloadCsv} disabled={loading || ledger.length === 0} className="flex items-center gap-2 px-3 py-2 rounded-xl border border-gray-200 bg-white text-[9px] font-black uppercase text-gray-600 hover:text-emerald-700 disabled:opacity-40">
+            <Download size={12}/> CSV
           </button>
-          <button 
-            onClick={load} 
-            className="p-2 rounded-xl border border-gray-200 bg-white text-gray-500 hover:text-gray-700 hover:bg-gray-50 transition-all"
-          >
+          <button onClick={downloadPdf} disabled={loading || ledger.length === 0} className="flex items-center gap-2 px-3 py-2 rounded-xl bg-yellow-500 text-black text-[9px] font-black uppercase hover:bg-yellow-400 disabled:opacity-40">
+            <FileText size={12}/> PDF
+          </button>
+          <button onClick={load} className="p-2 rounded-xl border border-gray-200 bg-white text-gray-500">
             <RefreshCw size={14} className={loading ? "animate-spin" : ""}/>
           </button>
         </div>

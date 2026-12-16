@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useData } from '../customer/components/context/DataContext';
-import kuraxLogo from '../customer/assets/images/logo.jpeg';
+import kuraxLogo from '../customer/assets/images/optimized/logo.jpg';
 import { CASHIER_SESSION_KEY } from './cashier/cashierApi';
 
-import carouselImg1 from '../customer/assets/images/kurax8.jpg';
-import carouselImg2 from '../customer/assets/images/kurax3.jpeg';
-import carouselImg3 from '../customer/assets/images/kurax7.jpg';
-import carouselImg4 from '../customer/assets/images/kurax2.jpeg';
+import carouselImg1 from '../customer/assets/images/optimized/carousel-1.jpg';
+import carouselImg2 from '../customer/assets/images/optimized/carousel-2.jpg';
+import carouselImg3 from '../customer/assets/images/optimized/carousel-3.jpg';
+import carouselImg4 from '../customer/assets/images/optimized/carousel-4.jpg';
 
 const CAROUSEL_IMAGES = [
   { src: carouselImg1, label: 'The Rooftop Experience' },
@@ -65,9 +65,12 @@ const ImageCarousel = () => {
     return () => clearInterval(timer);
   }, [activeIndex, goTo]);
 
+  const visibleIndices = prevIndex === null ? [activeIndex] : [prevIndex, activeIndex];
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-black select-none">
-      {CAROUSEL_IMAGES.map((img, i) => {
+      {visibleIndices.map((i) => {
+        const img = CAROUSEL_IMAGES[i];
         const isActive = i === activeIndex;
         const isPrev = i === prevIndex;
         return (

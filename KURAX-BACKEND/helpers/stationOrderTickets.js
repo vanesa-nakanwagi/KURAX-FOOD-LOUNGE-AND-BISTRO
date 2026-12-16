@@ -41,9 +41,13 @@ export function getRoutableItemsForStation(items, stationKey, { publicOrder = fa
     .filter((item) => station.matches(String(item.station || (stationKey === 'kitchen' ? 'kitchen' : '')).trim().toLowerCase()));
 }
 
-export async function syncRoutableStationTickets(queryable, stationKey) {
+export async function syncRoutableStationTickets(queryable, stationKey, orderId = null) {
   const station = STATIONS[stationKey];
   if (!station) throw new Error(`Unknown station: ${stationKey}`);
+  if (orderId !== null && (!Number.isInteger(Number(orderId)) || Number(orderId) < 1)) {
+    throw new Error('A valid order ID is required to sync a single station ticket.');
+  }
+  const orderFilter = orderId === null ? '' : `AND o.id = ${Number(orderId)}`;
 
   await queryable.query(
     `INSERT INTO public.${station.table} AS ticket
@@ -64,6 +68,7 @@ export async function syncRoutableStationTickets(queryable, stationKey) {
        CASE WHEN jsonb_typeof(o.items) = 'array' THEN o.items ELSE '[]'::jsonb END
      ) WITH ORDINALITY AS expanded(item, ordinality)
      WHERE LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided', 'closed', 'served')
+       ${orderFilter}
        AND COALESCE(o.day_cleared, false) = false
        AND COALESCE(o.shift_cleared, false) = false
        AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0

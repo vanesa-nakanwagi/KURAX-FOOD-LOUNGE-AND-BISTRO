@@ -254,9 +254,11 @@ export default function BarmanDisplay() {
   useEffect(() => {
     if (isProductionWorker) return undefined;
     let mounted = true;
-    const loadTickets = async () => {
+    const loadTickets = async (orderId = null) => {
       try {
-        const res = await fetch(`${API_URL}/api/barman/tickets?active=true`);
+        const query = new URLSearchParams({ active: 'true' });
+        if (orderId) query.set('order_id', String(orderId));
+        const res = await fetch(`${API_URL}/api/barman/tickets?${query}`);
         if (res.ok) {
           const rows = await res.json();
           if (!mounted) return;
@@ -265,10 +267,20 @@ export default function BarmanDisplay() {
         }
       } catch (e) { console.error("Load barman tickets:", e); }
     };
+    const handleStationOrder = event => {
+      if (!event.detail?.stations?.includes('bar')) return;
+      loadTickets(event.detail.order_id);
+      refreshData?.();
+    };
+    window.addEventListener('kurax:station-order-created', handleStationOrder);
     loadTickets();
     const timer = setInterval(loadTickets, 10000);
-    return () => { mounted = false; clearInterval(timer); };
-  }, [isProductionWorker]);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+      window.removeEventListener('kurax:station-order-created', handleStationOrder);
+    };
+  }, [isProductionWorker, refreshData]);
 
   // ✅ FIXED: only barman station, no category fallbacks
   const isBarmanItem = (item) =>

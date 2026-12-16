@@ -52,7 +52,7 @@ export default function ContactPage() {
   const mapEmbedUrl = "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3989.7245659521773!2d32.58999677379755!3d0.3927875639068974!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x177db1ab7be5202b%3A0x55dcbff7cac98cf9!2sKurax%20Foods!5e0!3m2!1sen!2sug!4v1768804364287!5m2!1sen!2sug";
 
   return (
-    <section className="relative bg-stone-50 dark:bg-[#030303] min-h-[100svh] py-24 px-6 transition-colors duration-500 font-['Outfit'] overflow-hidden">
+    <section className="relative bg-stone-50 dark:bg-[#030303] min-h-[100svh] py-20 md:py-24 px-6 transition-colors duration-500 font-['Outfit'] overflow-hidden">
       
       {/* Background Glow */}
       <div className="absolute top-0 left-0 w-full h-full pointer-events-none">

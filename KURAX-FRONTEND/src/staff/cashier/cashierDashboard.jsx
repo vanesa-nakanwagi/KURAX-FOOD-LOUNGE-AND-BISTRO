@@ -31,6 +31,17 @@ function toLocalDateStr(date) {
   ].join("-");
 }
 function getTodayLocal() { return toLocalDateStr(new Date()); }
+function formatBusinessDate(value) {
+  if (!value) return "Business day";
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime())) return "Business day";
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "2-digit",
+    timeZone: "UTC",
+  }).format(parsed);
+}
 function timeAgo(ts) {
   const mins = Math.floor((Date.now() - new Date(ts)) / 60000);
   if (mins < 1) return "just now";
@@ -54,6 +65,53 @@ function formatFullAmount(n) {
   return `UGX ${num.toLocaleString()}`;
 }
 
+function getEfrisStatus(order) {
+  const status = String(order?.efris_status || order?.efrisStatus || "").toLowerCase();
+  if (status === "fiscalized" || order?.efris_fdn || order?.fdn) return "Fiscalized";
+  if (status === "pending") return "Pending";
+  if (status === "failed") return "Failed";
+  return "Not Fiscalized";
+}
+
+function EfrisStatusBadge({ order }) {
+  const status = getEfrisStatus(order);
+  const styles = {
+    Fiscalized: "bg-emerald-100 border-emerald-200 text-emerald-700",
+    Pending: "bg-amber-100 border-amber-200 text-amber-700",
+    Failed: "bg-red-100 border-red-200 text-red-700",
+    "Not Fiscalized": "bg-zinc-100 border-zinc-200 text-zinc-500",
+  };
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[9px] font-black uppercase ${styles[status]}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${status === "Fiscalized" ? "bg-emerald-500" : status === "Pending" ? "bg-amber-500" : status === "Failed" ? "bg-red-500" : "bg-zinc-400"}`} />
+      EFRIS: {status}
+    </span>
+  );
+}
+
+function getFiscalizableOrderIds(order) {
+  let orderIds = order?.order_ids;
+  if (typeof orderIds === "string") {
+    try {
+      orderIds = JSON.parse(orderIds);
+    } catch {
+      orderIds = [];
+    }
+  }
+  if (orderIds && typeof orderIds === "object" && !Array.isArray(orderIds)) {
+    orderIds = Object.values(orderIds);
+  }
+  const candidates = [
+    ...(Array.isArray(order?.new_order_ids) ? order.new_order_ids : []),
+    ...(Array.isArray(orderIds) ? orderIds : []),
+    order?.new_order_id,
+    order?.order_id,
+  ];
+  return [...new Set(candidates
+    .map((id) => Number(id))
+    .filter((id) => Number.isInteger(id) && id > 0))];
+}
+
 const CASHIER_PAYMENT_OPTIONS = [
   { value: "Cash", label: "Cash" },
   { value: "Card", label: "Card" },
@@ -63,7 +121,7 @@ const CASHIER_PAYMENT_OPTIONS = [
 ];
 
 // ─── STAT CARD  ────────────────────────────────────────────────
-function StatCard({ icon, label, value, color, note, trend }) {
+function StatCard({ icon, label, value, color, note, trend, dateLabel }) {
   const formattedValue = formatFullAmount(value);
 
   const colorBgMap = {
@@ -82,7 +140,7 @@ function StatCard({ icon, label, value, color, note, trend }) {
       <div className="relative z-10">
         <div className="flex items-center justify-between mb-3">
           <div className={`p-2.5 rounded-xl ${iconBg}`}>{icon}</div>
-          <span className="text-[8px] font-black text-gray-400 uppercase tracking-wider">Today</span>
+          <span className="text-[8px] font-black text-gray-400 uppercase tracking-wider">{dateLabel}</span>
         </div>
         <p className="text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-1 truncate">{label}</p>
         <div className="flex items-baseline gap-2 flex-wrap">
@@ -104,7 +162,7 @@ function StatCard({ icon, label, value, color, note, trend }) {
 }
 
 // ─── GROSS REVENUE CARD (full numbers) ───────────────────────────────────────
-function GrossRevenueCard({ grossSales, creditSettledToday }) {
+function GrossRevenueCard({ grossSales, creditSettledToday, dateLabel }) {
   const combinedTotal = grossSales + creditSettledToday;
   const hasCredits = creditSettledToday > 0;
 
@@ -120,7 +178,7 @@ function GrossRevenueCard({ grossSales, creditSettledToday }) {
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               <span className="text-[7px] font-black uppercase text-emerald-400 tracking-wider">Live</span>
             </span>
-            <span className="text-[8px] font-black text-gray-400 uppercase tracking-wider">Today</span>
+            <span className="text-[8px] font-black text-gray-400 uppercase tracking-wider">{dateLabel}</span>
           </div>
         </div>
         <p className="text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-1">Gross Revenue</p>
@@ -130,7 +188,7 @@ function GrossRevenueCard({ grossSales, creditSettledToday }) {
         {hasCredits ? (
           <div className="mt-2 pt-2 border-t border-gray-100 space-y-1">
             <div className="flex items-center justify-between">
-              <p className="text-[9px] text-zinc-500 font-bold">Credits settled today</p>
+              <p className="text-[9px] text-zinc-500 font-bold">Credits settled this business date</p>
               <p className="text-[10px] font-black text-emerald-600">+{formatFullAmount(creditSettledToday)}</p>
             </div>
             <div className="flex items-center justify-between bg-gray-50 rounded-lg px-2 py-1.5">
@@ -148,7 +206,9 @@ function GrossRevenueCard({ grossSales, creditSettledToday }) {
 
 // ─── MAIN DASHBOARD ───────────────────────────────────────────────────────────
 export default function CashierDashboard() {
-  const { todaySummary, dayClosed, dayClosureInfo, refreshData, orders: restaurantOrders = [] } = useData();
+  const { todaySummary, dayClosed, dayClosureInfo, refreshData, businessDate, orders: restaurantOrders = [] } = useData();
+  const activeBusinessDate = businessDate || getTodayLocal();
+  const businessDateLabel = formatBusinessDate(activeBusinessDate);
 
   const loggedInUser = useMemo(() => {
     return readCashierSession() || {};
@@ -180,6 +240,8 @@ export default function CashierDashboard() {
   const [confirming,         setConfirming]         = useState(false);
   const [animatingIds,       setAnimatingIds]       = useState([]);
   const [requestingApproval, setRequestingApproval] = useState(false);
+  const [efrisBusyIds,       setEfrisBusyIds]       = useState([]);
+  const [efrisMessage,       setEfrisMessage]       = useState("");
 
   const [liveQueue,          setLiveQueue]          = useState([]);
   const [queueError,        setQueueError]         = useState("");
@@ -204,7 +266,6 @@ export default function CashierDashboard() {
   const [deliveryBadge,      setDeliveryBadge]      = useState(0);
 
   const [isFinalizing, setIsFinalizing] = useState(false);
-  const [today, setToday] = useState(getTodayLocal);
 
   useEffect(() => {
     if (dayClosed) {
@@ -213,19 +274,8 @@ export default function CashierDashboard() {
   }, [dayClosed]);
 
   useEffect(() => {
-    const schedule = () => {
-      const now  = new Date();
-      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-      const t    = setTimeout(() => { setToday(getTodayLocal()); schedule(); }, next - now);
-      return t;
-    };
-    const t = schedule();
-    return () => clearTimeout(t);
-  }, []);
-
-  useEffect(() => {
     setCashCounterFromSummary(null);
-  }, [today]);
+  }, [activeBusinessDate]);
 
   const cashRevenue = Number(todaySummary?.total_cash ?? 0);
   const cardRevenue = Number(todaySummary?.total_card ?? 0);
@@ -258,7 +308,7 @@ export default function CashierDashboard() {
         fetch(`${API_URL}/api/cashier-ops/cashier-queue`, { headers: cashierAuthHeaders() }),
         fetch(`${API_URL}/api/credits`),
         fetch(`${API_URL}/api/cashier-ops/cashier-history`),
-        fetch(`${API_URL}/api/summaries/petty-cash?date=${today}`, {
+        fetch(`${API_URL}/api/summaries/petty-cash?date=${activeBusinessDate}`, {
           headers: cashierAuthHeaders(),
           cache: "no-store",
         }),
@@ -359,7 +409,7 @@ export default function CashierDashboard() {
     }
 
     setQLoading(false);
-  }, [today]);
+  }, [activeBusinessDate]);
 
   useEffect(() => {
     fetchAll();
@@ -546,6 +596,82 @@ export default function CashierDashboard() {
     }
   };
 
+  const fiscalizeOrderIds = async (orderIds, updateReceipt = false) => {
+    const ids = [...new Set((orderIds || [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0))];
+    if (ids.length === 0) {
+      const message = "No paid order ID is available for fiscalization.";
+      setEfrisMessage(message);
+      if (updateReceipt) {
+        setConfirmedReceipt((receipt) => receipt ? { ...receipt, efrisStatus: "Failed", efrisLoading: false } : receipt);
+      }
+      return null;
+    }
+
+    setEfrisBusyIds((current) => [...new Set([...current, ...ids])]);
+    setEfrisMessage("");
+    let fiscal = null;
+
+    for (const orderId of ids) {
+      try {
+        const response = await fetch(`${API_URL}/api/efris/fiscalize/${orderId}`, {
+          method: "POST",
+          headers: cashierAuthHeaders(true),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const pending = response.status === 409 && result.code === "EFRIS_ALREADY_IN_PROGRESS";
+          const message = result.error || "EFRIS fiscalization failed.";
+          setEfrisMessage(message);
+          if (updateReceipt) {
+            setConfirmedReceipt((receipt) => receipt ? {
+              ...receipt,
+              efrisStatus: pending ? "Pending" : "Failed",
+              efrisLoading: false,
+            } : receipt);
+          }
+          continue;
+        }
+        fiscal = fiscal || {
+          fdn: result.fdn,
+          verificationCode: result.verificationCode,
+          qrCode: result.qrCode,
+          businessTin: result.businessTin,
+          businessAddress: result.businessAddress,
+          taxDetails: result.taxDetails,
+        };
+      } catch (error) {
+        const message = "Could not reach EFRIS. The standard receipt is still available.";
+        setEfrisMessage(message);
+        if (updateReceipt) {
+          setConfirmedReceipt((receipt) => receipt ? { ...receipt, efrisStatus: "Failed", efrisLoading: false } : receipt);
+        }
+      }
+    }
+
+    setEfrisBusyIds((current) => current.filter((id) => !ids.includes(id)));
+    if (fiscal) {
+      setEfrisMessage("Receipt fiscalized successfully.");
+      if (updateReceipt) {
+        setConfirmedReceipt((receipt) => receipt ? {
+          ...receipt,
+          fdn: fiscal.fdn || receipt.fdn,
+          verificationCode: fiscal.verificationCode || receipt.verificationCode,
+          qrCode: fiscal.qrCode || receipt.qrCode,
+          businessTin: fiscal.businessTin || receipt.businessTin,
+          businessAddress: fiscal.businessAddress || receipt.businessAddress,
+          taxDetails: fiscal.taxDetails || receipt.taxDetails,
+          efrisStatus: "Fiscalized",
+          efrisLoading: false,
+        } : receipt);
+      }
+    }
+    await fetchAll();
+    refreshData();
+    return fiscal;
+  };
+
   const handleFinalConfirm = async () => {
     const order = processingOrder;
     const payments = cashierPaymentLines.map((payment) => ({
@@ -649,6 +775,12 @@ export default function CashierDashboard() {
           })),
         ];
         const confirmedAmount = Number(result.amount ?? cashierAmountDue);
+        const fiscalIds = [
+          ...(Array.isArray(result.new_order_ids) ? result.new_order_ids : []),
+          result.new_order_id,
+          result.orderId,
+          result.order_id,
+        ].filter((id) => Number.isInteger(Number(id)) && Number(id) > 0);
         setConfirmedReceipt({
           reference: order.public_order_ref || `POS-${result.new_order_id || order.id}`,
           date: new Date().toISOString(),
@@ -669,11 +801,26 @@ export default function CashierDashboard() {
             ? order.transaction_id || momoTransactionId.trim()
             : payments.map(payment => payment.transaction_id).filter(Boolean).join(", "),
           confirmedBy: cashierName,
+          fdn: result.efris_fdn || result.fdn || null,
+          verificationCode: result.efris_verification_code || result.verificationCode || null,
+          qrCode: result.efris_qr_code || result.qrCode || null,
+          businessTin: result.efris_business_tin || result.businessTin || null,
+          businessAddress: result.efris_business_address || result.businessAddress || null,
+          taxDetails: result.efris_tax_details || result.taxDetails || null,
+          efrisStatus: result.efris_status || (result.fdn ? "Fiscalized" : "Not Fiscalized"),
+          efrisLoading: fiscalIds.length > 0,
         });
+        if (fiscalIds.length > 0) {
+          void fiscalizeOrderIds(fiscalIds, true);
+        }
       }
       await fetchAll();
       refreshData();
-    } catch (e) { console.error("Confirm failed:", e); }
+    } catch (e) {
+      console.error("Confirm failed:", e);
+      alert("Could not confirm the payment because the server connection failed. Please retry.");
+      setAnimatingIds(prev => prev.filter(id => id !== order.id));
+    }
     setTimeout(() => {
       setAnimatingIds(prev => prev.filter(id => id !== order.id));
       setProcessingOrder(null);
@@ -1082,6 +1229,21 @@ export default function CashierDashboard() {
         </header>
 
         <main className="flex-1 overflow-y-auto p-4 md:p-10">
+          {efrisMessage && (
+            <div
+              role="status"
+              className={`mb-4 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-black ${
+                efrisMessage.includes("success")
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              <span>{efrisMessage}</span>
+              <button type="button" onClick={() => setEfrisMessage("")} className="shrink-0 text-[10px] uppercase underline">
+                Dismiss
+              </button>
+            </div>
+          )}
 
           {/* ── DAY CLOSED BANNER ── */}
           {dayClosed && (
@@ -1129,12 +1291,14 @@ export default function CashierDashboard() {
                   value={dayClosed ? 0 : cashOnCounter}
                   color="text-emerald-600"
                   note={pettyCashOutTotal > 0 ? `-${formatFullAmount(pettyCashOutTotal)} petty expenses` : null}
+                  dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<CreditCard size={18} className="text-blue-600" />}
                   label="Card Revenue"
                   value={dayClosed ? 0 : cardRevenue}
                   color="text-blue-600"
+                  dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<Smartphone size={18} className="text-purple-600" />}
@@ -1142,6 +1306,7 @@ export default function CashierDashboard() {
                   value={dayClosed ? 0 : totalMobileMoney}
                   color="text-purple-600"
                   note="MTN + Airtel"
+                  dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<Wallet size={18} className="text-rose-600" />}
@@ -1149,10 +1314,12 @@ export default function CashierDashboard() {
                   value={dayClosed ? 0 : pettyCashOutTotal}
                   color="text-rose-600"
                   note="spent from petty"
+                  dateLabel={businessDateLabel}
                 />
                 <GrossRevenueCard
                   grossSales={dayClosed ? 0 : grossRevenue}
                   creditSettledToday={dayClosed ? 0 : creditSettledToday}
+                  dateLabel={businessDateLabel}
                 />
               </div>
 
@@ -1326,7 +1493,14 @@ export default function CashierDashboard() {
                   <p className="text-zinc-500 font-black uppercase text-[10px] tracking-widest italic">No records found</p>
                 </div>
               ) : (
-                displayList.map(h => <HistoryCard key={`${h.id}-${h.created_at}`} item={h} />)
+                displayList.map(h => (
+                  <HistoryCard
+                    key={`${h.id}-${h.created_at}`}
+                    item={h}
+                    onFiscalize={() => void fiscalizeOrderIds(getFiscalizableOrderIds(h))}
+                    fiscalizing={getFiscalizableOrderIds(h).some((id) => efrisBusyIds.includes(id))}
+                  />
+                ))
               )}
             </div>
           )}
@@ -2006,10 +2180,11 @@ function ForwardedCreditCard({ order }) {
 }
 
 // ─── HISTORY CARD ─────────────────────────────────────────────
-function HistoryCard({ item }) {
+function HistoryCard({ item, onFiscalize, fiscalizing }) {
   const { color, icon } = methodStyle(item.method);
   const isPartiallySettled = item.status === "PartiallySettled";
   const isConfirmed = item.status === "Confirmed";
+  const efrisStatus = getEfrisStatus(item);
 
   const displayAmount = isPartiallySettled && item.paid_amount
     ? `${formatFullAmount(item.paid_amount)} / ${formatFullAmount(item.amount)}`
@@ -2078,6 +2253,23 @@ function HistoryCard({ item }) {
         <div className="flex items-center justify-end gap-1 mt-1">
           {statusIcon}
           <span className={`text-[8px] font-black uppercase tracking-widest ${statusColor}`}>{statusText}</span>
+        </div>
+        <div className="mt-2 flex flex-col items-end gap-2">
+          <EfrisStatusBadge order={item} />
+          {efrisStatus !== "Fiscalized" && (
+            <button
+              type="button"
+              onClick={onFiscalize}
+              disabled={fiscalizing}
+              className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[9px] font-black uppercase text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {fiscalizing
+                ? "Fiscalizing..."
+                : efrisStatus === "Failed" || efrisStatus === "Pending"
+                  ? "Retry Fiscalization"
+                  : "Fiscalize"}
+            </button>
+          )}
         </div>
       </div>
     </div>

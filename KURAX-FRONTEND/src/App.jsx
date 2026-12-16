@@ -1,37 +1,42 @@
 import { Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom";
 import ScrollToHash from "./customer/components/home/ScrollToHash";
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect } from "react";
 import { useData } from "./customer/components/context/DataContext";
-// Public Pages
-import HomePage from "./customer/pages/HomePage.jsx";
-import MenusPage from "./customer/pages/menuPage.jsx";
-import OffersPage, { DiscountsPage } from "./customer/pages/offersPage.jsx";
-import CombosPage from "./customer/pages/combosPage.jsx";
-import EventsPage from "./customer/pages/eventsPage.jsx";
-import ReservationsPage from "./customer/components/reservations/Reservations.jsx";
 import SEO from "./customer/components/common/SEO.jsx";
+// Public Pages
+const HomePage = lazy(() => import("./customer/pages/HomePage.jsx"));
+const MenusPage = lazy(() => import("./customer/pages/menuPage.jsx"));
+const OffersPage = lazy(() => import("./customer/pages/offersPage.jsx"));
+const DiscountsPage = lazy(() => import("./customer/pages/offersPage.jsx").then(module => ({ default: module.DiscountsPage })));
+const CombosPage = lazy(() => import("./customer/pages/combosPage.jsx"));
+const EventsPage = lazy(() => import("./customer/pages/eventsPage.jsx"));
+const ReservationsPage = lazy(() => import("./customer/components/reservations/Reservations.jsx"));
 
 // Staff & Admin Routes
-import WaiterRoutes from "./staff/routes/WaiterRoutes";
-import ContentCreatorRoutes from "./staff/routes/ContentCreatorRoutes.jsx";
-import KitchenRoutes from "./staff/routes/KitchenRoutes";
-import CashierRoutes from "./staff/routes/CashierRoutes.jsx";
-import DirectorRoutes from "./staff/routes/DirectorRoutes.jsx"; 
-import AccountantRoutes from "./staff/routes/AccountantRoutes.jsx";
-import ManagerRoutes from "./staff/routes/ManagerRoutes.jsx";
-import BarmanRoutes from "./staff/routes/BarmanRoutes";
-import BaristaRoutes from "./staff/routes/BaristaRoutes"; 
-import ShishaDepartment from "./staff/Shisha/ShishaDepartment.jsx";
-import SupervisorRoutes from "./staff/routes/SupervisorRoutes";
-import StaffRoutes from './staff/routes/StaffLoginRoutes';
-import WaiterLayout from './staff/waiter/components/WaiterLayout.jsx';
-import StaffNotificationControl from './staff/components/StaffNotificationControl.jsx';
+const WaiterRoutes = lazy(() => import("./staff/routes/WaiterRoutes"));
+const ContentCreatorRoutes = lazy(() => import("./staff/routes/ContentCreatorRoutes.jsx"));
+const KitchenRoutes = lazy(() => import("./staff/routes/KitchenRoutes"));
+const CashierRoutes = lazy(() => import("./staff/routes/CashierRoutes.jsx"));
+const DirectorRoutes = lazy(() => import("./staff/routes/DirectorRoutes.jsx"));
+const AccountantRoutes = lazy(() => import("./staff/routes/AccountantRoutes.jsx"));
+const ManagerRoutes = lazy(() => import("./staff/routes/ManagerRoutes.jsx"));
+const BarmanRoutes = lazy(() => import("./staff/routes/BarmanRoutes"));
+const BaristaRoutes = lazy(() => import("./staff/routes/BaristaRoutes"));
+const ShishaDepartment = lazy(() => import("./staff/Shisha/ShishaDepartment.jsx"));
+const SupervisorRoutes = lazy(() => import("./staff/routes/SupervisorRoutes"));
+const StaffRoutes = lazy(() => import("./staff/routes/StaffLoginRoutes"));
+const WaiterLayout = lazy(() => import("./staff/waiter/components/WaiterLayout.jsx"));
+const StaffNotificationControl = lazy(() => import('./staff/components/StaffNotificationControl.jsx'));
 
 function InternalStaffNotifications() {
   const { pathname } = useLocation();
   const isShisha = pathname.startsWith('/shisha');
   const isStaffRoute = /^\/(director|cashier|staff\/(waiter|manager)|supervisor|accountant|kitchen|barman|barista|shisha)(\/|$)/.test(pathname);
-  return isStaffRoute ? <StaffNotificationControl key={isShisha ? 'shisha' : 'restaurant'} isShisha={isShisha} /> : null;
+  return isStaffRoute ? (
+    <Suspense fallback={null}>
+      <StaffNotificationControl key={isShisha ? 'shisha' : 'restaurant'} isShisha={isShisha} />
+    </Suspense>
+  ) : null;
 }
 
 function GlobalBusinessDateNotice() {
@@ -262,52 +267,54 @@ export default function App() {
       <ScrollToHash />
       <SessionExpiryHandler />
       <GlobalBusinessDateNotice />
-      <Routes>
-        {/* --- PUBLIC CUSTOMER PAGES --- */}
-        <Route path="/" element={<HomePage />} />
-        <Route path="/offers" element={<OffersPage />} />
-        <Route path="/discounts" element={<DiscountsPage />} />
-        <Route path="/menus" element={<MenusPage />} />
-        <Route path="/combos" element={<CombosPage />} />
-        <Route path="/events" element={<EventsPage />} />
-        <Route path="/reservations" element={<ReservationsPage />} />
-        <Route path="/staff/waiter/menu" element={<WaiterLayout />} />
+      <Suspense fallback={<div className="min-h-screen bg-[#f4f3ef]" />}>
+        <Routes>
+          {/* --- PUBLIC CUSTOMER PAGES --- */}
+          <Route path="/" element={<HomePage />} />
+          <Route path="/offers" element={<OffersPage />} />
+          <Route path="/discounts" element={<DiscountsPage />} />
+          <Route path="/menus" element={<MenusPage />} />
+          <Route path="/combos" element={<CombosPage />} />
+          <Route path="/events" element={<EventsPage />} />
+          <Route path="/reservations" element={<ReservationsPage />} />
+          <Route path="/staff/waiter/menu" element={<WaiterLayout />} />
 
-        {/* --- STAFF DIRECT URL ACCESS --- */}
-        <Route path="/staff/login/*" element={<StaffRoutes />} />
+          {/* --- STAFF DIRECT URL ACCESS --- */}
+          <Route path="/staff/login/*" element={<StaffRoutes />} />
 
-        {/* --- ROLE-BASED STAFF ROUTES --- */}
-        <Route path="/director/*" element={<DirectorRoutes />} />
-        <Route path="/cashier/*" element={<CashierRoutes />} />
-        <Route path="/staff/waiter/*" element={<WaiterRoutes />} />
-        <Route path="/staff/manager/*" element={<ManagerRoutes />} />
-        <Route path="/supervisor/*" element={<SupervisorRoutes />} />
-        <Route path="/accountant/*" element={<AccountantRoutes />} />
-        <Route path="/kitchen/*" element={<KitchenRoutes />} />
-        <Route path="/barman/*" element={<BarmanRoutes />} />
-        <Route path="/barista/*" element={<BaristaRoutes />} />
-        <Route path="/shisha/mixer/*" element={<ShishaDepartment requiredRole="SHISHA_CHEF" />} />
-        <Route path="/shisha/waiter/*" element={<ShishaDepartment requiredRole="SHISHA_WAITER" />} />
-        <Route path="/shisha/*" element={<ShishaDepartment />} />
-        <Route path="/content-creator/*" element={<ContentCreatorRoutes />} />
+          {/* --- ROLE-BASED STAFF ROUTES --- */}
+          <Route path="/director/*" element={<DirectorRoutes />} />
+          <Route path="/cashier/*" element={<CashierRoutes />} />
+          <Route path="/staff/waiter/*" element={<WaiterRoutes />} />
+          <Route path="/staff/manager/*" element={<ManagerRoutes />} />
+          <Route path="/supervisor/*" element={<SupervisorRoutes />} />
+          <Route path="/accountant/*" element={<AccountantRoutes />} />
+          <Route path="/kitchen/*" element={<KitchenRoutes />} />
+          <Route path="/barman/*" element={<BarmanRoutes />} />
+          <Route path="/barista/*" element={<BaristaRoutes />} />
+          <Route path="/shisha/mixer/*" element={<ShishaDepartment requiredRole="SHISHA_CHEF" />} />
+          <Route path="/shisha/waiter/*" element={<ShishaDepartment requiredRole="SHISHA_WAITER" />} />
+          <Route path="/shisha/*" element={<ShishaDepartment />} />
+          <Route path="/content-creator/*" element={<ContentCreatorRoutes />} />
 
-        {/* --- FALLBACKS --- */}
-        <Route
-          path="*"
-          element={
-            <div className="h-screen bg-black flex flex-col items-center justify-center text-white font-[Outfit]">
-              <h1 className="text-4xl font-black italic text-yellow-500">404</h1>
-              <p className="opacity-50 uppercase tracking-widest text-xs mt-2">Page Not Found</p>
-              <button 
-                onClick={() => window.location.href = '/'}
-                className="mt-6 px-6 py-2 border border-white/10 rounded-full text-[10px] font-black uppercase hover:bg-white/5"
-              >
-                Back to Kurax
-              </button>
-            </div>
-          }
-        />
-      </Routes>
+          {/* --- FALLBACKS --- */}
+          <Route
+            path="*"
+            element={
+              <div className="h-screen bg-black flex flex-col items-center justify-center text-white font-[Outfit]">
+                <h1 className="text-4xl font-black italic text-yellow-500">404</h1>
+                <p className="opacity-50 uppercase tracking-widest text-xs mt-2">Page Not Found</p>
+                <button 
+                  onClick={() => window.location.href = '/'}
+                  className="mt-6 px-6 py-2 border border-white/10 rounded-full text-[10px] font-black uppercase hover:bg-white/5"
+                >
+                  Back to Kurax
+                </button>
+              </div>
+            }
+          />
+        </Routes>
+      </Suspense>
       
       {/*  PWA Install Prompt - Shows on all pages */}
       <PWAInstallPrompt />

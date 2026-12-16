@@ -69,7 +69,7 @@ function DeliverySection() {
   };
 
   return (
-    <section className="py-16 px-6 bg-[#f4f3ef] border-b border-zinc-200">
+    <section className="py-20 md:py-24 px-6 bg-[#f4f3ef] border-b border-zinc-200">
       <div className="max-w-7xl mx-auto">
         <motion.div
           initial="hidden"
@@ -85,6 +85,7 @@ function DeliverySection() {
               alt="Kurax food delivery"
               width={2400}
               height={3404}
+              loading="lazy"
               className="w-full max-w-md object-cover transition-transform duration-700 group-hover:scale-105"
               style={{ borderRadius: 0 }}
             />
@@ -167,7 +168,7 @@ function ChefSection() {
   };
 
   return (
-    <section className="py-16 px-6 bg-[#f4f3ef] border-b border-zinc-200">
+    <section className="py-20 md:py-24 px-6 bg-[#f4f3ef] border-b border-zinc-200">
       <div className="max-w-7xl mx-auto">
         <motion.div
           initial="hidden"
@@ -210,6 +211,7 @@ function ChefSection() {
                   key={chefIndex}
                   src={chefImages[chefIndex]}
                   alt="Kurax chef"
+                  loading="lazy"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
@@ -421,9 +423,10 @@ export default function Home() {
       </section>
 
       {/* Our Offers Section */}
-      <section id="offers" className="scroll-mt-24 pt-16 pb-8 px-6 bg-[#f4f3ef] border-b border-zinc-200">
+      {/*
+      <section id="offers" className="scroll-mt-24 py-20 md:py-24 px-6 bg-[#f4f3ef] border-b border-zinc-200">
         <div className="max-w-7xl mx-auto px-5 md:px-12">
-          <header className="flex flex-row items-center justify-between mb-10 gap-4">
+          <header className="flex flex-row items-center justify-between mb-12 gap-4">
             <div className="space-y-2 flex-1">
               <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">Something special for the table</span>
               <div className="flex items-center gap-2 md:gap-3">
@@ -475,9 +478,10 @@ export default function Home() {
           </div>
         </div>
       </section>
+      */}
 
       {/* Signature Dishes Section */}
-      <section id="menus" className="pt-12 pb-8 px-6 bg-[#f4f3ef] border-b border-zinc-200">
+      <section id="menus" className="py-20 md:py-24 px-6 bg-[#f4f3ef] border-b border-zinc-200">
         <motion.div 
           className="max-w-7xl mx-auto px-5 md:px-12"
           initial="hidden"
@@ -584,7 +588,7 @@ export default function Home() {
       */}
 
       {/* Upcoming Events Section */}
-      <section id="events" className="scroll-mt-24 pt-8 pb-24 px-6 bg-[#f4f3ef] relative overflow-hidden">
+      <section id="events" className="scroll-mt-24 py-20 md:py-24 px-6 bg-[#f4f3ef] relative overflow-hidden">
         <motion.div 
           className="max-w-7xl mx-auto relative z-10"
           initial="hidden"

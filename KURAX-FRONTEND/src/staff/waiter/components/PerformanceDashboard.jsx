@@ -240,9 +240,9 @@ function MobileOrderRow({ item }) {
 
 // ─── MAIN COMPONENT (using DataContext) ───────────────────────────────────────
 export default function PerformanceDashboard({ theme = "light" }) {
-  const { businessDate, globalResetKey, refreshData, currentUser } = useData();
+  const { businessDate, businessDateMode, globalResetKey, refreshData, currentUser } = useData();
   const selectedBusinessDate = businessDate || getTodayLocal();
-  const isViewingHistoricalDate = selectedBusinessDate < getTodayLocal();
+  const isViewingHistoricalDate = businessDateMode === "HISTORICAL";
   
   // Local state for data that still comes from separate APIs (targets, credits, etc.)
   const [staffTargets, setStaffTargets] = useState({ daily_order_target: null, monthly_income_target: null });

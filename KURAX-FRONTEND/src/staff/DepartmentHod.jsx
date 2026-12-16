@@ -102,6 +102,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
   const [claimingWorkId, setClaimingWorkId] = useState(null);
   const [claimPin, setClaimPin] = useState('');
+  const [claimAllPins, setClaimAllPins] = useState({});
   const [claimingBusy, setClaimingBusy] = useState(false);
   const [showStationQueue, setShowStationQueue] = useState(false);
 
@@ -122,7 +123,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   useEffect(() => {
     if (!session?.token || !allowed) return undefined;
     let mounted = true;
-    const load = async () => {
+    const load = async (orderId = null) => {
       if (isManagement && mounted) setReportLoading(true);
       try {
         const query = new URLSearchParams({ from, to });
@@ -131,12 +132,12 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
           const data = await request(`/api/departments/reports/consolidated?${query}`, session.token);
           if (mounted) setReport(data);
         } else {
-          const ticketResponse = await request(`/api/departments/${departmentKey}/tickets?date=${kampalaToday()}`, session.token);
+          const ticketQuery = new URLSearchParams({ date: kampalaToday() });
+          if (orderId) ticketQuery.set('order_id', String(orderId));
+          const ticketResponse = await request(`/api/departments/${departmentKey}/tickets?${ticketQuery}`, session.token);
+          if (mounted) setTickets(Array.isArray(ticketResponse) ? ticketResponse : []);
           const reportData = await request(`/api/departments/${departmentKey}/reports?${query}`, session.token);
-          if (mounted) {
-            setReport(reportData);
-            setTickets(Array.isArray(ticketResponse) ? ticketResponse : []);
-          }
+          if (mounted) setReport(reportData);
         }
         if (mounted) setError('');
       } catch (loadError) {
@@ -146,8 +147,17 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       }
     };
     load();
-    const timer = isManagement ? null : window.setInterval(load, 12000);
-    return () => { mounted = false; if (timer) window.clearInterval(timer); };
+    const handleStationOrder = event => {
+      if (isManagement || !event.detail?.stations?.includes(config?.productionStation)) return;
+      load(event.detail.order_id);
+    };
+    window.addEventListener('kurax:station-order-created', handleStationOrder);
+    const timer = isManagement ? null : window.setInterval(() => load(), 12000);
+    return () => {
+      mounted = false;
+      if (timer) window.clearInterval(timer);
+      window.removeEventListener('kurax:station-order-created', handleStationOrder);
+    };
   }, [session?.token, allowed, departmentKey, from, to, refreshCounter]);
 
   function choosePreset(nextPreset) {
@@ -177,20 +187,33 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
     }
   }
 
+  async function claimAllProductionItems(event, ticket) {
+    event.preventDefault();
+    const pin = claimAllPins[ticket.id] || '';
+    if (!config || claimingBusy || !/^\d{4,8}$/.test(pin)) return;
+    setClaimingBusy(true);
+    setError('');
+    try {
+      await request(`/api/production/tickets/${ticket.id}/claim-all`, session.token, {
+        method: 'POST',
+        body: { pin, station: config.productionStation },
+      });
+      setClaimAllPins(current => ({ ...current, [ticket.id]: '' }));
+      setRefreshCounter(value => value + 1);
+    } catch (claimError) {
+      setError(claimError.message);
+    } finally {
+      setClaimingBusy(false);
+    }
+  }
+
   async function notifyProductionSender(workId, currentStatus) {
     if (!session?.token || claimingBusy) return;
     setClaimingBusy(true);
     setError('');
     try {
-      let status = String(currentStatus || '').toLowerCase();
-      if (status === 'claimed') {
-        await request(`/api/production/work/${workId}/status`, session.token, {
-          method: 'PATCH',
-          body: { status: 'Preparing' },
-        });
-        status = 'preparing';
-      }
-      if (status === 'preparing') {
+      const status = String(currentStatus || '').toLowerCase();
+      if (status === 'claimed' || status === 'preparing') {
         await request(`/api/production/work/${workId}/status`, session.token, {
           method: 'PATCH',
           body: { status: 'Completed' },
@@ -643,6 +666,10 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               const workers = Array.isArray(ticket.workers) && ticket.workers.length
                 ? ticket.workers
                 : [...new Set((ticket.items || []).map(item => item.assignedTo || item.assigned_to).filter(Boolean))];
+              const unclaimedItems = (ticket.items || []).filter(item => (
+                String(item.production_status || '').toLowerCase() === 'unclaimed'
+                && item.production_work_id
+              ));
               return (
                 <article key={ticket.id} className="flex min-h-[360px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
                   <header className="shrink-0 border-b border-zinc-100 bg-zinc-50 p-4">
@@ -656,6 +683,31 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                     <p className="mt-2 text-[10px] font-bold uppercase tracking-wide text-zinc-500">{ticket.staff_role || 'Waiter'} · {ticket.staff_name || 'Staff'}</p>
                   </header>
                   <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                    {unclaimedItems.length > 1 && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                        <p className="mb-2 text-xs font-bold text-amber-900">
+                          Claim all {unclaimedItems.length} remaining items with one staff PIN
+                        </p>
+                        <form onSubmit={event => claimAllProductionItems(event, ticket)}
+                          className="flex flex-wrap items-center gap-2">
+                          <input aria-label={`Staff PIN to claim all items for order ${ticket.order_id}`}
+                            type="password" inputMode="numeric" autoComplete="one-time-code"
+                            pattern="[0-9]{4,8}" minLength={4} maxLength={8} required
+                            value={claimAllPins[ticket.id] || ''}
+                            onChange={event => setClaimAllPins(current => ({
+                              ...current,
+                              [ticket.id]: event.target.value.replace(/\D/g, ''),
+                            }))}
+                            placeholder="Enter staff PIN" disabled={claimingBusy}
+                            className="w-36 rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs tracking-widest disabled:opacity-50" />
+                          <button type="submit"
+                            disabled={claimingBusy || !/^\d{4,8}$/.test(claimAllPins[ticket.id] || '')}
+                            className="rounded-md bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-zinc-950 disabled:opacity-50">
+                            {claimingBusy ? 'Claiming…' : 'Claim all'}
+                          </button>
+                        </form>
+                      </div>
+                    )}
                     {(ticket.items || []).map((item, index) => {
                       const senderNotified = Boolean(item.production_notified_at)
                         || String(item.production_notification_status || '').toLowerCase() === 'sent';

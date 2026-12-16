@@ -15,3 +15,16 @@ export function isValidBusinessDate(value) {
   const parsed = new Date(`${date}T00:00:00.000Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
 }
+
+export function getNextBusinessDate(value) {
+  if (!isValidBusinessDate(value)) {
+    throw new TypeError('A valid business date is required.');
+  }
+  const date = new Date(`${value}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+export function getBusinessDateMode(businessDate, liveDate, isManualOverride = false) {
+  return isManualOverride && businessDate < liveDate ? 'HISTORICAL' : 'LIVE';
+}

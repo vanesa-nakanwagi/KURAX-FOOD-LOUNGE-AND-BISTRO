@@ -71,6 +71,7 @@ services:
       - "${BACKEND_PORT:-5010}:5010"
     volumes:
       - ./KURAX-BACKEND/uploads:/app/uploads
+      - ./KURAX-BACKEND/keys:/app/keys:ro
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5010/api/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 15s

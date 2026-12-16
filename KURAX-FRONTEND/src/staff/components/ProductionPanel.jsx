@@ -62,9 +62,12 @@ export default function ProductionPanel({ station, user, onClose }) {
   const [refreshKey, setRefreshKey] = useState(0);
   const stationName = STATION_LABELS[station];
 
-  const loadQueue = useCallback(async () => {
+  const loadQueue = useCallback(async (orderId = null) => {
     if (!user?.token) return;
-    const rows = await request(`/${station}/queue`, user.token);
+    const query = new URLSearchParams();
+    if (orderId) query.set('order_id', String(orderId));
+    const queryString = query.toString();
+    const rows = await request(`/${station}/queue${queryString ? `?${queryString}` : ''}`, user.token);
     setQueue(rows);
   }, [station, user?.token, refreshKey]);
 
@@ -79,20 +82,26 @@ export default function ProductionPanel({ station, user, onClose }) {
   useEffect(() => {
     if (isStationWorker) return undefined;
     let mounted = true;
-    const refresh = async () => {
+    const refresh = async (orderId = null) => {
       try {
-        await loadQueue();
+        await loadQueue(orderId);
       } catch (err) {
         if (mounted) setError(err.message);
       }
     };
+    const handleStationOrder = event => {
+      if (!event.detail?.stations?.includes(station)) return;
+      refresh(event.detail.order_id);
+    };
+    window.addEventListener('kurax:station-order-created', handleStationOrder);
     refresh();
     const timer = setInterval(refresh, 10000);
     return () => {
       mounted = false;
       clearInterval(timer);
+      window.removeEventListener('kurax:station-order-created', handleStationOrder);
     };
-  }, [loadQueue, isStationWorker]);
+  }, [loadQueue, isStationWorker, station]);
 
   useEffect(() => {
     if (tab !== 'history') return;

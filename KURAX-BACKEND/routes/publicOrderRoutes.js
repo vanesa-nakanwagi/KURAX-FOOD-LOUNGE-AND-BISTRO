@@ -18,6 +18,7 @@ import { buildStationOrderNotifications } from '../helpers/stationOrderNotificat
 import { syncRoutableStationTicketsForAllStations } from '../helpers/stationOrderTickets.js';
 import requireCashier from '../middleware/cashierAuth.js';
 import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
+import { fiscalizePaidOrder } from './efrisRoutes.js';
 
 const router = express.Router();
 
@@ -260,7 +261,7 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
             payment_confirmed, paid_at, transaction_id, public_order_ref, client_name,
             client_phone, order_type, delivery_address, delivery_note, timestamp,
             created_at, updated_at, date, business_date)
-         VALUES ('PUBLIC-WEB', 'Public Website', $1::jsonb, $2, 'Pending', $3, true,
+         VALUES ('PUBLIC-WEB', 'Public Website', $1::jsonb, $2, 'Paid', $3, true,
                  true, $4, $5, $6, $7, $8, $9, $10, $11, $4, NOW(), NOW(), $12::date, $12::date)
          RETURNING id`,
         [
@@ -285,7 +286,7 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
         `UPDATE public.orders
          SET items = $1::jsonb, total = $2, payment_method = $3, is_paid = true,
              payment_confirmed = true, paid_at = $4, transaction_id = $5,
-             timestamp = $4, updated_at = $4
+             status = 'Paid', timestamp = $4, updated_at = $4
          WHERE id = $6 AND public_order_ref = $7 AND payment_confirmed = false
          RETURNING id`,
         [
@@ -309,9 +310,11 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
     await client.query(
       `UPDATE public.cashier_queue
        SET status = 'Confirmed', confirmed_by = $1, confirmed_by_staff_id = $2,
-           confirmed_at = NOW(), transaction_id = $3, updated_at = NOW(), business_date = $4::date
-       WHERE id = $5`,
-      [req.cashier.name, req.cashier.id, transactionId, req.businessDate, queueId]
+           confirmed_at = NOW(), transaction_id = $3, updated_at = NOW(), business_date = $4::date,
+           order_ids = $5::jsonb
+       WHERE id = $6`,
+      [req.cashier.name, req.cashier.id, transactionId, req.businessDate,
+       JSON.stringify([committedOrderId]), queueId]
     );
     await client.query(
       `UPDATE public.public_payment_requests
@@ -358,6 +361,14 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
     transactionCommitted = true;
     client.release();
     clientReleased = true;
+    let fiscalResult = null;
+    if (String(process.env.EFRIS_AUTO_FISCALIZE).toLowerCase() === 'true') {
+      try {
+        fiscalResult = await fiscalizePaidOrder(committedOrderId);
+      } catch (efrisError) {
+        console.error(`Automatic EFRIS fiscalization failed for public order #${committedOrderId}:`, efrisError.message);
+      }
+    }
     for (const notification of buildStationOrderNotifications(
       committedOrderId,
       committedItems,
@@ -376,12 +387,26 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
       success: true,
       orderId: committedOrderId,
       orderReference: paymentRequest.public_order_ref,
+      fdn: fiscalResult?.fdn || null,
+      verificationCode: fiscalResult?.verificationCode || null,
+      qrCode: fiscalResult?.qrCode || null,
+      efrisStatus: fiscalResult ? 'fiscalized' : null,
+      alreadySynced: fiscalResult?.alreadySynced || false,
     });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
-    console.error('Public mobile money confirmation failed:', error.message);
+    console.error('Public mobile money confirmation failed:', {
+      message: error.message,
+      code: error.code,
+      detail: error.detail,
+      constraint: error.constraint,
+      stack: error.stack,
+    });
     return res.status(error.statusCode || 500).json({
-      error: error.statusCode ? error.message : 'Payment confirmation failed. No order was finalized.',
+      error: error.message
+        ? `Payment confirmation failed: ${error.message}`
+        : 'Payment confirmation failed. No order was finalized.',
+      code: error.code || 'PUBLIC_PAYMENT_CONFIRMATION_FAILED',
     });
   } finally {
     if (!clientReleased) client.release();

@@ -48,16 +48,18 @@ function StatItem({ value, label, delay }) {
 // ─── Main About component ─────────────────────────────────────────────────────
 export default function About() {
   const [current, setCurrent] = useState(0);
+  const [previous, setPrevious] = useState(null);
   const [isHovered, setIsHovered] = useState(false);
 
   // Auto-advance slider
   useEffect(() => {
     if (isHovered) return;
     const interval = setInterval(() => {
+      setPrevious(current);
       setCurrent((prev) => (prev + 1) % heroImages.length);
     }, 6000);
     return () => clearInterval(interval);
-  }, [isHovered]);
+  }, [isHovered, current]);
 
   const headingRef = useRef(null);
   const headingInView = useInView(headingRef, { once: true, margin: "-80px" });
@@ -66,7 +68,7 @@ export default function About() {
 
   return (
     <div
-      className="relative text-white min-h-[100svh] font-[Outfit] pt-20 md:pt-28 pb-24 overflow-hidden"
+      className="relative text-white min-h-[100svh] font-[Outfit] py-20 md:py-24 overflow-hidden"
       style={{
         background: "linear-gradient(160deg, #0a0a0a 0%, #111111 50%, #0f0d0a 100%)",
       }}
@@ -201,7 +203,9 @@ export default function About() {
                   <motion.div
                     key={index}
                     className="absolute inset-0 bg-center bg-cover"
-                    style={{ backgroundImage: `url(${img})` }}
+                    style={{
+                      backgroundImage: index === current || index === previous ? `url(${img})` : "none",
+                    }}
                     animate={{ opacity: index === current ? 1 : 0 }}
                     transition={{ opacity: { duration: 1.4, ease: "easeInOut" } }}
                   />

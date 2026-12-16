@@ -107,6 +107,60 @@ function fail(res, status, message) {
   return res.status(status).json({ error: message });
 }
 
+async function verifyProductionClaimPin(req, res, station, pin) {
+  const identifierHash = createHash('sha256')
+    .update(`restaurant-production-pin:${req.actor.id}`)
+    .digest('hex');
+  const attempt = await pool.query(
+    'SELECT locked_until > NOW() AS locked FROM public.restaurant_production_pin_attempts WHERE identifier_hash=$1',
+    [identifierHash]
+  );
+  if (attempt.rows[0]?.locked) {
+    fail(res, 429, 'Too many invalid PIN attempts. Try again later.');
+    return null;
+  }
+
+  const stationConfig = STATIONS[station];
+  const staffResult = await pool.query(
+    `SELECT id, name, pin_salt, pin_hash FROM public.staff
+     WHERE is_active=true AND role=ANY($1::text[])
+       AND pin_salt IS NOT NULL AND pin_hash IS NOT NULL`,
+    [stationConfig.roles.concat(stationConfig.oversight)]
+  );
+  const verificationResults = await Promise.all(staffResult.rows.map(async (staff) => ({
+    staff,
+    matches: await verifyStaffPin(pin, staff.pin_salt, staff.pin_hash),
+  })));
+  const matches = verificationResults.filter(result => result.matches).map(result => result.staff);
+  if (matches.length !== 1) {
+    await pool.query(
+      `INSERT INTO public.restaurant_production_pin_attempts
+         (identifier_hash, failures, locked_until)
+       VALUES ($1, 1, NULL)
+       ON CONFLICT (identifier_hash) DO UPDATE
+       SET failures=CASE
+             WHEN public.restaurant_production_pin_attempts.locked_until <= NOW() THEN 1
+             ELSE public.restaurant_production_pin_attempts.failures + 1
+           END,
+           locked_until=CASE
+             WHEN public.restaurant_production_pin_attempts.locked_until <= NOW() THEN NULL
+             WHEN public.restaurant_production_pin_attempts.failures + 1 >= 10 THEN NOW() + INTERVAL '15 minutes'
+             ELSE public.restaurant_production_pin_attempts.locked_until
+           END,
+           updated_at=NOW()`,
+      [identifierHash]
+    );
+    fail(res, 401, 'The staff PIN is incorrect.');
+    return null;
+  }
+
+  await pool.query(
+    'DELETE FROM public.restaurant_production_pin_attempts WHERE identifier_hash=$1',
+    [identifierHash]
+  );
+  return matches[0];
+}
+
 async function authenticate(req, res, next) {
   const token = req.headers.authorization?.startsWith('Bearer ')
     ? req.headers.authorization.slice(7)
@@ -148,8 +202,13 @@ function canAccessStation(actor, station, allowManagement = true) {
   );
 }
 
-export async function ensureTicketWork(client, station) {
+export async function ensureTicketWork(client, station, orderId = null) {
   const { table } = STATIONS[station];
+  if (orderId !== null && (!Number.isInteger(Number(orderId)) || Number(orderId) < 1)) {
+    throw new Error('A valid order ID is required to ensure production work.');
+  }
+  const orderFilter = orderId === null ? '' : 'AND ticket.order_id = $2';
+  const values = orderId === null ? [station] : [station, Number(orderId)];
   await client.query(
     `WITH changed AS (
        INSERT INTO public.restaurant_production_work
@@ -187,6 +246,7 @@ export async function ensureTicketWork(client, station) {
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(ticket.items, '[]'::jsonb))
        WITH ORDINALITY AS item(value, ordinality)
      WHERE COALESCE(jsonb_array_length(order_row.original_order_ids), 0) = 0
+       ${orderFilter}
      ON CONFLICT (station, ticket_id, item_index) DO UPDATE
        SET status = CASE
              WHEN EXCLUDED.status = 'Voided' AND public.restaurant_production_work.status NOT IN ('Cancelled', 'Voided')
@@ -212,7 +272,7 @@ export async function ensureTicketWork(client, station) {
     SELECT id, UPPER(status), status FROM changed
     WHERE status IN ('Voided', 'Cancelled')
     ON CONFLICT (work_id) WHERE event_type IN ('VOIDED', 'CANCELLED') DO NOTHING`,
-    [station]
+    values
   );
 }
 
@@ -228,8 +288,13 @@ router.get('/:station/queue', authenticate, async (req, res) => {
   }
 
   try {
-    await syncRoutableStationTickets(pool, station);
-    await ensureTicketWork(pool, station);
+    const rawOrderId = req.query.order_id;
+    const orderId = rawOrderId === undefined ? null : Number(rawOrderId);
+    if (rawOrderId !== undefined && (!Number.isInteger(orderId) || orderId < 1)) {
+      return fail(res, 400, 'order_id must be a positive integer.');
+    }
+    await syncRoutableStationTickets(pool, station, orderId);
+    await ensureTicketWork(pool, station, orderId);
     const { table } = STATIONS[station];
     const result = await pool.query(
       `SELECT work.id AS work_id, work.station, work.order_id, work.ticket_id,
@@ -283,52 +348,10 @@ router.post('/work/:workId/claim', async (req, res) => {
   if (!stationConfig || (!isStationOversight && !isManagement)) {
     return fail(res, 403, 'Only station oversight may claim items through the HOD queue.');
   }
-  const identifierHash = createHash('sha256')
-    .update(`restaurant-production-pin:${req.actor.id}`)
-    .digest('hex');
 
   try {
-    const attempt = await pool.query(
-      'SELECT locked_until > NOW() AS locked FROM public.restaurant_production_pin_attempts WHERE identifier_hash=$1',
-      [identifierHash]
-    );
-    if (attempt.rows[0]?.locked) {
-      return fail(res, 429, 'Too many invalid PIN attempts. Try again later.');
-    }
-    const staffResult = await pool.query(
-      `SELECT id, name, pin_salt, pin_hash FROM public.staff
-       WHERE is_active=true AND role=ANY($1::text[])`,
-      [stationConfig.roles.concat(stationConfig.oversight)]
-    );
-    const matches = [];
-    for (const staff of staffResult.rows) {
-      if (await verifyStaffPin(pin, staff.pin_salt, staff.pin_hash)) matches.push(staff);
-    }
-    if (matches.length !== 1) {
-      await pool.query(
-        `INSERT INTO public.restaurant_production_pin_attempts
-           (identifier_hash, failures, locked_until)
-         VALUES ($1, 1, NULL)
-         ON CONFLICT (identifier_hash) DO UPDATE
-         SET failures=CASE
-               WHEN public.restaurant_production_pin_attempts.locked_until <= NOW() THEN 1
-               ELSE public.restaurant_production_pin_attempts.failures + 1
-             END,
-             locked_until=CASE
-               WHEN public.restaurant_production_pin_attempts.locked_until <= NOW() THEN NULL
-               WHEN public.restaurant_production_pin_attempts.failures + 1 >= 10 THEN NOW() + INTERVAL '15 minutes'
-               ELSE public.restaurant_production_pin_attempts.locked_until
-             END,
-             updated_at=NOW()`,
-        [identifierHash]
-      );
-      return fail(res, 401, 'The staff PIN is incorrect.');
-    }
-    await pool.query(
-      'DELETE FROM public.restaurant_production_pin_attempts WHERE identifier_hash=$1',
-      [identifierHash]
-    );
-    const claimant = matches[0];
+    const claimant = await verifyProductionClaimPin(req, res, station, pin);
+    if (!claimant) return;
 
     const client = await pool.connect();
     try {
@@ -369,6 +392,82 @@ router.post('/work/:workId/claim', async (req, res) => {
   } catch (err) {
     console.error('Production claim error:', err.message);
     return res.status(500).json({ error: 'Could not claim production item.' });
+  }
+});
+
+router.post('/tickets/:ticketId/claim-all', async (req, res) => {
+  const ticketId = Number(req.params.ticketId);
+  const pin = String(req.body?.pin || '').trim();
+  const station = String(req.body?.station || '').toLowerCase();
+  const stationConfig = STATIONS[station];
+  if (!Number.isInteger(ticketId) || ticketId < 1 || !/^\d{4,8}$/.test(pin)) {
+    return fail(res, 400, 'Enter your 4-8 digit staff PIN to claim this ticket.');
+  }
+  if (!stationConfig || (
+    !stationConfig.oversight.includes(req.actor.role)
+    && !MANAGEMENT_ROLES.includes(req.actor.role)
+  )) {
+    return fail(res, 403, 'Only station oversight may claim items through the HOD queue.');
+  }
+
+  let client;
+  try {
+    const claimant = await verifyProductionClaimPin(req, res, station, pin);
+    if (!claimant) return;
+
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const claimed = await client.query(
+      `WITH eligible_work AS (
+         SELECT work.id
+         FROM public.restaurant_production_work work
+         JOIN public.${stationConfig.table} ticket ON ticket.id=work.ticket_id
+         WHERE work.station=$1 AND work.ticket_id=$2
+           AND work.status='Unclaimed' AND work.staff_id IS NULL
+           AND COALESCE(ticket.cleared_by_kitchen, false)=false
+           AND ticket.cleared_at IS NULL
+         ORDER BY work.item_index
+         FOR UPDATE OF work
+       ),
+       claimed AS (
+         UPDATE public.restaurant_production_work work
+         SET staff_id=$3, staff_name=$4, status='Claimed', claimed_at=NOW(), updated_at=NOW()
+         FROM eligible_work
+         WHERE work.id=eligible_work.id
+         RETURNING work.id, work.ticket_id, work.item_index, work.item_name, work.status,
+                   work.staff_id, work.staff_name, work.claimed_at
+       ),
+       claim_events AS (
+         INSERT INTO public.restaurant_production_events
+           (work_id, event_type, to_staff_id, actor_id, from_status, to_status)
+         SELECT id, 'CLAIMED', $3, $5, 'Unclaimed', 'Claimed'
+         FROM claimed
+         RETURNING work_id
+       )
+       SELECT claimed.id, claimed.ticket_id, claimed.item_index, claimed.item_name,
+              claimed.status, claimed.staff_id, claimed.staff_name, claimed.claimed_at
+       FROM claimed
+       JOIN claim_events ON claim_events.work_id=claimed.id`,
+      [station, ticketId, claimant.id, claimant.name, req.actor.id]
+    );
+    if (!claimed.rowCount) {
+      await client.query('ROLLBACK');
+      return fail(res, 409, 'No unclaimed items remain on this ticket.');
+    }
+
+    await client.query('COMMIT');
+    return res.json({
+      count: claimed.rowCount,
+      items: claimed.rows,
+      staff_id: claimant.id,
+      staff_name: claimant.name,
+    });
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('Production bulk claim error:', err.message);
+    return res.status(500).json({ error: 'Could not claim all ticket items.' });
+  } finally {
+    client?.release();
   }
 });
 
@@ -451,13 +550,23 @@ router.patch('/work/:workId/status', async (req, res) => {
       [nextStatus, status, quantity, workId]
     );
     let becameReady = null;
-    await client.query(
-      `INSERT INTO public.restaurant_production_events
-         (work_id, event_type, actor_id, from_status, to_status, quantity)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [workId, status === 'Preparing' ? 'STARTED' : quantity < Number(work.quantity) ? 'PARTIAL_COMPLETION' : 'COMPLETED',
-        req.actor.id, work.status, nextStatus, status === 'Completed' ? quantity : null]
-    );
+    if (work.status === 'Claimed' && nextStatus === 'Completed') {
+      await client.query(
+        `INSERT INTO public.restaurant_production_events
+           (work_id, event_type, actor_id, from_status, to_status, quantity)
+         VALUES ($1, 'STARTED', $2, 'Claimed', 'Preparing', NULL),
+                ($1, 'COMPLETED', $2, 'Preparing', 'Completed', $3)`,
+        [workId, req.actor.id, quantity]
+      );
+    } else {
+      await client.query(
+        `INSERT INTO public.restaurant_production_events
+           (work_id, event_type, actor_id, from_status, to_status, quantity)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [workId, status === 'Preparing' ? 'STARTED' : quantity < Number(work.quantity) ? 'PARTIAL_COMPLETION' : 'COMPLETED',
+          req.actor.id, work.status, nextStatus, status === 'Completed' ? quantity : null]
+      );
+    }
     if (nextStatus === 'Preparing') {
       await client.query(
         `UPDATE public.${ticketTable} SET status='Preparing', updated_at=NOW()

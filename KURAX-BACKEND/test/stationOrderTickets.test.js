@@ -115,6 +115,19 @@ test('each station sync writes to its existing ticket table and preserves statio
   }
 });
 
+test('station ticket sync can target one order for immediate arrival refresh', async () => {
+  let query;
+  await syncRoutableStationTickets({
+    async query(sql) {
+      query = sql;
+      return { rows: [], rowCount: 1 };
+    },
+  }, 'kitchen', 42);
+
+  assert.match(query, /AND o\.id = 42/);
+  assert.match(query, /INSERT INTO public\.kitchen_tickets/);
+});
+
 test('public payment confirmation can synchronize tickets for every intended station', async () => {
   const statements = [];
   await syncRoutableStationTicketsForAllStations({

@@ -41,6 +41,7 @@ import systemBusinessDateRoutes from './routes/systemBusinessDateRoutes.js';
 import { getSystemBusinessContext } from './helpers/systemBusinessDate.js';
 import { closeRedis, initRedis } from './config/redis.js';
 import { ensureCacheOutboxSchema, startCacheOutboxWorker, stopCacheOutboxWorker } from './helpers/cacheOutbox.js';
+import efrisRoutes from './routes/efrisRoutes.js';
 
 if (!isValidShishaPinEncryptionKey()) {
   console.warn('Shisha PIN encryption is disabled: configure SHISHA_PIN_ENCRYPTION_KEY as 64 hexadecimal characters.');
@@ -119,6 +120,7 @@ const dateAwareApiPrefixes = [
 app.use('/api', async (req, res, next) => {
   if (
     req.path === '/health'
+    || req.path === '/staff/login'
     || req.path === '/shisha'
     || req.path.startsWith('/shisha/')
     || req.path === '/system/business-date'
@@ -128,21 +130,18 @@ app.use('/api', async (req, res, next) => {
   }
 
   try {
-    const { businessDate, mode } = await getSystemBusinessContext();
+    const { businessDate, liveDate, mode } = await getSystemBusinessContext();
     req.businessDate = businessDate;
+    req.businessDateMode = mode;
     const isWriteRequest = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
-    if (
-      mode === 'HISTORICAL'
-      && isWriteRequest
-      && req.path !== '/day-closure/reopen-day'
-    ) {
+    if (isWriteRequest && req.path !== '/day-closure/reopen-day') {
       const closureResult = await pool.query(
         'SELECT day_closed FROM public.daily_summary WHERE summary_date = $1',
         [businessDate]
       );
       if (closureResult.rows[0]?.day_closed) {
         return res.status(409).json({
-          error: `Business date ${businessDate} is closed. Reopen it before making further changes.`,
+          error: `Business date ${businessDate} is closed. Wait for the next business date or ask an accountant to reopen it.`,
         });
       }
     }
@@ -151,6 +150,7 @@ app.use('/api', async (req, res, next) => {
       req.path === prefix || req.path.startsWith(`${prefix}/`)
     ));
     const preserveLiveDefault = mode === 'LIVE'
+      && businessDate === liveDate
       && req.method === 'GET'
       && ['/history', '/orders'].includes(req.path)
       && !req.query.date;
@@ -216,6 +216,7 @@ app.use('/api/public-orders', publicOrderRoutes);
 app.use('/api/production', productionRoutes);
 app.use('/api/settings/smtp', smtpRoutes);
 app.use('/api/system/business-date', systemBusinessDateRoutes);
+app.use('/api/efris', efrisRoutes);
 
 // 6. HEALTH CHECK
 app.get('/api/health', (req, res) => {

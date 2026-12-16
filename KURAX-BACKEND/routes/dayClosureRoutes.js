@@ -4,9 +4,10 @@ import pool from '../db.js';
 import { getCounterCash } from '../helpers/pettyCash.js';
 import logActivity from '../utils/logsActivity.js';
 import { hasValidRetrospectiveCounts } from '../helpers/dayClosureValidation.js';
-import { getLiveBusinessDate } from '../helpers/businessDateFormat.js';
+import { getLiveBusinessDate, getNextBusinessDate } from '../helpers/businessDateFormat.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
+import { readSessionToken } from '../middleware/sessionTokens.js';
 
 const router = express.Router();
 
@@ -15,17 +16,55 @@ function kampalaDate() {
   return getLiveBusinessDate();
 }
 
+async function requireAccountant(req, res, next) {
+  const authorization = req.headers.authorization || '';
+  const token = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
+  if (!token) return res.status(401).json({ error: 'Sign in as an accountant to close a business date.' });
+
+  let session;
+  try {
+    session = readSessionToken(token);
+  } catch {
+    return res.status(401).json({ error: 'Session expired. Sign in again.' });
+  }
+
+  if (session.scope !== 'restaurant' || !session.id) {
+    return res.status(401).json({ error: 'A valid staff session is required.' });
+  }
+
+  try {
+    const result = await pool.query(
+      'SELECT id, name, role, is_active FROM public.staff WHERE id = $1',
+      [session.id]
+    );
+    const actor = result.rows[0];
+    const actorRole = String(actor?.role || '').trim().toUpperCase();
+    const sessionRole = String(session.role || '').trim().toUpperCase();
+    if (!actor || actor.is_active === false || actorRole !== sessionRole) {
+      return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
+    }
+    if (actorRole !== 'ACCOUNTANT') {
+      return res.status(403).json({ error: 'Only an accountant can close a business date.' });
+    }
+    req.accountant = actor;
+    return next();
+  } catch (error) {
+    console.error('Business-date closure authorization failed:', error.message);
+    return res.status(500).json({ error: 'Could not verify accountant access.' });
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. CLOSE DAY - Archive all data and reset for fresh start
 // ─────────────────────────────────────────────────────────────────────────────
-router.post('/close-day', async (req, res) => {
-  const { closing_date, closed_by, final_cash, final_card, final_mtn, final_airtel, final_gross, notes } = req.body;
+router.post('/close-day', requireAccountant, async (req, res) => {
+  const { closing_date, final_cash, final_card, final_mtn, final_airtel, final_gross, notes } = req.body;
   const liveDate = kampalaDate();
   const closingDate = req.businessDate || liveDate;
   if (closing_date && closing_date !== closingDate) {
     return res.status(409).json({ error: 'The system business date changed. Refresh before closing a business date.' });
   }
-  const isHistoricalClose = closingDate < liveDate;
+  const isHistoricalClose = req.businessDateMode === 'HISTORICAL';
   if (closingDate > liveDate) {
     return res.status(400).json({ error: 'A future business date cannot be closed.' });
   }
@@ -34,7 +73,7 @@ router.post('/close-day', async (req, res) => {
       error: 'Historical closure requires cash, card, MTN, Airtel retrospective counts and an explanatory note.',
     });
   }
-  const actor = closed_by || 'System';
+  const actor = req.accountant.name || 'Accountant';
 
   const client = await pool.connect();
   
@@ -43,6 +82,14 @@ router.post('/close-day', async (req, res) => {
     await client.query(
       'LOCK TABLE public.orders, public.tables, public.kitchen_tickets, public.barman_tickets, public.barista_tickets, public.cashier_queue, public.daily_summary IN SHARE ROW EXCLUSIVE MODE'
     );
+
+    const contextResult = await client.query(
+      'SELECT business_date::text AS business_date FROM public.system_business_context WHERE id = 1 FOR UPDATE'
+    );
+    if (contextResult.rows[0]?.business_date !== closingDate) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'The system business date changed. Refresh before closing a business date.' });
+    }
 
     const alreadyClosedResult = await client.query(
       'SELECT day_closed FROM public.daily_summary WHERE summary_date = $1 FOR UPDATE',
@@ -380,6 +427,25 @@ router.post('/close-day', async (req, res) => {
       payload: { source: 'day-close', businessDate: closingDate },
       eventKey: `day-close:${closingDate}`,
     });
+    let nextBusinessDate = getNextBusinessDate(closingDate);
+    while (nextBusinessDate <= liveDate) {
+      const nextClosure = await client.query(
+        'SELECT COALESCE(day_closed, false) AS day_closed FROM public.daily_summary WHERE summary_date = $1',
+        [nextBusinessDate]
+      );
+      if (!nextClosure.rows[0]?.day_closed) break;
+      nextBusinessDate = getNextBusinessDate(nextBusinessDate);
+    }
+    const businessDateResult = await client.query(
+      `UPDATE public.system_business_context
+       SET business_date = $1, is_manual_override = false, updated_by = $2, updated_at = NOW()
+       WHERE id = 1 AND business_date = $3
+       RETURNING business_date::text AS business_date`,
+      [nextBusinessDate, actor, closingDate]
+    );
+    if (!businessDateResult.rows[0]) {
+      throw new Error('Could not advance the system business date after closure.');
+    }
     await client.query('COMMIT');
     await invalidateCacheGroups([
       'day-status',
@@ -397,6 +463,7 @@ router.post('/close-day', async (req, res) => {
       success: true,
       message: `Day closed successfully for ${closingDate}`,
       closing_date: closingDate,
+      business_date: nextBusinessDate,
       cleared_orders: clearedOrdersCount,
       cleared_tickets: clearedTicketsCount,
       cleared_shisha_orders: clearedShishaOrdersCount,
@@ -504,7 +571,7 @@ router.get('/day-status', async (req, res) => {
 // 4. GET CURRENT DAY TOTALS (unchanged)
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/current-day-totals', async (req, res) => {
-  const today = kampalaDate();
+  const today = req.businessDate || kampalaDate();
   
   try {
     const result = await pool.query(`
@@ -517,7 +584,7 @@ router.get('/current-day-totals', async (req, res) => {
         COUNT(*) AS order_count
       FROM cashier_queue
       WHERE status = 'Confirmed'
-        AND DATE(confirmed_at AT TIME ZONE 'Africa/Nairobi') = $1
+        AND COALESCE(business_date, (confirmed_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date
         AND shift_cleared = false
     `, [today]);
     
@@ -862,7 +929,7 @@ router.post('/start-new-day', async (req, res) => {
 // 8. 24-HOUR AUTO-RESET CHECK (unchanged)
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/auto-reset', async (req, res) => {
-  const today = kampalaDate();
+  const today = req.businessDate || kampalaDate();
   
   try {
     const todaySummary = await pool.query(

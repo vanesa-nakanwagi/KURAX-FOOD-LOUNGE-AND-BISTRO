@@ -130,7 +130,12 @@ router.get('/tickets/summary', async (req, res) => {
 router.get('/tickets', async (req, res) => {
   const date = req.query.date || req.businessDate || kampalaDate();
   try {
-    await syncRoutableStationTickets(pool, 'bar');
+    const rawOrderId = req.query.order_id;
+    const orderId = rawOrderId === undefined ? null : Number(rawOrderId);
+    if (rawOrderId !== undefined && (!Number.isInteger(orderId) || orderId < 1)) {
+      return res.status(400).json({ error: 'order_id must be a positive integer.' });
+    }
+    await syncRoutableStationTickets(pool, 'bar', orderId);
     const result = req.query.active === 'true'
       ? await pool.query(
         `SELECT t.* FROM barman_tickets t
@@ -225,7 +230,7 @@ router.patch('/tickets/:id/assign-barman', async (req, res) => {
 router.patch('/clear-shift', async (req, res) => {
   const { cleared_by = 'Head Barman' } = req.body;
   const date = req.body.date || req.businessDate || kampalaDate();
-  const isHistoricalDate = date < kampalaDate();
+  const isHistoricalDate = req.businessDateMode === 'HISTORICAL' || date < (req.businessDate || kampalaDate());
   try {
     const result = await pool.query(
       `UPDATE barman_tickets

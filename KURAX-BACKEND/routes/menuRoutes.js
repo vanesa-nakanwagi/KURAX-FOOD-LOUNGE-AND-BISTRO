@@ -41,6 +41,55 @@ function parseWebsiteExtraFee(value) {
   return Number.isFinite(fee) && fee >= 0 ? fee : null;
 }
 
+function parseEfrisMenuMapping(body = {}, existing = {}) {
+  const readText = (canonical, legacy) => {
+    const raw = Object.hasOwn(body, canonical)
+      ? body[canonical]
+      : Object.hasOwn(body, legacy)
+        ? body[legacy]
+        : existing[canonical] ?? existing[legacy];
+    return String(raw ?? '').trim() || null;
+  };
+  const values = {
+    efris_goods_code: readText('efris_goods_code', 'goods_code'),
+    efris_commodity_category_code: readText('efris_commodity_category_code', 'efris_goods_category_id'),
+    efris_measure_unit: readText('efris_measure_unit', 'efris_unit_of_measure'),
+    efris_tax_category: readText('efris_tax_category', 'efris_tax_category_code'),
+    efris_goods_category_name: String(
+      Object.hasOwn(body, 'efris_goods_category_name')
+        ? body.efris_goods_category_name
+        : existing.efris_goods_category_name ?? '',
+    ).trim() || null,
+  };
+  if (values.efris_goods_code && values.efris_goods_code.length > 50) {
+    return { error: 'EFRIS goods code must be 50 characters or fewer.' };
+  }
+  if (values.efris_commodity_category_code && !/^\d{8}$/.test(values.efris_commodity_category_code)) {
+    return { error: 'EFRIS commodity category code must contain 8 digits.' };
+  }
+  if (values.efris_measure_unit && !/^\d{3}$/.test(values.efris_measure_unit)) {
+    return { error: 'EFRIS measure unit code must contain 3 digits.' };
+  }
+  if (values.efris_tax_category && !/^\d{2}$/.test(values.efris_tax_category)) {
+    return { error: 'EFRIS tax category code must contain 2 digits.' };
+  }
+  values.efris_goods_category_id = values.efris_commodity_category_code;
+  values.efris_unit_of_measure = values.efris_measure_unit;
+  values.efris_tax_category_code = values.efris_tax_category;
+  const rawTaxRate = Object.hasOwn(body, 'efris_tax_rate') ? body.efris_tax_rate : existing.efris_tax_rate;
+  if (rawTaxRate == null || String(rawTaxRate).trim() === '') {
+    values.efris_tax_rate = null;
+  } else {
+    const taxRate = Number(rawTaxRate);
+    const normalizedTaxRate = taxRate > 1 ? taxRate / 100 : taxRate;
+    if (!Number.isFinite(normalizedTaxRate) || normalizedTaxRate < 0 || normalizedTaxRate > 1) {
+      return { error: 'EFRIS tax rate must be a percentage from 0 to 100.' };
+    }
+    values.efris_tax_rate = normalizedTaxRate;
+  }
+  return { values };
+}
+
 function parseServingConfiguration(body, prefix, volumeField, priceField) {
   const rawId = String(body[prefix] ?? '').trim();
   const rawVolume = String(body[volumeField] ?? '').trim();
@@ -186,6 +235,10 @@ function serializeMenu(menu) {
   const websitePromotion = getEffectiveMenuPrice(menu, { basePrice: basePrice + websiteExtraFee });
   return {
     ...menu,
+    efris_goods_code: menu.efris_goods_code || null,
+    efris_commodity_category_code: menu.efris_commodity_category_code || menu.efris_goods_category_id || null,
+    efris_measure_unit: menu.efris_measure_unit || menu.efris_unit_of_measure || null,
+    efris_tax_category: menu.efris_tax_category || menu.efris_tax_category_code || null,
     list_price: basePrice,
     price: promotion?.effectivePrice ?? basePrice,
     effective_price: promotion?.effectivePrice ?? basePrice,
@@ -276,6 +329,11 @@ router.post('/', upload.single('image'), async (req, res) => {
       await removeMenuImage(uploadedImageUrl);
       return res.status(400).json({ error: servingConfigurations.error });
     }
+    const efrisMapping = parseEfrisMenuMapping(req.body);
+    if (efrisMapping.error) {
+      await removeMenuImage(uploadedImageUrl);
+      return res.status(400).json({ error: efrisMapping.error });
+    }
     const { name, description, price, category, station, published, website_published, website_extra_fee } = req.body;
     const bottleVolumeMl = req.body.bottle_volume_ml === '' || req.body.bottle_volume_ml == null
       ? null
@@ -318,10 +376,13 @@ router.post('/', upload.single('image'), async (req, res) => {
         website_published, website_extra_fee, bottle_volume_ml, inventory_item_id, promotion_enabled, promotion_discount_type,
         promotion_discount_value, promotion_discount_percent, promotion_starts_at, promotion_ends_at,
         shot_inventory_item_id, shot_volume_ml, shot_price,
-        wine_inventory_item_id, wine_glass_volume_ml, wine_glass_price
+        wine_inventory_item_id, wine_glass_volume_ml, wine_glass_price,
+        efris_goods_category_id, efris_goods_category_name, efris_unit_of_measure,
+        efris_tax_category_code, efris_tax_rate,
+        efris_goods_code, efris_commodity_category_code, efris_measure_unit, efris_tax_category
       )
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-              $19, $20, $21, $22, $23, $24)
+              $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
       RETURNING *, price + COALESCE(website_extra_fee, 0) AS website_price, (CASE WHEN $7 = true THEN 'live' ELSE 'draft' END) as status
     `;
 
@@ -347,7 +408,16 @@ router.post('/', upload.single('image'), async (req, res) => {
       servingConfigurations.values.shot_price,
       servingConfigurations.values.wine_inventory_item_id,
       servingConfigurations.values.wine_glass_volume_ml,
-      servingConfigurations.values.wine_glass_price
+      servingConfigurations.values.wine_glass_price,
+      efrisMapping.values.efris_goods_category_id,
+      efrisMapping.values.efris_goods_category_name,
+      efrisMapping.values.efris_unit_of_measure,
+      efrisMapping.values.efris_tax_category_code,
+      efrisMapping.values.efris_tax_rate,
+      efrisMapping.values.efris_goods_code,
+      efrisMapping.values.efris_commodity_category_code,
+      efrisMapping.values.efris_measure_unit,
+      efrisMapping.values.efris_tax_category
       ]);
       await enqueueCacheInvalidation({
         queryable: client,
@@ -403,13 +473,23 @@ router.put('/:id', upload.single('image'), async (req, res) => {
       return res.status(400).json({ error: servingConfigurations.error });
     }
     const existingResult = await pool.query(
-      'SELECT price, promotion_enabled, promotion_discount_type, promotion_discount_value, promotion_discount_percent, promotion_starts_at, promotion_ends_at FROM public.menus WHERE id = $1',
+      `SELECT price, promotion_enabled, promotion_discount_type, promotion_discount_value,
+              promotion_discount_percent, promotion_starts_at, promotion_ends_at,
+              efris_goods_category_id, efris_goods_category_name, efris_unit_of_measure,
+              efris_tax_category_code, efris_tax_rate,
+              efris_goods_code, efris_commodity_category_code, efris_measure_unit, efris_tax_category
+       FROM public.menus WHERE id = $1`,
       [id]
     );
     const currentMenu = existingResult.rows[0];
     if (!currentMenu) {
       await removeMenuImage(uploadedImageUrl);
       return res.status(404).json({ error: 'Item not found' });
+    }
+    const efrisMapping = parseEfrisMenuMapping(req.body, currentMenu);
+    if (efrisMapping.error) {
+      await removeMenuImage(uploadedImageUrl);
+      return res.status(400).json({ error: efrisMapping.error });
     }
     if (String(category).trim().toLowerCase() === 'drinks & cocktails'
       && (inventoryItemId !== null && (!Number.isInteger(inventoryItemId) || inventoryItemId <= 0)
@@ -449,8 +529,29 @@ router.put('/:id', upload.single('image'), async (req, res) => {
           promotion_starts_at=$15, promotion_ends_at=$16, bottle_volume_ml=$17,
           inventory_item_id=$18, shot_inventory_item_id=$19, shot_volume_ml=$20,
           shot_price=$21, wine_inventory_item_id=$22, wine_glass_volume_ml=$23,
-          wine_glass_price=$24, updated_at=NOW()
-      WHERE id=$25
+          wine_glass_price=$24, efris_goods_category_id=$25,
+          efris_goods_category_name=$26, efris_unit_of_measure=$27,
+          efris_tax_category_code=$28, efris_tax_rate=$29,
+          efris_goods_code=$30, efris_commodity_category_code=$31,
+          efris_measure_unit=$32, efris_tax_category=$33,
+          efris_synced = CASE WHEN
+            name IS DISTINCT FROM $1 OR description IS DISTINCT FROM $2 OR price IS DISTINCT FROM $3
+            OR efris_goods_code IS DISTINCT FROM $30
+            OR efris_commodity_category_code IS DISTINCT FROM $31
+            OR efris_measure_unit IS DISTINCT FROM $32
+            OR efris_tax_category IS DISTINCT FROM $33
+            OR efris_tax_rate IS DISTINCT FROM $29
+          THEN false ELSE efris_synced END,
+          efris_synced_at = CASE WHEN
+            name IS DISTINCT FROM $1 OR description IS DISTINCT FROM $2 OR price IS DISTINCT FROM $3
+            OR efris_goods_code IS DISTINCT FROM $30
+            OR efris_commodity_category_code IS DISTINCT FROM $31
+            OR efris_measure_unit IS DISTINCT FROM $32
+            OR efris_tax_category IS DISTINCT FROM $33
+            OR efris_tax_rate IS DISTINCT FROM $29
+          THEN NULL ELSE efris_synced_at END,
+          updated_at=NOW()
+      WHERE id=$34
       RETURNING *, price + COALESCE(website_extra_fee, 0) AS website_price, (CASE WHEN published = true THEN 'live' ELSE 'draft' END) as status
     `;
 
@@ -477,6 +578,15 @@ router.put('/:id', upload.single('image'), async (req, res) => {
       servingConfigurations.values.wine_inventory_item_id,
       servingConfigurations.values.wine_glass_volume_ml,
       servingConfigurations.values.wine_glass_price,
+      efrisMapping.values.efris_goods_category_id,
+      efrisMapping.values.efris_goods_category_name,
+      efrisMapping.values.efris_unit_of_measure,
+      efrisMapping.values.efris_tax_category_code,
+      efrisMapping.values.efris_tax_rate,
+      efrisMapping.values.efris_goods_code,
+      efrisMapping.values.efris_commodity_category_code,
+      efrisMapping.values.efris_measure_unit,
+      efrisMapping.values.efris_tax_category,
       id
       ]);
       if (result.rows.length === 0) {

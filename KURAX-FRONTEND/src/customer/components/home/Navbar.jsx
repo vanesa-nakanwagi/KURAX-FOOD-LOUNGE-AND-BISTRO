@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import logo from "../../assets/images/logo.jpeg";
+import logo from "../../assets/images/optimized/logo.jpg";
 import { Link } from "react-router-dom";
 import { Menu, X } from "lucide-react";
 

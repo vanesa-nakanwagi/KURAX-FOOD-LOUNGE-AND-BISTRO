@@ -49,7 +49,7 @@ router.patch('/end-shift', async (req, res) => {
     orderCount 
   } = req.body;
 
-  const today     = kampalaDate();
+  const today     = req.businessDate || kampalaDate();
   const staffRole = (role || 'WAITER').toUpperCase();
 
   if (!waiter_id) return res.status(400).json({ error: 'waiter_id is required' });

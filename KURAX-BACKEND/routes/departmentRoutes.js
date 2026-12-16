@@ -871,8 +871,13 @@ router.get('/:department/tickets', requireDepartmentHod, async (req, res) => {
   }
 
   try {
-    await syncRoutableStationTickets(pool, req.params.department);
-    await ensureTicketWork(pool, req.params.department);
+    const rawOrderId = req.query.order_id;
+    const orderId = rawOrderId === undefined ? null : Number(rawOrderId);
+    if (rawOrderId !== undefined && (!Number.isInteger(orderId) || orderId < 1)) {
+      return fail(res, 400, 'order_id must be a positive integer.');
+    }
+    await syncRoutableStationTickets(pool, req.params.department, orderId);
+    await ensureTicketWork(pool, req.params.department, orderId);
     const result = await pool.query(
       `SELECT t.*,
               COALESCE(

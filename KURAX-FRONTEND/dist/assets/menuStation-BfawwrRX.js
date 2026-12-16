@@ -1,0 +1,1 @@
+function a(r){if(String((r==null?void 0:r.category)||"").trim().toLowerCase()!=="drinks & cocktails")return"";const n=String((r==null?void 0:r.station)||"").trim().toLowerCase();return n==="barista"?"BARISTA":n==="bar"||n==="barman"?"BAR":""}export{a as g};

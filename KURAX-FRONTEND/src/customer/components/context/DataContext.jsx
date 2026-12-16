@@ -40,7 +40,7 @@ function createFallbackWeeklyData() {
   });
 }
 
-export const DataProvider = ({ children }) => {
+export const DataProvider = ({ children, skipInitialLoad = false }) => {
   // ─── Raw data from APIs ───────────────────────────────────────────────────
   const [staffList, setStaffList]     = useState([]);
   const [allOrders, setAllOrders]     = useState([]); // unfiltered (includes archived)
@@ -83,6 +83,7 @@ export const DataProvider = ({ children }) => {
   const currentUserRef     = useRef(currentUser);
   const lastClosedDateRef  = useRef(lastClosedDate);
   const dayClosedRef       = useRef(dayClosed);
+  const previousBusinessDateRef = useRef(businessDate);
 
   useEffect(() => { currentUserRef.current   = currentUser;    }, [currentUser]);
   useEffect(() => { lastClosedDateRef.current = lastClosedDate; }, [lastClosedDate]);
@@ -161,6 +162,7 @@ export const DataProvider = ({ children }) => {
   }, [currentUser]);
 
   useEffect(() => {
+    if (!currentUser?.token) return undefined;
     let active = true;
     const loadBusinessDate = async () => {
       try {
@@ -184,7 +186,7 @@ export const DataProvider = ({ children }) => {
       window.clearInterval(interval);
       window.removeEventListener('kurax:business-date-changed', onBusinessDateChanged);
     };
-  }, []);
+  }, [currentUser?.token]);
 
   const fetchWeeklyRevenue = useCallback(async () => {
     try {
@@ -234,6 +236,17 @@ export const DataProvider = ({ children }) => {
   const refreshAllData = useCallback(async () => {
     try {
       const user = currentUserRef.current;
+      const hasStaffSession = Boolean(user?.token);
+      if (!hasStaffSession) {
+        setStaffList([]);
+        setAllOrders([]);
+        setMenus([]);
+        setCombos([]);
+        setEvents([]);
+        setIsGranted(false);
+        return;
+      }
+
       const permissionUrl = user ? `${API_URL}/api/staff/permission/${user.id}` : null;
 
       const [staffRes, orderRes, menuRes, comboRes, eventRes, permRes] = await Promise.allSettled([
@@ -295,13 +308,19 @@ export const DataProvider = ({ children }) => {
         fetchWeeklyRevenue(),
         fetchTargets(),
       ]);
-      if (currentUserRef.current?.role === 'CASHIER') fetchPettyCash();
+      if (user?.role === 'CASHIER') fetchPettyCash();
     } catch (err) {
       console.error("refreshAllData error:", err.message);
     } finally {
       setIsLoading(false);
     }
   }, [fetchTodaySummary, fetchWeeklyRevenue, fetchTargets, fetchPettyCash]);
+
+  useEffect(() => {
+    if (previousBusinessDateRef.current === businessDate) return;
+    previousBusinessDateRef.current = businessDate;
+    if (currentUser?.token) refreshAllData();
+  }, [businessDate, currentUser?.token, refreshAllData]);
 
   // ─── RESET DAY DATA (called after day closure) ────────────────────────────
   const resetDayData = useCallback(async () => {
@@ -334,9 +353,11 @@ export const DataProvider = ({ children }) => {
   // ─── CLOSE DAY (called by Accountant) ─────────────────────────────────────
   const closeDayAndReset = useCallback(async () => {
     const user = currentUserRef.current;
+    const headers = { 'Content-Type': 'application/json' };
+    if (user?.token) headers.Authorization = `Bearer ${user.token}`;
     const res = await fetch(`${API_URL}/api/day-closure/close-day`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         closed_by: user?.name || user?.username || 'Accountant',
         closed_by_id: user?.id,
@@ -345,16 +366,17 @@ export const DataProvider = ({ children }) => {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || 'Failed to close day. Please try again.');
+      throw new Error(err.error || err.message || 'Failed to close day. Please try again.');
     }
 
     const data = await res.json();
+    await refreshBusinessDate();
     setDayClosed(true);
     setLastClosedDate(data.closing_date || kampalaDateStr());
     setDayClosureInfo(data);
     await resetDayData();
     return data;
-  }, [resetDayData]);
+  }, [refreshBusinessDate, resetDayData]);
 
   // ─── POLL DAY STATUS (fallback for SSE) ──────────────────────────────────
   const checkDayClosure = useCallback(async () => {
@@ -390,6 +412,14 @@ export const DataProvider = ({ children }) => {
       es.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
+          if (data.type === 'ORDER_CREATED' && Array.isArray(data.meta?.stations)) {
+            window.dispatchEvent(new CustomEvent('kurax:station-order-created', {
+              detail: {
+                order_id: data.meta.order_id,
+                stations: data.meta.stations,
+              },
+            }));
+          }
           if (data.type === 'DAY_CLOSED') {
             setDayClosed(true);
             setLastClosedDate(data.date || kampalaDateStr());
@@ -450,20 +480,29 @@ export const DataProvider = ({ children }) => {
 
   // ─── INITIAL BOOTSTRAP ────────────────────────────────────────────────────
   useEffect(() => {
+    if (skipInitialLoad) {
+      setIsLoading(false);
+      return undefined;
+    }
+
+    setIsLoading(true);
     refreshAllData();
+    if (!currentUser?.token) {
+      if (sseRef.current) sseRef.current.close();
+      return undefined;
+    }
+
     setupSSE();
     refreshIntervalRef.current = setInterval(() => {
       refreshAllData();
-      fetchTodaySummary();
-      fetchWeeklyRevenue();
-    }, 10000);
+    }, 30000);
     const closureInterval = setInterval(checkDayClosure, 30000);
     return () => {
       if (refreshIntervalRef.current) clearInterval(refreshIntervalRef.current);
       clearInterval(closureInterval);
       if (sseRef.current) sseRef.current.close();
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentUser?.token, refreshAllData, setupSSE, checkDayClosure, skipInitialLoad]);
 
   // ─── CONTEXT VALUE (includes allOrders) ───────────────────────────────────
   const value = {

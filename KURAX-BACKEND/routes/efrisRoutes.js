@@ -1,0 +1,498 @@
+import express from 'express';
+import pool from '../db.js';
+import requireCashier from '../middleware/cashierAuth.js';
+import { readSessionToken } from '../middleware/sessionTokens.js';
+import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
+import { invalidateCacheGroups } from '../utils/cache.js';
+import {
+  buildPaidOrderItems,
+  buildT109Payload,
+  createEfrisService,
+  EfrisError,
+} from '../services/efrisService.js';
+
+const router = express.Router();
+const efris = createEfrisService();
+const DEFAULT_EFRIS_BUSINESS_ADDRESS = 'RUBAGA KAMPALA RUBAGA DIVISION NORTH RUBAGA DIVISION KASUBI';
+
+async function getOrderTaxDetails(order) {
+  const items = parseOrderItems(order.items);
+  const itemIds = [...new Set(items
+    .map((item) => Number(item?.menu_item_id ?? item?.id))
+    .filter((id) => Number.isInteger(id) && id > 0))];
+  const names = [...new Set(items
+    .map((item) => String(item?.menu_name || item?.name || '').trim().toLowerCase())
+    .filter(Boolean))];
+  const catalogResult = itemIds.length || names.length
+    ? await pool.query(
+      `SELECT * FROM public.menus
+       WHERE id = ANY($1::int[]) OR LOWER(TRIM(name)) = ANY($2::text[])`,
+      [itemIds, names],
+    )
+    : { rows: [] };
+  const mappedItems = items.map((item) => {
+    const itemId = Number(item?.menu_item_id ?? item?.id);
+    const itemName = String(item?.menu_name || item?.name || '').trim().toLowerCase();
+    const menu = catalogResult.rows.find((row) => (
+      Number.isInteger(itemId) && Number(row.id) === itemId
+    ) || (itemName && String(row.name).trim().toLowerCase() === itemName));
+    return menu ? { ...item, ...getEfrisMenuMappings(menu) } : item;
+  });
+  return buildT109Payload({ ...order, items: mappedItems }, {}).taxDetails;
+}
+
+async function getFiscalReceiptMetadata(order, response = {}) {
+  const seller = response.sellerDetails || {};
+  const storedTaxDetails = Array.isArray(order.efris_tax_details) ? order.efris_tax_details : [];
+  const taxDetails = Array.isArray(response.taxDetails) && response.taxDetails.length
+    ? response.taxDetails
+    : storedTaxDetails.length
+      ? storedTaxDetails
+      : await getOrderTaxDetails(order);
+  return {
+    businessTin: String(
+      seller.tin || order.efris_business_tin || process.env.EFRIS_TIN || '1002130363',
+    ),
+    businessAddress: String(
+      seller.address
+        || order.efris_business_address
+        || process.env.EFRIS_BUSINESS_ADDRESS
+        || DEFAULT_EFRIS_BUSINESS_ADDRESS,
+    ).replace(/\s+/g, ' ').trim(),
+    taxDetails,
+  };
+}
+
+async function storeFiscalReceiptMetadata(orderId, metadata) {
+  await pool.query(
+    `UPDATE public.orders
+     SET efris_business_tin = COALESCE(NULLIF(efris_business_tin, ''), $1),
+         efris_business_address = COALESCE(NULLIF(efris_business_address, ''), $2),
+         efris_tax_details = COALESCE(efris_tax_details, $3::jsonb)
+     WHERE id = $4`,
+    [
+      metadata.businessTin,
+      metadata.businessAddress,
+      JSON.stringify(metadata.taxDetails),
+      orderId,
+    ],
+  );
+}
+
+function parseOrderItems(items) {
+  if (Array.isArray(items)) return items;
+  if (typeof items !== 'string') return [];
+  try {
+    const parsed = JSON.parse(items);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function requireMenuSyncAdmin(req, res, next) {
+  const authorization = req.headers.authorization || '';
+  const token = authorization.startsWith('Bearer ')
+    ? authorization.slice('Bearer '.length).trim()
+    : '';
+  if (!token) return res.status(401).json({ error: 'Sign in as a Content Manager or Director to sync menu items.' });
+
+  let session;
+  try {
+    session = readSessionToken(token);
+  } catch {
+    return res.status(401).json({ error: 'Session expired. Sign in again.' });
+  }
+  if (session.scope !== 'restaurant' || !Number.isInteger(Number(session.id))) {
+    return res.status(401).json({ error: 'A valid restaurant staff session is required.' });
+  }
+
+  try {
+    const result = await pool.query(
+      'SELECT id, role, is_active FROM public.staff WHERE id = $1',
+      [Number(session.id)],
+    );
+    const actor = result.rows[0];
+    if (!actor || actor.is_active === false || actor.role !== session.role) {
+      return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
+    }
+    if (!['DIRECTOR', 'CONTENT_CREATOR', 'CONTENT MANAGER', 'CONTENT-MANAGER'].includes(String(actor.role).toUpperCase())) {
+      return res.status(403).json({ error: 'Only a Content Manager or Director may sync menu items.' });
+    }
+    return next();
+  } catch (error) {
+    console.error('EFRIS menu sync authorization failed:', error.message);
+    return res.status(500).json({ error: 'Could not verify staff access.' });
+  }
+}
+
+function mappingNeedsSync(menu, mappings) {
+  return menu.efris_synced !== true
+    || String(menu.efris_goods_code || '') !== mappings.efris_goods_code
+    || String(menu.efris_commodity_category_code || menu.efris_goods_category_id || '') !== mappings.efris_commodity_category_code
+    || String(menu.efris_measure_unit || menu.efris_unit_of_measure || '') !== mappings.efris_measure_unit
+    || String(menu.efris_tax_category || menu.efris_tax_category_code || '') !== mappings.efris_tax_category
+    || Number(menu.efris_tax_rate) !== mappings.efris_tax_rate;
+}
+
+async function storeMenuEfrisMappings(menuId, mappings, synced = false) {
+  const result = await pool.query(
+    `UPDATE public.menus
+     SET efris_goods_code = $1,
+         efris_commodity_category_code = $2,
+         efris_goods_category_id = $2,
+         efris_measure_unit = $3,
+         efris_unit_of_measure = $3,
+         efris_tax_category = $4,
+         efris_tax_category_code = $4,
+         efris_tax_rate = $5,
+         efris_synced = $6,
+         efris_synced_at = CASE WHEN $6 THEN COALESCE(efris_synced_at, NOW()) ELSE NULL END,
+         updated_at = NOW()
+     WHERE id = $7
+     RETURNING *`,
+    [
+      mappings.efris_goods_code,
+      mappings.efris_commodity_category_code,
+      mappings.efris_measure_unit,
+      mappings.efris_tax_category,
+      mappings.efris_tax_rate,
+      synced,
+      menuId,
+    ],
+  );
+  if (!result.rows[0]) {
+    throw new EfrisError(`Menu item ${menuId} no longer exists.`, {
+      statusCode: 404,
+      code: 'EFRIS_MENU_ITEM_NOT_FOUND',
+    });
+  }
+  return result.rows[0];
+}
+
+async function syncMenuRecord(menu) {
+  const mappings = getEfrisMenuMappings(menu);
+  const needsSync = mappingNeedsSync(menu, mappings);
+  const stored = await storeMenuEfrisMappings(menu.id, mappings, !needsSync);
+  if (!needsSync) return { menu: stored, synced: true, alreadySynced: true };
+
+  await efris.syncMenuItem({ ...stored, ...mappings, efris_synced: false });
+  const marked = await pool.query(
+    `UPDATE public.menus
+     SET efris_synced = true, efris_synced_at = NOW(), updated_at = NOW()
+     WHERE id = $1
+     RETURNING *`,
+    [menu.id],
+  );
+  if (!marked.rows[0]) {
+    throw new EfrisError(`Could not record EFRIS sync status for menu item ${menu.id}.`, {
+      code: 'EFRIS_MENU_SYNC_STATUS_FAILED',
+    });
+  }
+  return { menu: marked.rows[0], synced: true, alreadySynced: false };
+}
+
+async function prepareOrderMenuItems(orderItems) {
+  const itemIds = [...new Set(orderItems
+    .map((item) => Number(item?.menu_item_id ?? item?.id))
+    .filter((id) => Number.isInteger(id) && id > 0))];
+  const names = [...new Set(orderItems
+    .map((item) => String(item?.menu_name || item?.name || '').trim().toLowerCase())
+    .filter(Boolean))];
+  const catalogResult = itemIds.length || names.length
+    ? await pool.query(
+      `SELECT * FROM public.menus
+       WHERE id = ANY($1::int[]) OR LOWER(TRIM(name)) = ANY($2::text[])`,
+      [itemIds, names],
+    )
+    : { rows: [] };
+  const syncedMenus = new Map();
+  const mappedItems = [];
+
+  for (const item of orderItems) {
+    const itemId = Number(item?.menu_item_id ?? item?.id);
+    const itemName = String(item?.menu_name || item?.name || '').trim().toLowerCase();
+    const menu = catalogResult.rows.find((row) => (
+      Number.isInteger(itemId) && Number(row.id) === itemId
+    ) || (itemName && String(row.name).trim().toLowerCase() === itemName));
+
+    if (!menu) {
+      if (!item?.efris_goods_code) {
+        throw new EfrisError(`Menu item "${item?.name || item?.menu_name || 'Unknown'}" is no longer in the menu catalog and has no EFRIS goods code.`, {
+          statusCode: 400,
+          code: 'EFRIS_MENU_MAPPING_REQUIRED',
+        });
+      }
+      const mappings = getEfrisMenuMappings({
+        ...item,
+        id: itemId,
+        name: item.name || item.menu_name,
+        price: item.unitPrice ?? item.price ?? item.unit_price,
+      });
+      if (item.efris_synced !== true) {
+        await efris.syncMenuItem({ ...item, ...mappings, name: item.name || item.menu_name, price: item.unitPrice ?? item.price });
+      }
+      mappedItems.push({ ...item, ...mappings, efris_synced: true });
+      continue;
+    }
+
+    if (!syncedMenus.has(menu.id)) {
+      syncedMenus.set(menu.id, await syncMenuRecord(menu));
+    }
+    const synced = syncedMenus.get(menu.id);
+    mappedItems.push({
+      ...item,
+      efris_synced: true,
+      ...getEfrisMenuMappings(synced.menu),
+    });
+  }
+  return mappedItems;
+}
+
+export async function fiscalizePaidOrder(orderId) {
+  if (!efris.isEnabled()) {
+    throw new EfrisError('EFRIS integration is disabled.', { statusCode: 503, code: 'EFRIS_DISABLED' });
+  }
+
+  const result = await pool.query(
+    `SELECT * FROM public.orders WHERE id = $1`,
+    [orderId],
+  );
+  const order = result.rows[0];
+  if (!order) throw new EfrisError('Order not found.', { statusCode: 404, code: 'ORDER_NOT_FOUND' });
+  if (order.is_paid !== true && order.status !== 'Paid') {
+    throw new EfrisError('Only fully paid orders can be fiscalized.', {
+      statusCode: 409,
+      code: 'ORDER_NOT_PAID',
+    });
+  }
+  if (order.efris_status === 'fiscalized' && order.efris_fdn) {
+    const receiptMetadata = await getFiscalReceiptMetadata(order);
+    await storeFiscalReceiptMetadata(orderId, receiptMetadata);
+    return {
+      fdn: order.efris_fdn,
+      verificationCode: order.efris_verification_code,
+      qrCode: order.efris_qr_code,
+      ...receiptMetadata,
+      alreadySynced: true,
+    };
+  }
+
+  
+
+  const claim = await pool.query(
+    `UPDATE public.orders
+     SET efris_status = 'pending', efris_error = NULL, updated_at = NOW()
+     WHERE id = $1
+       AND efris_status IS DISTINCT FROM 'fiscalized'
+       AND (
+         efris_status IS DISTINCT FROM 'pending'
+         OR updated_at < NOW() - INTERVAL '5 minutes'
+       )
+     RETURNING id`,
+    [orderId],
+  );
+  if (claim.rowCount === 0) {
+    const latest = await pool.query(
+      `SELECT efris_fdn, efris_verification_code, efris_qr_code,
+              efris_business_tin, efris_business_address, efris_tax_details, efris_status
+       FROM public.orders WHERE id = $1`,
+      [orderId],
+    );
+    if (latest.rows[0]?.efris_status === 'fiscalized' && latest.rows[0]?.efris_fdn) {
+      const receiptMetadata = await getFiscalReceiptMetadata({ ...order, ...latest.rows[0] });
+      await storeFiscalReceiptMetadata(orderId, receiptMetadata);
+      return {
+        fdn: latest.rows[0].efris_fdn,
+        verificationCode: latest.rows[0].efris_verification_code,
+        qrCode: latest.rows[0].efris_qr_code,
+        ...receiptMetadata,
+        alreadySynced: true,
+      };
+    }
+    throw new EfrisError('EFRIS fiscalization is already in progress for this order.', {
+      statusCode: 409,
+      code: 'EFRIS_ALREADY_IN_PROGRESS',
+    });
+  }
+  try {
+    let orderItems = parseOrderItems(order.items);
+    if (!orderItems.length && Array.isArray(order.original_order_ids) && order.original_order_ids.length) {
+      const sourceOrderIds = [...new Set(order.original_order_ids
+        .map(Number)
+        .filter((id) => Number.isInteger(id) && id > 0))];
+      const sourceResult = sourceOrderIds.length
+        ? await pool.query(
+          `SELECT id, items FROM public.orders WHERE id = ANY($1::int[]) ORDER BY id`,
+          [sourceOrderIds],
+        )
+        : { rows: [] };
+      orderItems = buildPaidOrderItems(
+        sourceResult.rows.map((sourceOrder) => ({
+          ...sourceOrder,
+          items: parseOrderItems(sourceOrder.items),
+        })),
+        order.payment_method,
+        order.total,
+      );
+    }
+    const items = await prepareOrderMenuItems(orderItems);
+    const fiscal = await efris.fiscalizeOrder({
+      ...order,
+      items,
+    });
+    const receiptMetadata = await getFiscalReceiptMetadata(order, fiscal.response);
+    await pool.query(
+      `UPDATE public.orders
+       SET efris_fdn = $1,
+           efris_verification_code = $2,
+           efris_qr_code = $3,
+           efris_business_tin = $4,
+           efris_business_address = $5,
+           efris_tax_details = $6::jsonb,
+           items = $7::jsonb,
+           efris_status = 'fiscalized',
+           efris_error = NULL,
+           efris_synced_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $8`,
+      [
+        fiscal.fdn,
+        fiscal.verificationCode,
+        fiscal.qrCode,
+        receiptMetadata.businessTin,
+        receiptMetadata.businessAddress,
+        JSON.stringify(receiptMetadata.taxDetails),
+        JSON.stringify(items),
+        orderId,
+      ],
+    );
+    return { ...fiscal, ...receiptMetadata, alreadySynced: false };
+  } catch (error) {
+    await pool.query(
+      `UPDATE public.orders
+       SET efris_status = 'failed',
+           efris_error = $1,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [error.message || 'EFRIS fiscalization failed', orderId],
+    ).catch((databaseError) => {
+      console.error(`Could not record EFRIS failure for order ${orderId}:`, databaseError.message);
+    });
+    throw error;
+  }
+}
+
+router.post('/sync-menu', requireMenuSyncAdmin, async (_req, res) => {
+  if (!efris.isEnabled()) {
+    return res.status(503).json({
+      ok: false,
+      environment: 'test',
+      error: 'EFRIS integration is disabled.',
+      code: 'EFRIS_DISABLED',
+    });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT *
+       FROM public.menus
+       WHERE is_active IS TRUE
+         AND LOWER(TRIM(COALESCE(category, ''))) <> 'shisha'
+         AND LOWER(TRIM(COALESCE(station, ''))) <> 'shisha'
+       ORDER BY id`,
+    );
+    const results = [];
+    for (const menu of result.rows) {
+      try {
+        const sync = await syncMenuRecord(menu);
+        results.push({
+          menuId: menu.id,
+          name: menu.name,
+          goodsCode: sync.menu.efris_goods_code,
+          synced: true,
+          alreadySynced: sync.alreadySynced,
+        });
+      } catch (error) {
+        console.error(`EFRIS menu sync failed for ${menu.name} (${menu.id}):`, error.message);
+        results.push({
+          menuId: menu.id,
+          name: menu.name,
+          goodsCode: menu.efris_goods_code || null,
+          synced: false,
+          error: error.message,
+          code: error.code || 'EFRIS_MENU_SYNC_FAILED',
+        });
+      }
+    }
+    await invalidateCacheGroups(['menus', 'public-menus', 'menu-list']);
+    const failed = results.filter((item) => !item.synced).length;
+    return res.status(failed ? 207 : 200).json({
+      ok: failed === 0,
+      environment: 'test',
+      total: results.length,
+      synced: results.length - failed,
+      failed,
+      results,
+    });
+  } catch (error) {
+    console.error('EFRIS menu sync failed:', error.message);
+    return res.status(error.statusCode || 502).json({
+      ok: false,
+      environment: 'test',
+      error: error.message,
+      code: error.code || 'EFRIS_MENU_SYNC_FAILED',
+    });
+  }
+});
+
+router.get('/health', async (req, res) => {
+  if (!efris.isEnabled()) {
+    return res.status(503).json({
+      ok: false,
+      enabled: false,
+      environment: 'test',
+      error: 'EFRIS integration is disabled.',
+    });
+  }
+  try {
+    const health = await efris.getServerTime();
+    return res.json({ ok: true, enabled: true, environment: 'test', ...health });
+  } catch (error) {
+    console.error('EFRIS health check failed:', error.message);
+    return res.status(error.statusCode || 502).json({
+      ok: false,
+      enabled: true,
+      environment: 'test',
+      error: error.message,
+      code: error.code,
+    });
+  }
+});
+
+router.post('/fiscalize/:orderId', requireCashier, async (req, res) => {
+  try {
+    const fiscal = await fiscalizePaidOrder(req.params.orderId);
+    return res.json({
+      ok: true,
+      orderId: Number(req.params.orderId),
+      fdn: fiscal.fdn,
+      verificationCode: fiscal.verificationCode,
+      qrCode: fiscal.qrCode,
+      businessTin: fiscal.businessTin,
+      businessAddress: fiscal.businessAddress,
+      taxDetails: fiscal.taxDetails,
+      alreadySynced: fiscal.alreadySynced,
+    });
+  } catch (error) {
+    console.error(`EFRIS fiscalization failed for order ${req.params.orderId}:`, error.message);
+    return res.status(error.statusCode || 502).json({
+      ok: false,
+      orderId: Number(req.params.orderId),
+      error: error.message,
+      code: error.code,
+    });
+  }
+});
+
+export default router;

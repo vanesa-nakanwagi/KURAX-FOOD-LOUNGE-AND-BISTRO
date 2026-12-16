@@ -236,6 +236,7 @@ export default function ManagerLayout() {
         <Sidebar
           activeTab={activeTab}
           setActiveTab={handleTabChange}
+          voidCount={voidRequests.length}
           openMenuRequest={openMenuRequest}
         />
       </aside>

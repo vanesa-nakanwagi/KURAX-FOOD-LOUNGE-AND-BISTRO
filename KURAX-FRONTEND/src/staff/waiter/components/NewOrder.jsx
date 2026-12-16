@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate } from 'react-router-dom';
 import StaffOrderMenu, { getEffectiveCategory } from "./StaffOrderMenu";
 import { useData } from "../../../customer/components/context/DataContext";
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import ThemeToggle from "../../../customer/components/context/ThemeToggle";
 import { getImageSrc } from "../../../utils/imageHelper";
+import { clearOrderSubmissionKey, getOrderSubmissionKey } from "../../../utils/orderSubmission";
 import API_URL from "../../../config/api";
 
 function readSavedCart(key) {
@@ -46,6 +47,8 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
   const [searchQuery, setSearchQuery]       = useState("");
   const [isCartOpen, setIsCartOpen]         = useState(false);
   const [showSuccess, setShowSuccess]       = useState(false);
+  const [isSubmitting, setIsSubmitting]     = useState(false);
+  const submissionInFlight = useRef(false);
   const [activeCategory, setActiveCategory] = useState("Fast Foods");
 
   useEffect(() => {
@@ -123,11 +126,15 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
   };
 
   const handleProcessOrder = async () => {
+    if (submissionInFlight.current) return;
     const normalizedTableName = tableName.trim().toUpperCase();
     if (!normalizedTableName) return alert("Please assign a table name.");
     if (cart.length === 0) return alert("Cart is empty.");
     const staffId = Number(staffUser?.id);
     if (!Number.isInteger(staffId) || staffId <= 0) return alert("Your staff account could not be identified. Sign in again before placing an order.");
+    if (!window.confirm("Send this order to the stations? If the connection is slow or reports an error, retry this same order instead of creating another. Duplicate retries are protected.")) return;
+    submissionInFlight.current = true;
+    setIsSubmitting(true);
 
     const orderData = {
       staffId,
@@ -141,13 +148,14 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
     };
 
     try {
+      const submissionKey = getOrderSubmissionKey(staffId, orderData);
       const response = await fetch(`${API_URL}/api/orders`, {
         method:  'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${staffUser?.token || ''}`,
         },
-        body:    JSON.stringify(orderData),
+        body:    JSON.stringify({ ...orderData, submissionKey }),
       });
 
       const data = await response.json();
@@ -160,11 +168,16 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
         setExistingItems([]);
         localStorage.removeItem(CART_KEY);
         localStorage.removeItem(TABLE_KEY);
+        clearOrderSubmissionKey(staffId, submissionKey);
       } else {
-        alert(data.error || "Order failed.");
+        alert(`${data.error || "Order failed."} If the order may have reached the stations, retry this same order rather than creating another.`);
       }
-    } catch (err) {
-      alert("Network error. Backend might be down.");
+    } catch (error) {
+      console.error("Order submission failed:", error);
+      alert("Network error while sending the order. Retry this same order; do not create another order.");
+    } finally {
+      submissionInFlight.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -186,6 +199,7 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
         handleSelectTable={handleSelectTable}
         cartTotal={cartTotal}
         handleProcessOrder={handleProcessOrder}
+        isSubmitting={isSubmitting}
         activeTables={activeTables}
         theme={theme}
       />
@@ -375,7 +389,7 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
 function CartModal({ 
   isOpen, onClose, cart, existingItems = [], updateQuantity, updateNote,
   removeFromCart, clearCart, tableName, handleSelectTable, cartTotal,
-  handleProcessOrder, activeTables, theme,
+  handleProcessOrder, isSubmitting, activeTables, theme,
 }) {
   const [tableInput, setTableInput]     = useState(tableName || "");
   const [showDropdown, setShowDropdown] = useState(false);
@@ -683,7 +697,7 @@ function CartModal({
 
           <button
             onClick={cart.length === 0 ? onClose : handleProcessOrder}
-            disabled={!tableInput.trim()}
+            disabled={!tableInput.trim() || isSubmitting}
             className={`w-full py-4 font-black rounded-2xl flex items-center justify-center gap-3
               uppercase tracking-widest text-sm transition-all active:scale-[0.98]
               ${tableInput.trim()
@@ -691,12 +705,19 @@ function CartModal({
                 : "bg-zinc-800 text-zinc-600 cursor-not-allowed"}`}
           >
             <Send size={18} />
-            {!tableInput.trim()
+            {isSubmitting
+              ? "Sending order to stations..."
+              : !tableInput.trim()
               ? "Enter a Table Name First"
               : cart.length === 0
                 ? "Add Items to Order"
                 : `Send to Stations · ${tableInput.trim().toUpperCase()}`}
           </button>
+          {cart.length > 0 && (
+            <p className="text-center text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+              If sending is slow or interrupted, retry this same order. Do not create a second order.
+            </p>
+          )}
         </div>
       </div>
     </div>

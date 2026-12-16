@@ -135,6 +135,7 @@ export default function Menus() {
 
   // 👇 New states for visual feedback
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isSyncingEfris, setIsSyncingEfris] = useState(false)
   const [statusMessage, setStatusMessage] = useState({ text: '', type: '' }) // type: 'success' | 'error'
   const [barInventoryItems, setBarInventoryItems] = useState([]);
   const [inventoryLoading, setInventoryLoading] = useState(false);
@@ -158,6 +159,11 @@ export default function Menus() {
     wine_inventory_item_id: '',
     wine_glass_volume_ml: '',
     wine_glass_price: '',
+    efris_goods_code: '',
+    efris_commodity_category_code: '',
+    efris_measure_unit: '',
+    efris_tax_category: '',
+    efris_tax_rate: '',
     image_file: null,
     published: false,
     website_published: false
@@ -241,6 +247,11 @@ export default function Menus() {
       wine_inventory_item_id: '',
       wine_glass_volume_ml: '',
       wine_glass_price: '',
+      efris_goods_code: '',
+      efris_commodity_category_code: '',
+      efris_measure_unit: '',
+      efris_tax_category: '',
+      efris_tax_rate: '',
       image_file: null,
       published: false,
       current_image_url: '',
@@ -276,6 +287,11 @@ export default function Menus() {
     data.append('wine_inventory_item_id', formData.wine_inventory_item_id);
     data.append('wine_glass_volume_ml', formData.wine_glass_volume_ml);
     data.append('wine_glass_price', formData.wine_glass_price);
+    data.append('efris_goods_code', formData.efris_goods_code);
+    data.append('efris_commodity_category_code', formData.efris_commodity_category_code);
+    data.append('efris_measure_unit', formData.efris_measure_unit);
+    data.append('efris_tax_category', formData.efris_tax_category);
+    data.append('efris_tax_rate', formData.efris_tax_rate);
     data.append('published', formData.published);
     data.append('website_published', formData.website_published);
     data.append('image_url', formData.current_image_url || '');
@@ -340,6 +356,13 @@ export default function Menus() {
       wine_inventory_item_id: menu.wine_inventory_item_id || '',
       wine_glass_volume_ml: menu.wine_glass_volume_ml || '',
       wine_glass_price: menu.wine_glass_price || '',
+      efris_goods_code: menu.efris_goods_code || '',
+      efris_commodity_category_code: menu.efris_commodity_category_code || menu.efris_goods_category_id || '',
+      efris_measure_unit: menu.efris_measure_unit || menu.efris_unit_of_measure || '',
+      efris_tax_category: menu.efris_tax_category || menu.efris_tax_category_code || '',
+      efris_tax_rate: menu.efris_tax_rate == null
+        ? ''
+        : String(Number(menu.efris_tax_rate) > 1 ? Number(menu.efris_tax_rate) : Number(menu.efris_tax_rate) * 100),
       published: menu.published,
       image_file: null,
       current_image_url: menu.image_url,
@@ -347,6 +370,40 @@ export default function Menus() {
     });
     setFormVisible(true);
     document.getElementById('content-area')?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const syncEfrisMenu = async () => {
+    if (!window.confirm('Register or update active menu items with the EFRIS test sandbox?')) return;
+    setIsSyncingEfris(true);
+    setStatusMessage({ text: '', type: '' });
+    try {
+      const response = await fetch(`${API_URL}/api/efris/sync-menu`, {
+        method: 'POST',
+        headers: menuAuthHeaders(),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok && response.status !== 207) {
+        throw new Error(result.error || 'EFRIS menu sync failed.');
+      }
+      const syncedIds = new Set((result.results || [])
+        .filter(item => item.synced)
+        .map(item => Number(item.menuId)));
+      setMenus(prev => prev.map(item => (
+        syncedIds.has(Number(item.id))
+          ? { ...item, efris_synced: true, efris_synced_at: new Date().toISOString() }
+          : item
+      )));
+      const failure = (result.results || []).find(item => !item.synced);
+      setStatusMessage({
+        text: `${result.synced || 0} menu item(s) synced to EFRIS test; ${result.failed || 0} failed.${failure ? ` ${failure.name}: ${failure.error}` : ''}`,
+        type: result.failed ? 'error' : 'success',
+      });
+    } catch (error) {
+      setStatusMessage({ text: error.message || 'EFRIS menu sync failed.', type: 'error' });
+    } finally {
+      setIsSyncingEfris(false);
+      clearStatusMessage();
+    }
   };
 
   const handleDelete = async (id) => {
@@ -415,6 +472,15 @@ export default function Menus() {
                   className="w-full rounded-xl border border-gray-200 bg-white py-3 pl-10 pr-4 text-sm text-gray-900 outline-none focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30"
                 />
               </div>
+              <button
+                type="button"
+                onClick={syncEfrisMenu}
+                disabled={isSyncingEfris}
+                className="flex items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isSyncingEfris ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {isSyncingEfris ? 'Syncing EFRIS...' : 'Sync EFRIS Test Menu'}
+              </button>
               {!formVisible && (
                 <button
                   onClick={() => setFormVisible(true)}
@@ -504,6 +570,82 @@ export default function Menus() {
                     />
                   </div>
                 </div>
+
+                <section className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
+                  <div>
+                    <h3 className="text-xs font-black uppercase tracking-widest text-emerald-900">EFRIS Test Mapping</h3>
+                    <p className="mt-1 text-[11px] text-emerald-800">
+                      Leave fields blank to use the configured sandbox defaults when the menu is synced.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Goods code
+                      <input
+                        type="text"
+                        name="efris_goods_code"
+                        maxLength="50"
+                        value={formData.efris_goods_code}
+                        onChange={handleChange}
+                        placeholder="Auto-generated"
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Commodity category (8 digits)
+                      <input
+                        type="text"
+                        name="efris_commodity_category_code"
+                        inputMode="numeric"
+                        maxLength="8"
+                        value={formData.efris_commodity_category_code}
+                        onChange={handleChange}
+                        placeholder={formData.category === 'Drinks & Cocktails' ? '50202300' : '90101501'}
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Measure unit (3 digits)
+                      <input
+                        type="text"
+                        name="efris_measure_unit"
+                        inputMode="numeric"
+                        maxLength="3"
+                        value={formData.efris_measure_unit}
+                        onChange={handleChange}
+                        placeholder="101"
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Tax category code
+                      <input
+                        type="text"
+                        name="efris_tax_category"
+                        inputMode="numeric"
+                        maxLength="2"
+                        value={formData.efris_tax_category}
+                        onChange={handleChange}
+                        placeholder="01"
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                    <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                      Tax rate (%)
+                      <input
+                        type="number"
+                        name="efris_tax_rate"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        value={formData.efris_tax_rate}
+                        onChange={handleChange}
+                        placeholder="18"
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                      />
+                    </label>
+                  </div>
+                </section>
 
                 <section className="space-y-4 rounded-2xl border border-blue-200 bg-blue-50/60 p-4">
                   <div>

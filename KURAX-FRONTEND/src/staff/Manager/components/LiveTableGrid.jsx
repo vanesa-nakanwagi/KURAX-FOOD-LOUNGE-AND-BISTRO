@@ -61,7 +61,7 @@ function isTableGroupCredited(group, creditsByTable) {
 export default function LiveTableGrid() {
   const { orders = [], allOrders = [], refreshData, businessDate, businessDateMode } = useData();
   const selectedBusinessDate = businessDate || getTodayLocal();
-  const isHistoricalDate = businessDateMode !== "LIVE" || selectedBusinessDate !== getTodayLocal();
+  const isHistoricalDate = businessDateMode === "HISTORICAL";
   const sourceOrders = isHistoricalDate ? allOrders : orders;
   const { theme } = useTheme();
   const isDark = theme === "dark";

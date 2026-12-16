@@ -10,3 +10,6 @@ node_modules
 *firebase-adminsdk*.json
 *firebase-service-account*.json
 *service-account*.json
+keys/
+*.pem
+*.cer

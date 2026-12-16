@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import ManagerOrderMenu from "./StaffOrderMenu";
 import { useData } from "../../../customer/components/context/DataContext";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import ThemeToggle from "../../../customer/components/context/ThemeToggle";
 import { getImageSrc } from "../../../utils/imageHelper";
+import { clearOrderSubmissionKey, getOrderSubmissionKey } from "../../../utils/orderSubmission";
 import API_URL from "../../../config/api";
 export default function NewOrder() {
   const { orders = [], setOrders, menus = [], currentUser } = useData() || { setOrders: () => {}, orders: [], menus: [] };
@@ -41,6 +42,8 @@ export default function NewOrder() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submissionInFlight = useRef(false);
   const [activeCategory, setActiveCategory] = useState("Fast Foods");
 
   // --- 3. SYNC LOGIC ---
@@ -120,10 +123,14 @@ export default function NewOrder() {
   };
 
   const handleProcessOrder = async () => {
+  if (submissionInFlight.current) return;
   if (!tableName) return alert("Please assign a table name/number.");
   if (cart.length === 0) return alert("Cart is empty.");
   const staffId = Number(staffUser?.id);
   if (!Number.isInteger(staffId) || staffId <= 0) return alert("Your staff account could not be identified. Sign in again before placing an order.");
+  if (!window.confirm("Send this order to the stations? If the connection is slow or reports an error, retry this same order instead of creating another. Duplicate retries are protected.")) return;
+  submissionInFlight.current = true;
+  setIsSubmitting(true);
 
   const currentStaffName = staffUser?.name || "Manager";
 
@@ -139,13 +146,14 @@ export default function NewOrder() {
   };
 
   try {
+    const submissionKey = getOrderSubmissionKey(staffId, orderData);
     const response = await fetch(`${API_URL}/api/orders`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${staffUser?.token || ''}`,
       },
-      body: JSON.stringify(orderData),
+      body: JSON.stringify({ ...orderData, submissionKey }),
     });
 
     const data = await response.json();
@@ -161,12 +169,16 @@ export default function NewOrder() {
       // Use the keys defined in your useMemo/useEffect
       localStorage.removeItem(CART_KEY);
       localStorage.removeItem(TABLE_KEY);
+      clearOrderSubmissionKey(staffId, submissionKey);
     } else {
-      alert(data.error || "Order failed to sync.");
+      alert(`${data.error || "Order failed to sync."} If the order may have reached the stations, retry this same order rather than creating another.`);
     }
   } catch (err) {
     console.error("Transmission Error:", err);
-    alert("Network error. Check if backend is running.");
+    alert("Network error while sending the order. Retry this same order; do not create another order.");
+  } finally {
+    submissionInFlight.current = false;
+    setIsSubmitting(false);
   }
 };
 
@@ -196,6 +208,7 @@ export default function NewOrder() {
         handleSelectTable={handleSelectTable}
         cartTotal={cartTotal}
         handleProcessOrder={handleProcessOrder}
+        isSubmitting={isSubmitting}
         activeTables={activeTables}
         theme={theme}
       />
@@ -267,7 +280,7 @@ export default function NewOrder() {
 function CartModal({ 
   isOpen, onClose, cart, updateQuantity, updateNote, removeFromCart, 
   clearCart, tableName, handleSelectTable, cartTotal,
-  handleProcessOrder, activeTables, theme 
+  handleProcessOrder, isSubmitting, activeTables, theme
 }) {
   const [tableSearch, setTableSearch] = useState("");
   if (!isOpen) return null;
@@ -381,11 +394,16 @@ function CartModal({
           </div>
           <button 
             onClick={handleProcessOrder}
-            disabled={cart.length === 0 || !tableName}
+            disabled={cart.length === 0 || !tableName || isSubmitting}
             className="w-full py-7 font-black rounded-3xl flex items-center justify-center gap-4 uppercase italic tracking-tighter text-lg bg-yellow-500 text-black shadow-xl shadow-yellow-500/20 active:scale-[0.98] transition-all disabled:opacity-20 disabled:grayscale"
           >
-            <Send size={24} /> Sync Order to Stations
+            <Send size={24} /> {isSubmitting ? "Sending order to stations..." : "Sync Order to Stations"}
           </button>
+          {cart.length > 0 && (
+            <p className="text-center text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+              If sending is slow or interrupted, retry this same order. Do not create a second order.
+            </p>
+          )}
         </div>
       </div>
     </div>

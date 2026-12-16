@@ -32,6 +32,15 @@ function kampalaDate(d = new Date()) {
     .split("T")[0];
 }
 
+function getStaffAuthHeaders() {
+  try {
+    const user = JSON.parse(localStorage.getItem("kurax_user") || "{}");
+    return user.token ? { Authorization: `Bearer ${user.token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 function fmt(n) {
   return Number(n || 0).toLocaleString();
 }
@@ -1090,7 +1099,7 @@ export default function AccountantDashboard() {
 
       const res = await fetch(`${API_URL}/api/day-closure/close-day`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getStaffAuthHeaders() },
         body: JSON.stringify({
           closed_by: actor,
           final_cash: physCash,
