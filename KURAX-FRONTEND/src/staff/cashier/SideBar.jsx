@@ -13,7 +13,6 @@ import { CASHIER_SESSION_KEY, cashierAuthHeaders, readCashierSession } from "./c
 
 const MENU_ITEMS = [
   { id: "PENDING",     label: "My Collection",  icon: LayoutDashboard },
-  { id: "REJECTED_WEB", label: "Rejected Web Requests", icon: Globe },
   { id: "CLOSED",      label: "Order Status",   icon: RotateCcw },
   { id: "TABLES",      label: "View Tables",    icon: Table2 },
   { id: "COMPS",       label: "Comp Requests",  icon: Sparkles },
@@ -21,6 +20,7 @@ const MENU_ITEMS = [
   { id: "PETTY CASH",  label: "Log Petty Cash", icon: Wallet },
   { id: "REPORTS",     label: "Reports",        icon: FileText },
   { id: "DELIVERIES",  label: "Riders",         icon: Bike },
+  { id: "REJECTED_WEB", label: "Rejected Web Requests", icon: Globe },
 ];
 
 const DRAWER_MENU_ITEMS = MENU_ITEMS;

@@ -74,22 +74,6 @@ function getEfrisStatus(order) {
   return "Not Fiscalized";
 }
 
-function EfrisStatusBadge({ order }) {
-  const status = getEfrisStatus(order);
-  const styles = {
-    Fiscalized: "bg-emerald-100 border-emerald-200 text-emerald-700",
-    Pending: "bg-amber-100 border-amber-200 text-amber-700",
-    Failed: "bg-red-100 border-red-200 text-red-700",
-    "Not Fiscalized": "bg-zinc-100 border-zinc-200 text-zinc-500",
-  };
-  return (
-    <span className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[9px] font-black uppercase ${styles[status]}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${status === "Fiscalized" ? "bg-emerald-500" : status === "Pending" ? "bg-amber-500" : status === "Failed" ? "bg-red-500" : "bg-zinc-400"}`} />
-      EFRIS: {status}
-    </span>
-  );
-}
-
 function getFiscalizableOrderIds(order) {
   let orderIds = order?.order_ids;
   if (typeof orderIds === "string") {
@@ -2236,7 +2220,6 @@ function HistoryCard({ item, onFiscalize, fiscalizing }) {
           <span className={`text-[8px] font-black uppercase tracking-widest ${statusColor}`}>{statusText}</span>
         </div>
         <div className="mt-2 flex flex-col items-end gap-2">
-          <EfrisStatusBadge order={item} />
           {efrisStatus !== "Fiscalized" && (
             <button
               type="button"
