@@ -13,7 +13,36 @@ function isDrink(menu) {
   return category.includes('drink') || ['bar', 'barman', 'barista'].includes(station);
 }
 
-function defaultCommodityCategory(menu) {
+function isBaristaItem(menu) {
+  const category = String(menu.category || '').trim().toLowerCase();
+  const station = String(menu.station || '').trim().toLowerCase();
+  return category === 'barista' || station === 'barista';
+}
+
+function isPrepackagedDrink(menu) {
+  if (!isDrink(menu) || isBaristaItem(menu)) return false;
+  const isPouredServing = Boolean(menu.shot_inventory_item_id || menu.wine_inventory_item_id)
+    || Number(menu.shot_volume_ml) > 0
+    || Number(menu.wine_glass_volume_ml) > 0;
+  if (isPouredServing) return false;
+
+  const name = String(menu.name || '').trim().toLowerCase();
+  const description = String(menu.description || '').trim().toLowerCase();
+  const product = `${name} ${description}`;
+  const bottleVolume = Number(menu.bottle_volume_ml);
+  if (Number.isFinite(bottleVolume) && bottleVolume > 0) return true;
+  if (/\b(?:bottled?|canned?|can|pack|carton)\b|\b\d+(?:\.\d+)?\s?(?:ml|cl|l)\b/.test(product)) {
+    return true;
+  }
+  if (/\b(?:cocktail|mojito|margarita|martini|mai tai|daiquiri|sour|spritz|bloody mary|long island|sunrise|drop|old fashioned|cosmopolitan|russian|fresh|smoothie|juice|coffee|tea)\b/.test(product)) {
+    return false;
+  }
+  return /\b(?:beer|lager|ale|stout|cider|champagne|wine|whisk(?:e)?y|vodka|rum|gin|tequila|brandy|spirit|liqueur)\b/.test(product);
+}
+
+function defaultCommodityCategory(menu, prepackagedDrink) {
+  if (!prepackagedDrink) return '90101501';
+
   if (!isDrink(menu)) return '90101501';
 
   const name = String(menu.name || '').trim().toLowerCase();
@@ -29,24 +58,33 @@ function defaultCommodityCategory(menu) {
 }
 
 export function getEfrisMenuMappings(menu, env = process.env) {
-  const isBaristaService = String(menu.station || '').trim().toLowerCase() === 'barista';
-  const goodsTypeCode = isBaristaService ? '102' : '101';
+  const prepackagedDrink = isPrepackagedDrink(menu);
+  const goodsTypeCode = prepackagedDrink ? '101' : '102';
   const savedGoodsCode = String(
     menu.efris_goods_code || menu.sku || menu.item_sku || menu.item_code || '',
   ).trim();
   const legacyAutoGoodsCode = menu.id ? `KURAX-ITEM-${menu.id}` : '';
-  const goodsCode = isBaristaService && (!savedGoodsCode || savedGoodsCode === legacyAutoGoodsCode)
-    ? (menu.id ? `KURAX-SVC-${menu.id}` : '')
+  const hospitalityGoodsCode = menu.id ? `KURAX-HOSP-${menu.id}` : '';
+  const savedCommodityCategoryCode = String(
+    menu.efris_commodity_category_code || menu.efris_goods_category_id || '',
+  ).trim();
+  const alreadyHospitalityRecord = savedGoodsCode
+    && String(menu.efris_goods_type_code || '') === '102'
+    && savedCommodityCategoryCode === '90101501';
+  const goodsCode = !prepackagedDrink
+    ? (alreadyHospitalityRecord ? savedGoodsCode : hospitalityGoodsCode)
     : savedGoodsCode || legacyAutoGoodsCode;
   const configuredCommodityCategoryCode = String(
     menu.efris_commodity_category_code || menu.efris_goods_category_id || '',
   ).trim();
-  const commodityCategoryCode = configuredCommodityCategoryCode === '50202300'
-    ? defaultCommodityCategory(menu)
-    : configuredCommodityCategoryCode || defaultCommodityCategory(menu);
-  const measureUnit = isBaristaService
-    ? '102'
-    : String(menu.efris_measure_unit || menu.efris_unit_of_measure || '101').trim();
+  const commodityCategoryCode = !prepackagedDrink
+    ? '90101501'
+    : configuredCommodityCategoryCode === '50202300'
+      ? defaultCommodityCategory(menu, prepackagedDrink)
+      : configuredCommodityCategoryCode || defaultCommodityCategory(menu, prepackagedDrink);
+  const measureUnit = prepackagedDrink
+    ? String(menu.efris_measure_unit || menu.efris_unit_of_measure || '101').trim()
+    : '102';
   const taxCategory = String(
     menu.efris_tax_category
       || menu.efris_tax_category_code

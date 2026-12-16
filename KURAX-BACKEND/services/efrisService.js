@@ -768,6 +768,14 @@ export function createEfrisService({
   async function syncMenuItem(menu) {
     ensureConfigured();
     const mappings = getEfrisMenuMappings(menu, env);
+    if (mappings.efris_goods_type_code === '102'
+      && (mappings.efris_commodity_category_code !== '90101501'
+        || mappings.efris_measure_unit !== '102')) {
+      throw new EfrisError(
+        `Non-stock hospitality item "${menu.name || menu.id}" must use restaurant commodity 90101501 and service unit 102.`,
+        { statusCode: 400, code: 'EFRIS_INVALID_GOODS' },
+      );
+    }
     if (menu.efris_synced === true) {
       return { synced: true, alreadySynced: true, goodsCode: mappings.efris_goods_code };
     }
@@ -830,6 +838,7 @@ export function createEfrisService({
   async function stockInGoods({
     goodsCode,
     measureUnit,
+    goodsTypeCode = '101',
     quantity,
     unitPrice,
     remarks = 'Opening stock',
@@ -840,6 +849,13 @@ export function createEfrisService({
     const normalizedMeasureUnit = String(measureUnit || '').trim();
     if (!normalizedGoodsCode || !normalizedMeasureUnit) {
       throw new EfrisError('EFRIS stock-in requires a goods code and measure unit.', {
+        statusCode: 400,
+        code: 'EFRIS_INVALID_STOCK_IN',
+      });
+    }
+    const normalizedGoodsTypeCode = String(goodsTypeCode || '').trim();
+    if (!['101', '102'].includes(normalizedGoodsTypeCode)) {
+      throw new EfrisError('EFRIS stock-in requires a supported goods type code.', {
         statusCode: 400,
         code: 'EFRIS_INVALID_STOCK_IN',
       });
@@ -869,7 +885,7 @@ export function createEfrisService({
         invoiceNo: '',
         isCheckBatchNo: '',
         rollBackIfError: '',
-        goodsTypeCode: '101',
+        goodsTypeCode: normalizedGoodsTypeCode,
       },
       goodsStockInItem: [{
         commodityGoodsId: '',

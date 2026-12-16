@@ -22,28 +22,76 @@ import {
 } from '../services/efrisService.js';
 import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
 
-test('EFRIS maps Barista station menu items as non-stock services', () => {
+test('EFRIS maps prepared items as hospitality services and only packaged drinks as goods', () => {
   const baristaMappings = getEfrisMenuMappings({
     id: 311,
-    name: 'Mint, Cucumber, Ginger',
+    name: 'Fresh Juice',
     station: 'Barista',
+    category: 'Drinks & Cocktails',
     efris_goods_code: 'KURAX-ITEM-311',
+    efris_goods_type_code: '101',
     efris_measure_unit: '101',
+    efris_commodity_category_code: '50202306',
   });
-  assert.equal(baristaMappings.efris_goods_code, 'KURAX-SVC-311');
+  assert.equal(baristaMappings.efris_goods_code, 'KURAX-HOSP-311');
   assert.equal(baristaMappings.efris_goods_type_code, '102');
+  assert.equal(baristaMappings.efris_commodity_category_code, '90101501');
   assert.equal(baristaMappings.efris_measure_unit, '102');
-  assert.equal(getEfrisMenuMappings({
+  const legacyServiceMappings = getEfrisMenuMappings({
+    id: 314,
+    name: 'Barista Blend',
+    station: 'Barista',
+    efris_goods_code: 'KURAX-SVC-314',
+    efris_goods_type_code: '102',
+    efris_commodity_category_code: '50202306',
+  });
+  assert.equal(legacyServiceMappings.efris_goods_code, 'KURAX-HOSP-314');
+  const baristaCategoryMappings = getEfrisMenuMappings({
+    id: 312,
+    name: 'Mocktail',
+    category: 'Barista',
+  });
+  assert.equal(baristaCategoryMappings.efris_goods_type_code, '102');
+  assert.equal(baristaCategoryMappings.efris_commodity_category_code, '90101501');
+
+  const kitchenMappings = getEfrisMenuMappings({
     id: 7,
     name: 'Beef Burger',
     station: 'Kitchen',
-  }).efris_goods_type_code, '101');
-  assert.equal(getEfrisMenuMappings({
-    id: 7,
-    name: 'Beef Burger',
-    station: 'Kitchen',
-    efris_measure_unit: '101',
-  }).efris_measure_unit, '101');
+  });
+  assert.equal(kitchenMappings.efris_goods_type_code, '102');
+  assert.equal(kitchenMappings.efris_commodity_category_code, '90101501');
+  assert.equal(kitchenMappings.efris_measure_unit, '102');
+
+  const cocktailMappings = getEfrisMenuMappings({
+    id: 57,
+    name: 'SKY BLUE DROP',
+    category: 'Drinks & Cocktails',
+    station: 'Barman',
+    efris_goods_code: 'KURAX-ITEM-57',
+    efris_goods_type_code: '101',
+    efris_commodity_category_code: '50202207',
+  });
+  assert.equal(cocktailMappings.efris_goods_code, 'KURAX-HOSP-57');
+  assert.equal(cocktailMappings.efris_goods_type_code, '102');
+  assert.equal(cocktailMappings.efris_commodity_category_code, '90101501');
+
+  const packagedDrinkMappings = getEfrisMenuMappings({
+    id: 313,
+    name: 'Bottled Water 500ml',
+    category: 'Drinks & Cocktails',
+    station: 'Barman',
+  });
+  assert.equal(packagedDrinkMappings.efris_goods_type_code, '101');
+  const pouredSpiritMappings = getEfrisMenuMappings({
+    id: 315,
+    name: 'House Whisky',
+    category: 'Drinks & Cocktails',
+    station: 'Barman',
+    shot_inventory_item_id: 27,
+    shot_volume_ml: 50,
+  });
+  assert.equal(pouredSpiritMappings.efris_goods_type_code, '102');
 });
 
 test('EFRIS global info uses the dedicated sandbox device and T101 fields', () => {
@@ -416,7 +464,11 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
       } else if (interfaceCode === 'T131') {
         responseContent = { stockInNo: 'TEST-STOCK-IN-1', returnCode: '00', returnMessage: 'Success' };
       } else if (interfaceCode === 'T127') {
-        responseContent = { page: { pageNo: '1', pageSize: '10', totalSize: '0', pageCount: '0' }, records: [] };
+        const existingGoods = t130Requests.length === 2 ? [{ goodsCode: 'KURAX-HOSP-45' }] : [];
+        responseContent = {
+          page: { pageNo: '1', pageSize: '10', totalSize: String(existingGoods.length), pageCount: '1' },
+          records: existingGoods,
+        };
       } else if (interfaceCode === 'T123') {
         zipCode = '1';
         responseContent = [{
@@ -427,7 +479,7 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
       } else if (interfaceCode === 'T130') {
         if ([1, 3].includes(t130Requests.length)) {
           responseContent = [{
-            goodsCode: t130Requests.length === 1 ? 'KURAX-ITEM-42' : 'KURAX-SVC-45',
+            goodsCode: t130Requests.length === 1 ? 'KURAX-HOSP-42' : 'KURAX-HOSP-45',
             returnCode: '00',
             returnMessage: 'Success',
           }];
@@ -492,9 +544,10 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
     name: 'Chicken Caesar Salad',
     category: 'Fast Foods',
     price: 25000,
-    efris_goods_code: 'KURAX-ITEM-42',
+    efris_goods_code: 'KURAX-HOSP-42',
+    efris_goods_type_code: '102',
     efris_commodity_category_code: '90101501',
-    efris_measure_unit: '101',
+    efris_measure_unit: '102',
     efris_tax_category: '01',
     efris_tax_rate: 0.18,
   });
@@ -518,12 +571,14 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
     category: 'Drinks',
     price: 20000,
     efris_goods_code: 'KURAX-ITEM-45',
+    efris_goods_type_code: '101',
     efris_commodity_category_code: '50202306',
     efris_measure_unit: '101',
     efris_tax_category: '01',
     efris_tax_rate: 0.18,
   });
   assert.equal(baristaSync.synced, true);
+  assert.equal(baristaSync.operationType, '102');
   const fiscal = await service.fiscalizeOrder({
     id: 44,
     is_paid: true,
@@ -535,9 +590,9 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
       name: 'Chicken Caesar Salad',
       quantity: 1,
       price: 25000,
-      efris_goods_code: 'KURAX-ITEM-42',
+      efris_goods_code: 'KURAX-HOSP-42',
       efris_commodity_category_code: '90101501',
-      efris_measure_unit: '101',
+      efris_measure_unit: '102',
       efris_tax_category: '01',
       efris_tax_rate: 0.18,
     }],
@@ -574,6 +629,7 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
   assert.equal(stockInContent.goodsStockIn.stockInType, '102');
   assert.equal(stockInContent.goodsStockIn.supplierName, 'Opening Balance');
   assert.equal(stockInContent.goodsStockIn.branchId, 'sandbox-branch-id');
+  assert.equal(stockInContent.goodsStockIn.goodsTypeCode, '101');
   assert.deepEqual(stockInContent.goodsStockInItem[0], {
     commodityGoodsId: '',
     goodsCode: 'KURAX-ITEM-78',
@@ -585,16 +641,22 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
     lossQuantity: '',
     originalQuantity: '',
   });
-  assert.equal(goods.goodsCode, 'KURAX-ITEM-42');
-  assert.equal(baristaGoods.goodsCode, 'KURAX-SVC-45');
+  assert.equal(goods.goodsCode, 'KURAX-HOSP-42');
+  assert.equal(baristaGoods.goodsCode, 'KURAX-HOSP-45');
+  assert.equal(baristaGoods.operationType, '102');
   assert.equal(baristaGoods.goodsTypeCode, '102');
   assert.equal(baristaGoods.measureUnit, '102');
-  assert.equal(goods.measureUnit, '101');
+  assert.equal(baristaGoods.commodityCategoryId, '90101501');
+  assert.equal(goods.measureUnit, '102');
   assert.equal(goods.commodityCategoryId, '90101501');
   assert.equal(goods.currency, '101');
   assert.equal(goods.haveExciseTax, '102');
-  assert.equal(JSON.parse(decryptRequestContent(t109Requests[0], aesKeys[0])).goodsDetails[0].itemCode, 'KURAX-ITEM-42');
-  assert.equal(JSON.parse(decryptRequestContent(t109Requests[1], aesKeys[1])).goodsDetails[0].itemCode, 'KURAX-ITEM-42');
+  assert.equal(goods.goodsTypeCode, '102');
+  assert.equal(goods.stockPrewarning, '0');
+  assert.equal(goods.havePieceUnit, '102');
+  assert.equal(goods.haveOtherUnit, '102');
+  assert.equal(JSON.parse(decryptRequestContent(t109Requests[0], aesKeys[0])).goodsDetails[0].itemCode, 'KURAX-HOSP-42');
+  assert.equal(JSON.parse(decryptRequestContent(t109Requests[1], aesKeys[1])).goodsDetails[0].itemCode, 'KURAX-HOSP-42');
   assert.equal(JSON.parse(decryptRequestContent(t109Requests[1], aesKeys[1])).buyerDetails.buyerType, '1');
   assert.equal(JSON.parse(decryptRequestContent(t109Requests[1], aesKeys[1])).buyerDetails.buyerLegalName, 'Walk-in Customer');
   assert.equal(JSON.parse(decryptRequestContent(t109Requests[1], aesKeys[1])).sellerDetails.branchId, 'sandbox-branch-id');
