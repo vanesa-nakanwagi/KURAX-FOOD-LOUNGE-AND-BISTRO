@@ -4,6 +4,7 @@ import {
   normalizeCashierCreditSplit,
   normalizeCashierPaymentLines,
 } from '../helpers/cashierPayments.js';
+import { settleCashierItemUnitsForFiscalization } from '../helpers/cashierFiscalItems.js';
 
 test('accepts a single cashier-selected method for the exact amount due', () => {
   assert.deepEqual(normalizeCashierPaymentLines([
@@ -32,6 +33,32 @@ test('rejects split amounts below or above the amount due', () => {
     { method: 'Cash', amount: 10000 },
     { method: 'Momo-Airtel', amount: 21000, transaction_id: '1234' },
   ], 30000), /must total/);
+});
+
+test('whole-item cashier confirmation snapshots only unpaid, non-voided units', () => {
+  const item = {
+    name: 'Tusker Cider',
+    quantity: 3,
+    price: 7000,
+    originalLineAmount: 21000,
+    unitStates: [
+      {},
+      { paid: true, paidAmount: 7000 },
+      { voidProcessed: true },
+    ],
+  };
+
+  const result = settleCashierItemUnitsForFiscalization(item, {
+    queueId: 12,
+    orderItemIndex: 4,
+    paymentMethod: 'cash',
+  });
+
+  assert.equal(result.fiscalItems.length, 1);
+  assert.equal(result.fiscalItems[0].line_total, 7000);
+  assert.equal(result.fiscalItems[0]._unitIndex, 0);
+  assert.equal(result.fiscalItems[0]._orderItemIndex, 4);
+  assert.deepEqual(result.item.unitStates.map((state) => state.paid === true), [true, true, false]);
 });
 
 test('requires a valid transaction ID for each mobile-money payment', () => {

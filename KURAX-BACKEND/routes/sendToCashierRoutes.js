@@ -27,6 +27,7 @@ import {
   normalizeCashierPaymentLines,
 } from '../helpers/cashierPayments.js';
 import { applyProportionalPartialPayment } from '../helpers/cashierCreditPayments.js';
+import { settleCashierItemUnitsForFiscalization } from '../helpers/cashierFiscalItems.js';
 import {
   applyCashierPourPrice,
   collectCashierPourTargets,
@@ -1880,7 +1881,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
        VALUES ($1, $2, $3, 'Paid', true, true, $4, $5, $6::jsonb, $7,
                NOW(), NOW(), NOW(), false, false, $8::date, $8::date)
        RETURNING id`,
-      [q.table_name, orderPaymentMethod, amountDue, waiterName, q.staff_id || null, JSON.stringify(q.order_ids || []), transactionId || null, req.businessDate]
+      [q.table_name, orderPaymentMethod, amountDue, waiterName, q.staff_id || null, JSON.stringify(sourceOrderIds), transactionId || null, req.businessDate]
     );
     const newOrderId = newOrderRes.rows[0].id;
     console.log(`✅ Created paid order #${newOrderId} for UGX ${amountDue} via ${orderPaymentMethod}, staff_name="${waiterName}"`);
@@ -1888,8 +1889,8 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     // ── 2. Stamp _rowPaid on confirmed items in original orders ─────────────
     // MUST happen before the archive check so the check sees up-to-date items.
     const confirmedItems = [];
-    if (q.order_ids && q.order_ids.length) {
-      for (const orderId of q.order_ids) {
+    if (sourceOrderIds.length) {
+      for (const orderId of sourceOrderIds) {
         const orderRes = await pool.query(
           `SELECT items FROM orders WHERE id = $1`,
           [orderId]
@@ -1983,7 +1984,20 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             && (q.item._orderId === undefined || Number(q.item._orderId) === Number(orderId))
             && (q.item._orderItemIndex === undefined || q.item._orderItemIndex === itemIndex)) {
             // Single-item payment: only stamp the matching item
-            if (newItem._rowPaid !== true && getOrderItemPayableAmount(newItem) > 0) {
+            if (Array.isArray(item.unitStates)) {
+              const settlement = settleCashierItemUnitsForFiscalization(newItem, {
+                queueId: id,
+                orderItemIndex: itemIndex,
+                paymentMethod: orderPaymentMethod,
+                transactionId,
+              });
+              newItem = settlement.item;
+              confirmedItems.push(...settlement.fiscalItems);
+              if (settlement.fiscalItems.length > 0) {
+                updated = true;
+                itemUpdated = true;
+              }
+            } else if (newItem._rowPaid !== true && getOrderItemPayableAmount(newItem) > 0) {
               updated = true;
               itemUpdated = true;
               newItem._rowPaid          = true;
@@ -2125,7 +2139,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
         }
       }
     }
-    if (confirmedItems.length === 0 && q.is_item && q.item && !q.order_ids?.length) {
+    if (confirmedItems.length === 0 && q.is_item && q.item && sourceOrderIds.length === 0) {
       let paidItem = applyCashierPourPrice(
         q.item,
         pourPricing?.overrides.get(getCashierPourPriceKey(
@@ -2169,8 +2183,8 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     // ── 3. Archive original orders where all non-credit items are now paid ───
     // Runs AFTER Step 2 so items reflect the just-confirmed payments.
     // This is what prevents the original order from leaking into the PDF.
-    if (q.order_ids && q.order_ids.length) {
-      for (const orderId of q.order_ids) {
+    if (sourceOrderIds.length) {
+      for (const orderId of sourceOrderIds) {
         const checkRes = await pool.query(
           `SELECT items FROM orders WHERE id = $1`,
           [orderId]
