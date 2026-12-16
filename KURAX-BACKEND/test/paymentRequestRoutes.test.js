@@ -115,6 +115,17 @@ function makeRequestHarness({
       return { rows: [{ code: params[0], name: `Account ${params[0]}` }] };
     }
     if (sql.includes('SELECT * FROM cashier_queue WHERE id = $1')) return { rows: [{ ...queue }] };
+    if (sql.includes('FROM public.public_payment_requests p')) {
+      return {
+        rows: [{
+          id: 8,
+          public_order_ref: 'KX-0123456789',
+          customer_name: 'Customer One',
+          amount: '25000.00',
+          public_reject_reason: 'Payment could not be verified',
+        }],
+      };
+    }
     if (sql.includes('FROM public.cashier_queue cq')) return { rows: [{ ...queue }] };
     if (sql.includes('FROM public.credits c')) return { rows: [{ id: 8, owner_staff_id: actor.id }] };
     if (sql.includes('INSERT INTO cashier_queue')) return { rows: [{ id: 56 }] };
@@ -137,6 +148,41 @@ async function withServer(app, callback) {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 }
+
+test('cashier can load rejected public requests for a validated reporting period', async () => {
+  const { app, calls } = makeRequestHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(
+      `${url}/api/cashier-ops/rejected-public-requests?startDate=2026-12-01&endDate=2026-12-15`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    const result = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].public_order_ref, 'KX-0123456789');
+    const reportQuery = calls.find((call) => call.sql.includes('FROM public.public_payment_requests p'));
+    assert.deepEqual(reportQuery.params, ['2026-12-01', '2026-12-15']);
+    assert.match(reportQuery.sql, /p\.status = 'Rejected'/);
+  });
+});
+
+test('cashier rejected public request report rejects invalid date ranges', async () => {
+  const { app, calls } = makeRequestHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(
+      `${url}/api/cashier-ops/rejected-public-requests?startDate=2026-12-16&endDate=2026-12-01`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+
+    assert.equal(response.status, 400);
+    assert.equal(calls.some((call) => call.sql.includes('FROM public.public_payment_requests p')), false);
+  });
+});
 
 test('authenticated staff can load their active cashier requests', async () => {
   const { app } = makeRequestHarness();

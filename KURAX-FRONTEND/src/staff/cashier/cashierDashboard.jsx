@@ -14,6 +14,7 @@ import DeliveryModal from "./DeliveryModal";
 import DeliveriesPanel from "./DeliveriesPanel";
 import CreditLedgerPanel from "./CreditLedgerPanel";
 import CashierReports from "./CashierReports";
+import RejectedWebRequests from "./RejectedWebRequests";
 import CashierTablesPanel from "./CashierTablesPanel";
 import ComplimentaryRequestsPanel from "./ComplimentaryRequestsPanel";
 import { useData } from "../../customer/components/context/DataContext";
@@ -1009,7 +1010,6 @@ export default function CashierDashboard() {
 
   const normalQueue = liveQueue.filter(r => r.status === "Pending");
   const forwardedQueue = liveQueue.filter(r => r.status === "PendingManagerApproval");
-  const rejectedPublicQueue = liveQueue.filter(r => r.is_public_order && r.status === "Rejected");
 
   const closedHistory = history.filter(h => {
     if (orderStatusFilter === "CLOSED") return h.status === "Confirmed" || h.status === "PartiallySettled";
@@ -1266,6 +1266,7 @@ export default function CashierDashboard() {
           )}
 
           {activeSection === "REPORTS" && <CashierReports />}
+          {activeSection === "REJECTED_WEB" && <RejectedWebRequests />}
 
           {activeSection === "CLOSED" && (
             <div className="mb-10 flex gap-6 border-b border-black/10 overflow-x-auto pb-1">
@@ -1369,29 +1370,6 @@ export default function CashierDashboard() {
                         onDelivery={() => setDeliveryOrder(order)}
                         onCreditView={() => setActiveSection("CREDITS")}
                       />
-                    ))}
-                  </div>
-                )}
-                {rejectedPublicQueue.length > 0 && (
-                  <div className="mt-8 space-y-3">
-                    <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-red-600">
-                      Rejected website payments
-                    </h4>
-                    {rejectedPublicQueue.map(order => (
-                      <div key={order.id} className="rounded-2xl border border-red-200 bg-red-50 p-4">
-                        <div className="flex flex-wrap justify-between gap-3">
-                          <div>
-                            <p className="text-xs font-black text-red-700">{order.public_order_ref}</p>
-                            <p className="mt-1 text-sm font-bold text-zinc-800">{order.customer_name} · {order.mobile_money_number}</p>
-                            <p className="text-xs text-zinc-600">{order.order_items.map(item => `${item.name} × ${item.quantity}`).join(", ")}</p>
-                            {order.public_reject_reason && <p className="mt-1 text-xs text-red-700">Reason: {order.public_reject_reason}</p>}
-                          </div>
-                          <div className="text-right">
-                            <span className="rounded-full bg-red-100 px-2 py-1 text-[9px] font-black uppercase text-red-700">Rejected</span>
-                            <p className="mt-2 font-black text-zinc-900">{formatFullAmount(order.amount)}</p>
-                          </div>
-                        </div>
-                      </div>
                     ))}
                   </div>
                 )}

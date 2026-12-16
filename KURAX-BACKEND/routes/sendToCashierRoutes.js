@@ -2266,6 +2266,48 @@ router.get('/reports', requireCashier, async (req, res) => {
   }
 });
 
+router.get('/rejected-public-requests', requireCashier, async (req, res) => {
+  const today = currentBusinessDate();
+  const startDate = req.query.startDate || today;
+  const endDate = req.query.endDate || today;
+  if (!isValidReportDate(startDate) || !isValidReportDate(endDate) || startDate > endDate) {
+    return res.status(400).json({ error: 'Provide a valid reporting date range.' });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT p.id,
+              p.public_order_ref,
+              p.customer_name,
+              p.customer_email,
+              p.mobile_money_number,
+              p.payment_provider,
+              p.delivery_type,
+              p.city,
+              p.location_desc,
+              p.items AS order_items,
+              p.total AS amount,
+              COALESCE(p.rejected_at, p.updated_at, cq.updated_at, cq.created_at) AS rejected_at,
+              p.reject_reason AS public_reject_reason,
+              p.rejected_by,
+              p.rejected_by_staff_id,
+              cq.created_at AS requested_at
+       FROM public.public_payment_requests p
+       JOIN public.cashier_queue cq ON cq.id = p.cashier_queue_id
+       WHERE p.status = 'Rejected'
+         AND (COALESCE(p.rejected_at, p.updated_at, cq.updated_at, cq.created_at)
+              AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+       ORDER BY p.rejected_at DESC NULLS LAST, p.updated_at DESC`,
+      [startDate, endDate],
+    );
+    res.set('Cache-Control', 'private, no-store');
+    return res.json(result.rows);
+  } catch (error) {
+    console.error('Rejected public payment request report failed:', error);
+    return res.status(500).json({ error: 'Unable to load rejected website requests.' });
+  }
+});
+
 router.get("/cashier-queue", requireCashier, async (req, res) => {
   try {
     const result = await pool.query(

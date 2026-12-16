@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  LayoutDashboard, Bike, RotateCcw, LogOut, X, Wallet, BookOpen, Menu, Table2, Sparkles, FileText
+  LayoutDashboard, Bike, RotateCcw, LogOut, X, Wallet, BookOpen, Menu, Table2, Sparkles, FileText, Globe
 } from "lucide-react";
 import logo from "../../customer/assets/images/logo.jpeg";
 import { useTheme } from "../../customer/components/context/ThemeContext";
@@ -13,6 +13,7 @@ import { CASHIER_SESSION_KEY, cashierAuthHeaders, readCashierSession } from "./c
 
 const MENU_ITEMS = [
   { id: "PENDING",     label: "My Collection",  icon: LayoutDashboard },
+  { id: "REJECTED_WEB", label: "Rejected Web Requests", icon: Globe },
   { id: "CLOSED",      label: "Order Status",   icon: RotateCcw },
   { id: "TABLES",      label: "View Tables",    icon: Table2 },
   { id: "COMPS",       label: "Comp Requests",  icon: Sparkles },
