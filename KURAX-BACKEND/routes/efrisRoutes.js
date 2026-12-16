@@ -6,6 +6,7 @@ import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
 import {
   buildPaidOrderItems,
+  buildComplimentaryPaymentItems,
   buildT109Payload,
   createEfrisService,
   EfrisError,
@@ -101,6 +102,32 @@ async function storeFiscalPaymentGroup(groupId, fiscal, metadata) {
       metadata.businessAddress,
       JSON.stringify(metadata.taxDetails),
       groupId,
+    ],
+  );
+}
+
+async function storeFiscalCashierPayment(queueId, fiscal, metadata) {
+  await pool.query(
+    `UPDATE public.cashier_queue
+     SET efris_fdn = $1,
+         efris_verification_code = $2,
+         efris_qr_code = $3,
+         efris_business_tin = $4,
+         efris_business_address = $5,
+         efris_tax_details = $6::jsonb,
+         efris_status = 'fiscalized',
+         efris_error = NULL,
+         efris_synced_at = NOW(),
+         updated_at = NOW()
+     WHERE id = $7`,
+    [
+      fiscal.fdn,
+      fiscal.verificationCode,
+      fiscal.qrCode,
+      metadata.businessTin,
+      metadata.businessAddress,
+      JSON.stringify(metadata.taxDetails),
+      queueId,
     ],
   );
 }
@@ -273,6 +300,142 @@ async function prepareOrderMenuItems(orderItems) {
     });
   }
   return mappedItems;
+}
+
+function parseCashierQueueItem(item) {
+  if (typeof item === 'string') {
+    try {
+      item = JSON.parse(item);
+    } catch {
+      throw new EfrisError('Complimentary cashier payment contains invalid item data.', {
+        statusCode: 409,
+        code: 'EFRIS_INVALID_ORDER',
+      });
+    }
+  }
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw new EfrisError('Complimentary cashier payment has no fiscal item.', {
+      statusCode: 409,
+      code: 'EFRIS_INVALID_ORDER',
+    });
+  }
+  return item;
+}
+
+function parsePaymentDetails(details, queue) {
+  if (Array.isArray(details) && details.length > 0) return details;
+  if (typeof details === 'string') {
+    try {
+      const parsed = JSON.parse(details);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    } catch {
+      throw new EfrisError('Complimentary cashier payment contains invalid tender details.', {
+        statusCode: 409,
+        code: 'EFRIS_INVALID_PAYMENT_LINES',
+      });
+    }
+  }
+  return [{ method: queue.method, amount: Number(queue.amount) }];
+}
+
+function fiscalizedQueuePayment(queue, { alreadySynced = true } = {}) {
+  return {
+    fdn: queue.efris_fdn,
+    verificationCode: queue.efris_verification_code,
+    qrCode: queue.efris_qr_code,
+    businessTin: queue.efris_business_tin,
+    businessAddress: queue.efris_business_address,
+    taxDetails: Array.isArray(queue.efris_tax_details) ? queue.efris_tax_details : [],
+    alreadySynced,
+  };
+}
+
+export async function fiscalizeComplimentaryCashierPayment(queueId) {
+  if (!efris.isEnabled()) {
+    throw new EfrisError('EFRIS integration is disabled.', { statusCode: 503, code: 'EFRIS_DISABLED' });
+  }
+  const result = await pool.query(
+    `SELECT * FROM public.cashier_queue WHERE id = $1`,
+    [queueId],
+  );
+  const queue = result.rows[0];
+  if (!queue) throw new EfrisError('Cashier payment not found.', { statusCode: 404, code: 'CASHIER_PAYMENT_NOT_FOUND' });
+  if (queue.efris_status === 'fiscalized' && queue.efris_fdn) {
+    return fiscalizedQueuePayment(queue);
+  }
+  if (queue.status !== 'Confirmed' || queue.is_item !== true || Number(queue.amount) <= 0) {
+    throw new EfrisError('Only confirmed complimentary item payments can be fiscalized.', {
+      statusCode: 409,
+      code: 'EFRIS_INVALID_CASHIER_PAYMENT',
+    });
+  }
+
+  const item = parseCashierQueueItem(queue.item);
+  const amount = Number(queue.amount);
+  const fiscalItems = buildComplimentaryPaymentItems(item, queue.method, amount);
+  const paymentLines = parsePaymentDetails(queue.payment_details, queue);
+  const paymentTotal = paymentLines.reduce((total, payment) => total + Number(payment.amount || 0), 0);
+  if (!Number.isFinite(paymentTotal) || Math.abs(paymentTotal - amount) > 0.01) {
+    throw new EfrisError('Complimentary cashier tenders do not match the confirmed payment amount.', {
+      statusCode: 409,
+      code: 'EFRIS_PAYMENT_TOTAL_MISMATCH',
+    });
+  }
+
+  const claim = await pool.query(
+    `UPDATE public.cashier_queue
+     SET efris_status = 'pending', efris_error = NULL, updated_at = NOW()
+     WHERE id = $1
+       AND status = 'Confirmed'
+       AND efris_status IS DISTINCT FROM 'fiscalized'
+       AND (
+         efris_status IS DISTINCT FROM 'pending'
+         OR COALESCE(updated_at, created_at, NOW()) < NOW() - INTERVAL '5 minutes'
+       )
+     RETURNING id`,
+    [queueId],
+  );
+  if (claim.rowCount === 0) {
+    const latest = await pool.query(
+      `SELECT * FROM public.cashier_queue WHERE id = $1`,
+      [queueId],
+    );
+    const current = latest.rows[0];
+    if (current?.efris_status === 'fiscalized' && current.efris_fdn) {
+      return fiscalizedQueuePayment(current);
+    }
+    throw new EfrisError('EFRIS fiscalization is already in progress for this cashier payment.', {
+      statusCode: 409,
+      code: 'EFRIS_ALREADY_IN_PROGRESS',
+    });
+  }
+
+  try {
+    const items = await prepareOrderMenuItems(fiscalItems);
+    const fiscalOrder = {
+      id: `COMP-PAY-${queue.id}`,
+      staff_id: queue.confirmed_by_staff_id || queue.staff_id,
+      staff_name: queue.confirmed_by || 'Kurax Cashier',
+      payment_method: queue.method,
+      total: amount,
+      items,
+      efris_payment_lines: paymentLines,
+    };
+    const fiscal = await efris.fiscalizeOrder(fiscalOrder);
+    const metadata = await getFiscalReceiptMetadata(fiscalOrder, fiscal.response);
+    await storeFiscalCashierPayment(queue.id, fiscal, metadata);
+    return { ...fiscal, ...metadata, alreadySynced: false };
+  } catch (error) {
+    await pool.query(
+      `UPDATE public.cashier_queue
+       SET efris_status = 'failed', efris_error = $1, updated_at = NOW()
+       WHERE id = $2`,
+      [error.message || 'EFRIS fiscalization failed', queueId],
+    ).catch((databaseError) => {
+      console.error(`Could not record EFRIS failure for cashier payment ${queueId}:`, databaseError.message);
+    });
+    throw error;
+  }
 }
 
 export async function fiscalizePaidOrder(orderId) {
@@ -588,6 +751,35 @@ router.get('/health', async (req, res) => {
       ok: false,
       enabled: true,
       environment: 'test',
+      error: error.message,
+      code: error.code,
+    });
+  }
+});
+
+router.post('/fiscalize-complimentary/:queueId', requireCashier, async (req, res) => {
+  const queueId = Number(req.params.queueId);
+  if (!Number.isInteger(queueId) || queueId <= 0) {
+    return res.status(400).json({ ok: false, error: 'A valid cashier payment ID is required.' });
+  }
+  try {
+    const fiscal = await fiscalizeComplimentaryCashierPayment(queueId);
+    return res.json({
+      ok: true,
+      queueId,
+      fdn: fiscal.fdn,
+      verificationCode: fiscal.verificationCode,
+      qrCode: fiscal.qrCode,
+      businessTin: fiscal.businessTin,
+      businessAddress: fiscal.businessAddress,
+      taxDetails: fiscal.taxDetails,
+      alreadySynced: fiscal.alreadySynced,
+    });
+  } catch (error) {
+    console.error(`EFRIS complimentary payment fiscalization failed for queue ${queueId}:`, error.message);
+    return res.status(error.statusCode || 502).json({
+      ok: false,
+      queueId,
       error: error.message,
       code: error.code,
     });

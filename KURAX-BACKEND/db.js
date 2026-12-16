@@ -428,6 +428,15 @@ export async function ensureDatabaseSchema() {
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS payment_details JSONB;`,
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS public_order_ref TEXT;`,
     `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS confirmed_by_staff_id INTEGER;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_fdn TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_verification_code TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_qr_code TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_business_tin TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_business_address TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_tax_details JSONB;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_status TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_error TEXT;`,
+    `ALTER TABLE IF EXISTS public.cashier_queue ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;`,
     `CREATE INDEX IF NOT EXISTS cashier_queue_confirmed_by_staff_date_idx
        ON public.cashier_queue (confirmed_by_staff_id, business_date, confirmed_at DESC)
        WHERE confirmed_by_staff_id IS NOT NULL;`,

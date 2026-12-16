@@ -2971,11 +2971,11 @@ router.get("/cashier-history", async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT cq.*,
-              e.efris_status,
-              e.efris_fdn,
-              e.efris_verification_code,
-              e.efris_qr_code,
-              e.efris_error
+              COALESCE(cq.efris_status, e.efris_status) AS efris_status,
+              COALESCE(cq.efris_fdn, e.efris_fdn) AS efris_fdn,
+              COALESCE(cq.efris_verification_code, e.efris_verification_code) AS efris_verification_code,
+              COALESCE(cq.efris_qr_code, e.efris_qr_code) AS efris_qr_code,
+              COALESCE(cq.efris_error, e.efris_error) AS efris_error
        FROM cashier_queue cq
        LEFT JOIN LATERAL (
          SELECT o.efris_status,

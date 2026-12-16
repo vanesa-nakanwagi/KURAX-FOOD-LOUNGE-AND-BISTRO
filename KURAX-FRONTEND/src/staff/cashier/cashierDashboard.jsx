@@ -97,6 +97,10 @@ function getFiscalizableOrderIds(order) {
     .filter((id) => Number.isInteger(id) && id > 0))];
 }
 
+function isComplimentaryQueuePayment(queue) {
+  return queue?.is_item === true && queue?.item?.complimentary === true;
+}
+
 const CASHIER_PAYMENT_OPTIONS = [
   { value: "Cash", label: "Cash" },
   { value: "Card", label: "Card" },
@@ -655,6 +659,32 @@ export default function CashierDashboard() {
     await fetchAll();
     refreshData();
     return fiscal;
+  };
+
+  const fiscalizeComplimentaryQueuePayment = async (queueId) => {
+    const busyId = -Math.abs(Number(queueId));
+    setEfrisBusyIds((current) => [...new Set([...current, busyId])]);
+    setEfrisMessage("");
+    try {
+      const response = await fetch(`${API_URL}/api/efris/fiscalize-complimentary/${queueId}`, {
+        method: "POST",
+        headers: cashierAuthHeaders(true),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setEfrisMessage(result.error || "EFRIS fiscalization failed.");
+        return null;
+      }
+      setEfrisMessage("Complimentary payment fiscalized successfully.");
+      return result;
+    } catch (error) {
+      setEfrisMessage(error.message || "Could not reach EFRIS.");
+      return null;
+    } finally {
+      setEfrisBusyIds((current) => current.filter((id) => id !== busyId));
+      await fetchAll();
+      refreshData();
+    }
   };
 
   const handleFinalConfirm = async () => {
@@ -1462,8 +1492,12 @@ export default function CashierDashboard() {
                   <HistoryCard
                     key={`${h.id}-${h.created_at}`}
                     item={h}
-                    onFiscalize={() => void fiscalizeOrderIds(getFiscalizableOrderIds(h))}
-                    fiscalizing={getFiscalizableOrderIds(h).some((id) => efrisBusyIds.includes(id))}
+                    onFiscalize={() => isComplimentaryQueuePayment(h)
+                      ? void fiscalizeComplimentaryQueuePayment(h.id)
+                      : void fiscalizeOrderIds(getFiscalizableOrderIds(h))}
+                    fiscalizing={isComplimentaryQueuePayment(h)
+                      ? efrisBusyIds.includes(-Math.abs(Number(h.id)))
+                      : getFiscalizableOrderIds(h).some((id) => efrisBusyIds.includes(id))}
                   />
                 ))
               )}

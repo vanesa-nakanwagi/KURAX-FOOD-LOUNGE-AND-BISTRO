@@ -368,9 +368,29 @@ CREATE TABLE IF NOT EXISTS cashier_queue (
   order_type     TEXT          DEFAULT 'dine-in',  -- dine-in | delivery
   rider_name     TEXT,
   public_order_ref TEXT UNIQUE,
+  efris_fdn TEXT,
+  efris_verification_code TEXT,
+  efris_qr_code TEXT,
+  efris_business_tin TEXT,
+  efris_business_address TEXT,
+  efris_tax_details JSONB,
+  efris_status TEXT,
+  efris_error TEXT,
+  efris_synced_at TIMESTAMPTZ,
   created_at     TIMESTAMPTZ DEFAULT NOW(),
   updated_at     TIMESTAMPTZ   DEFAULT NOW()
 );
+
+ALTER TABLE public.cashier_queue
+  ADD COLUMN IF NOT EXISTS efris_fdn TEXT,
+  ADD COLUMN IF NOT EXISTS efris_verification_code TEXT,
+  ADD COLUMN IF NOT EXISTS efris_qr_code TEXT,
+  ADD COLUMN IF NOT EXISTS efris_business_tin TEXT,
+  ADD COLUMN IF NOT EXISTS efris_business_address TEXT,
+  ADD COLUMN IF NOT EXISTS efris_tax_details JSONB,
+  ADD COLUMN IF NOT EXISTS efris_status TEXT,
+  ADD COLUMN IF NOT EXISTS efris_error TEXT,
+  ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS public.special_bill_discount_audit (
   id SERIAL PRIMARY KEY,

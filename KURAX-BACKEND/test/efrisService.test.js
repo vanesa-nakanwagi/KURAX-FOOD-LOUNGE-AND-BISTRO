@@ -12,6 +12,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildComplimentaryPaymentItems,
   buildPaidOrderItems,
   buildGlobalInfo,
   buildT109Payload,
@@ -187,6 +188,52 @@ test('cashier payment fiscalization recovers only paid source items and checks t
   assert.throws(
     () => buildPaidOrderItems([{ items: [{ name: 'Paid dish', _rowPaid: true, price: 25000 }] }], 'Card', 10000),
     (error) => error.code === 'EFRIS_ORDER_ITEM_TOTAL_MISMATCH',
+  );
+});
+
+test('complimentary item payments fiscalize only the payable balance after the waiver', () => {
+  const [item] = buildComplimentaryPaymentItems({
+    name: 'Beef Burger',
+    menu_item_id: 7,
+    quantity: 1,
+    price: 15000,
+    complimentary: true,
+    complimentaryWaivedAmount: 5000,
+    payableAmount: 10000,
+    efris_goods_code: 'KURAX-ITEM-7',
+    efris_commodity_category_code: '10101501',
+    efris_goods_category_name: 'Prepared food',
+    efris_measure_unit: '101',
+    efris_tax_category: '01',
+    efris_tax_rate: 0.18,
+  }, 'Cash', 10000);
+  const payload = buildT109Payload({
+    id: 'COMP-PAY-92',
+    payment_method: 'Cash',
+    efris_payment_lines: [{ method: 'Cash', amount: 10000 }],
+    items: [item],
+  }, {});
+
+  assert.equal(item.complimentary, false);
+  assert.equal(payload.summary.grossAmount, '10000.00');
+  assert.equal(payload.goodsDetails[0].discountTotal, '5000.00');
+  assert.equal(payload.payWay[0].paymentAmount, '10000.00');
+  assert.equal(payload.taxDetails[0].grossAmount, '10000.00');
+  assert.throws(
+    () => buildComplimentaryPaymentItems({
+      complimentary: true,
+      complimentaryWaivedAmount: 15000,
+      payableAmount: 0,
+    }, 'Cash', 0),
+    (error) => error.code === 'EFRIS_NO_TAXABLE_PAYMENT',
+  );
+  assert.throws(
+    () => buildComplimentaryPaymentItems({
+      complimentary: true,
+      complimentaryWaivedAmount: 5000,
+      payableAmount: 10000,
+    }, 'Cash', 5000),
+    (error) => error.code === 'EFRIS_PAYMENT_TOTAL_MISMATCH',
   );
 });
 

@@ -221,6 +221,9 @@ export default function ReceiptPrint({ receipt, onClose }) {
             {!receipt.efrisLoading && receipt.efrisStatus && (
               <p>EFRIS: {receipt.efrisStatus}</p>
             )}
+            {!receipt.efrisLoading && receipt.efrisError && (
+              <p role="alert" className="break-words text-red-700">EFRIS error: {receipt.efrisError}</p>
+            )}
           </div>
 
           <footer className="py-2 text-center">

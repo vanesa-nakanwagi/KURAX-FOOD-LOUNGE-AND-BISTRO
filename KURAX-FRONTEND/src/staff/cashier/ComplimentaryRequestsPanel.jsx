@@ -117,7 +117,7 @@ export default function ComplimentaryRequestsPanel() {
       setRequests((current) => current.filter((entry) => entry.id !== request.id));
       if (decision === "approve") {
         const approvedItem = data.item || request.item || {};
-        setReceipt({
+        const receiptData = {
           title: "Complimentary confirmation receipt",
           reference: data.reference,
           date: data.confirmed_at,
@@ -136,7 +136,48 @@ export default function ComplimentaryRequestsPanel() {
           paymentMethod: data.payment_method || "Complimentary",
           transactionId: data.transaction_id || "",
           confirmedBy: data.confirmed_by,
-        });
+          efrisStatus: Number(data.payment_amount) > 0 ? "Pending" : "",
+          efrisLoading: Number(data.payment_amount) > 0,
+        };
+        setReceipt(receiptData);
+        if (Number(data.payment_amount) > 0 && !data.cashier_queue_id) {
+          setReceipt((current) => current?.reference === data.reference ? {
+            ...current,
+            efrisStatus: "Failed",
+            efrisError: "The confirmed payment has no cashier payment record for EFRIS.",
+            efrisLoading: false,
+          } : current);
+        } else if (Number(data.payment_amount) > 0) {
+          try {
+            const fiscalResponse = await fetch(
+              `${API_URL}/api/efris/fiscalize-complimentary/${data.cashier_queue_id}`,
+              {
+                method: "POST",
+                headers: cashierAuthHeaders(true),
+              }
+            );
+            const fiscal = await fiscalResponse.json().catch(() => ({}));
+            if (!fiscalResponse.ok) {
+              throw new Error(fiscal.error || "EFRIS fiscalization failed.");
+            }
+            setReceipt((current) => current?.reference === data.reference ? {
+              ...current,
+              fdn: fiscal.fdn,
+              verificationCode: fiscal.verificationCode,
+              qrCode: fiscal.qrCode,
+              taxDetails: fiscal.taxDetails,
+              efrisStatus: "Fiscalized",
+              efrisLoading: false,
+            } : current);
+          } catch (fiscalError) {
+            setReceipt((current) => current?.reference === data.reference ? {
+              ...current,
+              efrisStatus: "Failed",
+              efrisError: fiscalError.message || "EFRIS fiscalization failed.",
+              efrisLoading: false,
+            } : current);
+          }
+        }
       }
       refreshData?.();
     } catch (actionError) {

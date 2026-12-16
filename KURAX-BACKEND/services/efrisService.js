@@ -252,6 +252,33 @@ export function buildPaidOrderItems(sourceOrders, paymentMethod, expectedTotal) 
   return items;
 }
 
+export function buildComplimentaryPaymentItems(item, paymentMethod, paymentAmount) {
+  const amount = Number(paymentAmount);
+  const payableAmount = Number(item?.payableAmount ?? item?.total);
+  const waivedAmount = Number(item?.complimentaryWaivedAmount || 0);
+  if (!item || typeof item !== 'object' || Array.isArray(item)
+    || item.complimentary !== true || !Number.isFinite(waivedAmount) || waivedAmount <= 0
+    || !Number.isFinite(amount) || amount <= 0
+    || !Number.isFinite(payableAmount) || payableAmount <= 0) {
+    throw new EfrisError('This complimentary payment has no positive, fiscalizable balance.', {
+      statusCode: 409,
+      code: 'EFRIS_NO_TAXABLE_PAYMENT',
+    });
+  }
+  if (Math.abs(payableAmount - amount) > 0.01) {
+    throw new EfrisError(
+      `Cannot safely fiscalize this complimentary payment: item payable ${payableAmount.toFixed(2)} does not match payment ${amount.toFixed(2)}.`,
+      { statusCode: 409, code: 'EFRIS_PAYMENT_TOTAL_MISMATCH' },
+    );
+  }
+  return [{
+    ...item,
+    complimentary: false,
+    payableAmount,
+    payment_method: paymentMethod,
+  }];
+}
+
 function eligibleItems(orderItems, { includePaymentMode = true } = {}) {
   if (!Array.isArray(orderItems)) {
     throw new EfrisError('Cannot fiscalize order: order items are not a list.', {
