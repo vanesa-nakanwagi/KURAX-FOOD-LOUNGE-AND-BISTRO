@@ -247,6 +247,7 @@ export async function ensureDatabaseSchema() {
        ADD COLUMN IF NOT EXISTS efris_commodity_category_code TEXT,
        ADD COLUMN IF NOT EXISTS efris_measure_unit TEXT,
        ADD COLUMN IF NOT EXISTS efris_tax_category TEXT,
+       ADD COLUMN IF NOT EXISTS efris_goods_type_code TEXT NOT NULL DEFAULT '101',
        ADD COLUMN IF NOT EXISTS efris_synced BOOLEAN NOT NULL DEFAULT false,
        ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;`,
     `UPDATE public.menus

@@ -29,6 +29,9 @@ function defaultCommodityCategory(menu) {
 }
 
 export function getEfrisMenuMappings(menu, env = process.env) {
+  const goodsTypeCode = String(menu.station || '').trim().toLowerCase() === 'barista'
+    ? '102'
+    : '101';
   const goodsCode = String(
     menu.efris_goods_code
       || menu.sku
@@ -79,6 +82,7 @@ export function getEfrisMenuMappings(menu, env = process.env) {
     efris_measure_unit: measureUnit,
     efris_tax_category: taxCategory,
     efris_tax_rate: taxRate,
+    efris_goods_type_code: goodsTypeCode,
     efris_goods_category_id: commodityCategoryCode,
     efris_unit_of_measure: measureUnit,
     efris_tax_category_code: taxCategory,

@@ -185,6 +185,7 @@ function mappingNeedsSync(menu, mappings) {
     || String(menu.efris_commodity_category_code || menu.efris_goods_category_id || '') !== mappings.efris_commodity_category_code
     || String(menu.efris_measure_unit || menu.efris_unit_of_measure || '') !== mappings.efris_measure_unit
     || String(menu.efris_tax_category || menu.efris_tax_category_code || '') !== mappings.efris_tax_category
+    || String(menu.efris_goods_type_code || '') !== mappings.efris_goods_type_code
     || Number(menu.efris_tax_rate) !== mappings.efris_tax_rate;
 }
 
@@ -199,10 +200,11 @@ async function storeMenuEfrisMappings(menuId, mappings, synced = false) {
          efris_tax_category = $4,
          efris_tax_category_code = $4,
          efris_tax_rate = $5,
-         efris_synced = $6,
-         efris_synced_at = CASE WHEN $6 THEN COALESCE(efris_synced_at, NOW()) ELSE NULL END,
+         efris_goods_type_code = $6,
+         efris_synced = $7,
+         efris_synced_at = CASE WHEN $7 THEN COALESCE(efris_synced_at, NOW()) ELSE NULL END,
          updated_at = NOW()
-     WHERE id = $7
+     WHERE id = $8
      RETURNING *`,
     [
       mappings.efris_goods_code,
@@ -210,6 +212,7 @@ async function storeMenuEfrisMappings(menuId, mappings, synced = false) {
       mappings.efris_measure_unit,
       mappings.efris_tax_category,
       mappings.efris_tax_rate,
+      mappings.efris_goods_type_code,
       synced,
       menuId,
     ],

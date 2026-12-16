@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS menus (
   efris_commodity_category_code TEXT,
   efris_measure_unit TEXT,
   efris_tax_category TEXT,
+  efris_goods_type_code TEXT NOT NULL DEFAULT '101',
   efris_synced BOOLEAN NOT NULL DEFAULT false,
   efris_synced_at TIMESTAMPTZ,
   created_at  TIMESTAMPTZ DEFAULT NOW(),
@@ -103,6 +104,7 @@ ALTER TABLE public.menus
   ADD COLUMN IF NOT EXISTS efris_commodity_category_code TEXT,
   ADD COLUMN IF NOT EXISTS efris_measure_unit TEXT,
   ADD COLUMN IF NOT EXISTS efris_tax_category TEXT,
+  ADD COLUMN IF NOT EXISTS efris_goods_type_code TEXT NOT NULL DEFAULT '101',
   ADD COLUMN IF NOT EXISTS efris_synced BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;
 

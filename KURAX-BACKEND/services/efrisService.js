@@ -798,7 +798,7 @@ export function createEfrisService({
       stockPrewarning: '0',
       havePieceUnit: '102',
       haveOtherUnit: '102',
-      goodsTypeCode: '101',
+      goodsTypeCode: mappings.efris_goods_type_code,
     };
     if (!goods.goodsName) {
       throw new EfrisError(`Menu item "${menu.id || ''}" needs a name before EFRIS goods sync.`, {

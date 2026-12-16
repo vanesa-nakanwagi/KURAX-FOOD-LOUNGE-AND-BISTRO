@@ -20,6 +20,20 @@ import {
   eatTimestamp,
   extractFiscalMetadata,
 } from '../services/efrisService.js';
+import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
+
+test('EFRIS maps Barista station menu items as non-stock services', () => {
+  assert.equal(getEfrisMenuMappings({
+    id: 311,
+    name: 'Mint, Cucumber, Ginger',
+    station: 'Barista',
+  }).efris_goods_type_code, '102');
+  assert.equal(getEfrisMenuMappings({
+    id: 7,
+    name: 'Beef Burger',
+    station: 'Kitchen',
+  }).efris_goods_type_code, '101');
+});
 
 test('EFRIS global info uses the dedicated sandbox device and T101 fields', () => {
   const globalInfo = buildGlobalInfo('T101', {
@@ -400,8 +414,12 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
           isLeafNode: '101',
         }];
       } else if (interfaceCode === 'T130') {
-        if (t130Requests.length === 1) {
-          responseContent = [{ goodsCode: 'KURAX-ITEM-42', returnCode: '00', returnMessage: 'Success' }];
+        if ([1, 3].includes(t130Requests.length)) {
+          responseContent = [{
+            goodsCode: t130Requests.length === 1 ? 'KURAX-ITEM-42' : 'KURAX-ITEM-45',
+            returnCode: '00',
+            returnMessage: 'Success',
+          }];
         } else {
           returnCode = '45';
           returnMessage = 'Partial failure!';
@@ -482,6 +500,19 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
     efris_tax_category: '01',
     efris_tax_rate: 0.18,
   }), /Invalid commodity category code/);
+  const baristaSync = await service.syncMenuItem({
+    id: 45,
+    name: 'Mint, Cucumber, Ginger',
+    station: 'Barista',
+    category: 'Drinks',
+    price: 20000,
+    efris_goods_code: 'KURAX-ITEM-45',
+    efris_commodity_category_code: '50202306',
+    efris_measure_unit: '101',
+    efris_tax_category: '01',
+    efris_tax_rate: 0.18,
+  });
+  assert.equal(baristaSync.synced, true);
   const fiscal = await service.fiscalizeOrder({
     id: 44,
     is_paid: true,
@@ -505,7 +536,8 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
   assert.equal(fiscal.qrCode, 'https://efristest.ura.go.ug/verify/TEST-FDN-123');
   assert.equal(t104Count, 2);
   assert.deepEqual(interfaceCodes, [
-    'T104', 'T103', 'T131', 'T123', 'T127', 'T130', 'T127', 'T130', 'T109', 'T104', 'T109',
+    'T104', 'T103', 'T131', 'T123', 'T127', 'T130', 'T127', 'T130',
+    'T127', 'T130', 'T109', 'T104', 'T109',
   ]);
 
   for (const request of [t103Request, ...t131Requests, ...t130Requests, ...t109Requests]) {
@@ -524,6 +556,8 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
   };
   const goodsContent = decryptRequestContent(t130Requests[0], aesKeys[0]);
   const [goods] = JSON.parse(goodsContent.toString('utf8'));
+  const baristaGoodsContent = decryptRequestContent(t130Requests[2], aesKeys[0]);
+  const [baristaGoods] = JSON.parse(baristaGoodsContent.toString('utf8'));
   const stockInContent = JSON.parse(decryptRequestContent(t131Requests[0], aesKeys[0]));
   assert.equal(stockInContent.goodsStockIn.operationType, '101');
   assert.equal(stockInContent.goodsStockIn.stockInType, '102');
@@ -541,6 +575,8 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
     originalQuantity: '',
   });
   assert.equal(goods.goodsCode, 'KURAX-ITEM-42');
+  assert.equal(baristaGoods.goodsCode, 'KURAX-ITEM-45');
+  assert.equal(baristaGoods.goodsTypeCode, '102');
   assert.equal(goods.measureUnit, '101');
   assert.equal(goods.commodityCategoryId, '90101501');
   assert.equal(goods.currency, '101');
