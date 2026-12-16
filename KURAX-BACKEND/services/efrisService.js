@@ -252,7 +252,7 @@ export function buildPaidOrderItems(sourceOrders, paymentMethod, expectedTotal) 
   return items;
 }
 
-function eligibleItems(orderItems) {
+function eligibleItems(orderItems, { includePaymentMode = true } = {}) {
   if (!Array.isArray(orderItems)) {
     throw new EfrisError('Cannot fiscalize order: order items are not a list.', {
       statusCode: 400,
@@ -320,7 +320,9 @@ function eligibleItems(orderItems) {
       goodsCode: String(
         item.efris_goods_code || item.goodsCode || item.menu_item_id || item.id || item.name || `KURAX-${index + 1}`,
       ),
-      paymentMode: paymentMode(item.payment_method || item.paymentMethod),
+      paymentMode: includePaymentMode
+        ? paymentMode(item.payment_method || item.paymentMethod)
+        : null,
     });
   }
 
@@ -346,7 +348,9 @@ export function buildT109Payload(order, taxpayer, { env = process.env, now = new
       ...item,
       payment_method: item?.payment_method || item?.paymentMethod || order.payment_method,
     }));
-  const lines = eligibleItems(items);
+  const hasExplicitPaymentLines = Array.isArray(order.efris_payment_lines)
+    && order.efris_payment_lines.length > 0;
+  const lines = eligibleItems(items, { includePaymentMode: !hasExplicitPaymentLines });
   const groupedTax = new Map();
   const groupedPayments = new Map();
   for (const line of lines) {
@@ -363,14 +367,40 @@ export function buildT109Payload(order, taxpayer, { env = process.env, now = new
     taxGroup.grossAmount += line.gross;
     groupedTax.set(taxKey, taxGroup);
 
-    const paymentGroup = groupedPayments.get(line.paymentMode) || { amount: 0, orderNumber: String(line.orderNumber) };
-    paymentGroup.amount += line.gross;
-    groupedPayments.set(line.paymentMode, paymentGroup);
+    if (line.paymentMode) {
+      const paymentGroup = groupedPayments.get(line.paymentMode) || { amount: 0, orderNumber: String(line.orderNumber) };
+      paymentGroup.amount += line.gross;
+      groupedPayments.set(line.paymentMode, paymentGroup);
+    }
   }
 
   const netAmount = lines.reduce((total, line) => total + line.net, 0);
   const taxAmount = lines.reduce((total, line) => total + line.tax, 0);
   const grossAmount = lines.reduce((total, line) => total + line.gross, 0);
+  if (hasExplicitPaymentLines) {
+    groupedPayments.clear();
+    let paymentTotal = 0;
+    for (const payment of order.efris_payment_lines) {
+      const amount = Number(payment.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new EfrisError('Cashier split payment lines must contain positive amounts.', {
+          statusCode: 400,
+          code: 'EFRIS_INVALID_PAYMENT_LINES',
+        });
+      }
+      const mode = paymentMode(payment.method);
+      const paymentGroup = groupedPayments.get(mode) || { amount: 0, orderNumber: '0' };
+      paymentGroup.amount += amount;
+      groupedPayments.set(mode, paymentGroup);
+      paymentTotal += amount;
+    }
+    if (Math.abs(paymentTotal - grossAmount) > 0.01) {
+      throw new EfrisError(
+        `Cashier split payment total ${paymentTotal.toFixed(2)} does not match goods total ${grossAmount.toFixed(2)}.`,
+        { statusCode: 409, code: 'EFRIS_PAYMENT_TOTAL_MISMATCH' },
+      );
+    }
+  }
   const referenceNo = `KURAX-NEW-${order.id}`;
   const taxpayerInfo = taxpayer?.taxpayer || taxpayer || {};
   const taxpayerBranch = taxpayer?.taxpayerBranch || {};

@@ -190,6 +190,44 @@ test('cashier payment fiscalization recovers only paid source items and checks t
   );
 });
 
+test('T109 groups cashier split tenders into one payment breakdown matching the full sale', () => {
+  const order = {
+    id: 48,
+    payment_method: 'Split',
+    efris_payment_lines: [
+      { method: 'Cash', amount: 20000 },
+      { method: 'Card', amount: 10000 },
+      { method: 'Cash', amount: 5000 },
+    ],
+    items: [{
+      name: 'Paid dish',
+      quantity: 1,
+      price: 35000,
+      efris_goods_code: 'KURAX-ITEM-48',
+      efris_commodity_category_code: '90101501',
+      efris_measure_unit: '101',
+      efris_tax_category: '01',
+      efris_tax_rate: 0.18,
+    }],
+  };
+  const payload = buildT109Payload(order, {});
+  assert.deepEqual(payload.payWay.map((payment) => ({
+    paymentMode: payment.paymentMode,
+    paymentAmount: payment.paymentAmount,
+  })), [
+    { paymentMode: '102', paymentAmount: '25000.00' },
+    { paymentMode: '106', paymentAmount: '10000.00' },
+  ]);
+  assert.equal(payload.summary.grossAmount, '35000.00');
+  assert.throws(
+    () => buildT109Payload({
+      ...order,
+      efris_payment_lines: [{ method: 'Cash', amount: 10000 }],
+    }, {}),
+    (error) => error.code === 'EFRIS_PAYMENT_TOTAL_MISMATCH',
+  );
+});
+
 test('EFRIS service refuses production endpoints and disabled mode', async () => {
   const disabled = createEfrisService({
     env: {

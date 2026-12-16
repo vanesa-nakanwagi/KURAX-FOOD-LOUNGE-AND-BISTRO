@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import pool from "../db.js";
 import { updateDailySummary } from '../helpers/summaryHelper.js';
 import { consumeSoldOrderItems } from '../helpers/recipeConsumption.js';
@@ -425,6 +426,8 @@ async function confirmSplitCashierPayment({
   const client = await pool.connect();
   let orderIds = [];
   let createdOrderIds = [];
+  const efrisPaymentGroupId = randomUUID();
+  const fiscalItems = [];
   let tableName = 'WALK-IN';
   let requestedBy = 'Cashier';
   let amountDue;
@@ -502,9 +505,9 @@ async function confirmSplitCashierPayment({
         `INSERT INTO public.orders
            (original_order_ids, table_name, payment_method, total, status,
             staff_name, staff_id, payment_confirmed, paid_at, transaction_id,
-            is_archived, created_at, date, business_date)
+            is_archived, created_at, date, business_date, efris_payment_group_id)
          VALUES ($1::jsonb, $2, $3, $4, 'Paid', $5, $6, true, NOW(), $7,
-                 false, NOW(), $8::date, $8::date)
+                 false, NOW(), $8::date, $8::date, $9)
          RETURNING id`,
         [
           JSON.stringify(orderIds),
@@ -515,6 +518,7 @@ async function confirmSplitCashierPayment({
           queue.staff_id || null,
           payment.transaction_id,
           businessDate,
+          efrisPaymentGroupId,
         ]
       );
       const createdOrderId = Number(orderResult.rows[0].id);
@@ -583,7 +587,7 @@ async function confirmSplitCashierPayment({
           nextItem._rowPaid = activeUnits.length > 0 && activeUnits.every((unit) => unit?.paid === true);
           nextItem.paidAmount = getOrderItemPaidAmount(nextItem);
           const unitGrossAmount = getOrderItemOriginalAmount(effectiveItem) / states.length;
-          unitPaidItems.push({
+          const paidUnitItem = {
             ...effectiveItem,
             quantity: 1,
             price: unitGrossAmount,
@@ -602,13 +606,19 @@ async function confirmSplitCashierPayment({
             payment_confirmed: true,
             payment_method: 'Split',
             paymentRequested: false,
-          });
+          };
+          unitPaidItems.push(paidUnitItem);
+          fiscalItems.push(paidUnitItem);
           updated = true;
           return nextItem;
         }
 
         if (selected && queue.is_item === true) {
           if (effectiveItem._rowPaid !== true && getOrderItemPayableAmount(effectiveItem) > 0) {
+            const paidAmount = Math.max(
+              0,
+              getOrderItemPayableAmount(effectiveItem) - getOrderItemPaidAmount(effectiveItem)
+            );
             nextItem._rowPaid = true;
             nextItem.paidAmount = getOrderItemPayableAmount(effectiveItem);
             nextItem.paid_at = new Date().toISOString();
@@ -616,6 +626,14 @@ async function confirmSplitCashierPayment({
             nextItem.payment_method = 'Split';
             nextItem.transaction_id = null;
             updated = true;
+            if (paidAmount > 0) {
+              fiscalItems.push({
+                ...nextItem,
+                payableAmount: paidAmount,
+                paidAmount,
+                payment_method: 'Split',
+              });
+            }
           }
           if (item.paymentRequested === true) {
             nextItem.paymentRequested = false;
@@ -640,7 +658,7 @@ async function confirmSplitCashierPayment({
               transactionId: null,
             };
             const unitGrossAmount = getOrderItemOriginalAmount(effectiveItem) / states.length;
-            unitPaidItems.push({
+            const paidUnitItem = {
               ...effectiveItem,
               quantity: 1,
               price: unitGrossAmount,
@@ -658,7 +676,9 @@ async function confirmSplitCashierPayment({
               paid_at: new Date().toISOString(),
               payment_confirmed: true,
               payment_method: 'Split',
-            });
+            };
+            unitPaidItems.push(paidUnitItem);
+            fiscalItems.push(paidUnitItem);
             updated = true;
           });
           nextItem.unitStates = states;
@@ -671,6 +691,10 @@ async function confirmSplitCashierPayment({
           && item.status !== 'VOIDED'
           && item.voidProcessed !== true
           && !String(item.payment_method || '').toUpperCase().includes('CREDIT')) {
+          const paidAmount = Math.max(
+            0,
+            getOrderItemPayableAmount(effectiveItem) - getOrderItemPaidAmount(effectiveItem)
+          );
           nextItem._rowPaid = true;
           nextItem.paidAmount = getOrderItemPayableAmount(effectiveItem);
           nextItem.paid_at = new Date().toISOString();
@@ -678,6 +702,14 @@ async function confirmSplitCashierPayment({
           nextItem.payment_method = 'Split';
           nextItem.transaction_id = null;
           updated = true;
+          if (paidAmount > 0) {
+            fiscalItems.push({
+              ...nextItem,
+              payableAmount: paidAmount,
+              paidAmount,
+              payment_method: 'Split',
+            });
+          }
         }
 
         if (item.paymentRequested === true) {
@@ -701,6 +733,17 @@ async function confirmSplitCashierPayment({
         queryable: client,
       });
     }
+
+    const fiscalTotal = fiscalItems.reduce((sum, item) => sum + Number(item.payableAmount || 0), 0);
+    if (fiscalItems.length === 0 || Math.abs(fiscalTotal - amountDue) > 0.01) {
+      throw new Error(
+        `Cashier split fiscal items (${fiscalTotal.toFixed(2)}) do not match the amount paid (${Number(amountDue).toFixed(2)}).`
+      );
+    }
+    await client.query(
+      `UPDATE public.orders SET efris_fiscal_items = $1::jsonb WHERE id = $2`,
+      [JSON.stringify(fiscalItems), createdOrderIds[0]]
+    );
 
     for (const orderId of orderIds) {
       const result = await client.query('SELECT items FROM public.orders WHERE id = $1', [orderId]);

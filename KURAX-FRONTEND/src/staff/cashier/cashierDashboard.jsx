@@ -775,12 +775,15 @@ export default function CashierDashboard() {
           })),
         ];
         const confirmedAmount = Number(result.amount ?? cashierAmountDue);
-        const fiscalIds = [
-          ...(Array.isArray(result.new_order_ids) ? result.new_order_ids : []),
-          result.new_order_id,
-          result.orderId,
-          result.order_id,
-        ].filter((id) => Number.isInteger(Number(id)) && Number(id) > 0);
+        const fiscalIds = result.split
+          ? [result.new_order_ids?.[0]]
+            .filter((id) => Number.isInteger(Number(id)) && Number(id) > 0)
+          : [
+            ...(Array.isArray(result.new_order_ids) ? result.new_order_ids : []),
+            result.new_order_id,
+            result.orderId,
+            result.order_id,
+          ].filter((id) => Number.isInteger(Number(id)) && Number(id) > 0);
         setConfirmedReceipt({
           reference: order.public_order_ref || `POS-${result.new_order_id || order.id}`,
           date: new Date().toISOString(),

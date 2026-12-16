@@ -162,6 +162,7 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
 
       if (response.ok) {
         setOrders(prev => [data, ...prev]);
+        setIsCartOpen(false);
         setShowSuccess(true);
         setCart([]);
         setTableName("");

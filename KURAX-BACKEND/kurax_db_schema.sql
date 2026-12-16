@@ -272,7 +272,9 @@ ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS efris_tax_details JSONB,
   ADD COLUMN IF NOT EXISTS efris_status TEXT,
   ADD COLUMN IF NOT EXISTS efris_error TEXT,
-  ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;
+  ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS efris_payment_group_id UUID,
+  ADD COLUMN IF NOT EXISTS efris_fiscal_items JSONB;
 
 ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS special_bill_discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0;

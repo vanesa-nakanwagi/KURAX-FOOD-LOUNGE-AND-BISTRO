@@ -160,6 +160,7 @@ export default function NewOrder() {
 
     if (response.ok) {
       setOrders(prev => [data, ...prev]);
+      setIsCartOpen(false);
       setShowSuccess(true);
       
       // Clear specific storage and state

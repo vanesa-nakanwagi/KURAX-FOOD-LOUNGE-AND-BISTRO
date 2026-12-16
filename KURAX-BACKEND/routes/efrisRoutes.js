@@ -79,6 +79,32 @@ async function storeFiscalReceiptMetadata(orderId, metadata) {
   );
 }
 
+async function storeFiscalPaymentGroup(groupId, fiscal, metadata) {
+  await pool.query(
+    `UPDATE public.orders
+     SET efris_fdn = $1,
+         efris_verification_code = $2,
+         efris_qr_code = $3,
+         efris_business_tin = $4,
+         efris_business_address = $5,
+         efris_tax_details = $6::jsonb,
+         efris_status = 'fiscalized',
+         efris_error = NULL,
+         efris_synced_at = NOW(),
+         updated_at = NOW()
+     WHERE efris_payment_group_id = $7`,
+    [
+      fiscal.fdn,
+      fiscal.verificationCode,
+      fiscal.qrCode,
+      metadata.businessTin,
+      metadata.businessAddress,
+      JSON.stringify(metadata.taxDetails),
+      groupId,
+    ],
+  );
+}
+
 function parseOrderItems(items) {
   if (Array.isArray(items)) return items;
   if (typeof items !== 'string') return [];
@@ -266,6 +292,40 @@ export async function fiscalizePaidOrder(orderId) {
       code: 'ORDER_NOT_PAID',
     });
   }
+  const paymentGroupId = order.efris_payment_group_id || null;
+  const paymentGroupResult = paymentGroupId
+    ? await pool.query(
+      `SELECT id, payment_method, total, efris_status, efris_fdn,
+              efris_verification_code, efris_qr_code, efris_business_tin,
+              efris_business_address, efris_tax_details, efris_fiscal_items
+       FROM public.orders
+       WHERE efris_payment_group_id = $1
+       ORDER BY id`,
+      [paymentGroupId],
+    )
+    : { rows: [] };
+  const fiscalizedPayment = paymentGroupResult.rows.find((row) => (
+    row.efris_status === 'fiscalized' && row.efris_fdn
+  ));
+  if (fiscalizedPayment && paymentGroupId) {
+    const receiptMetadata = await getFiscalReceiptMetadata({
+      ...order,
+      ...fiscalizedPayment,
+      items: fiscalizedPayment.efris_fiscal_items || order.items,
+    });
+    await storeFiscalPaymentGroup(paymentGroupId, {
+      fdn: fiscalizedPayment.efris_fdn,
+      verificationCode: fiscalizedPayment.efris_verification_code,
+      qrCode: fiscalizedPayment.efris_qr_code,
+    }, receiptMetadata);
+    return {
+      fdn: fiscalizedPayment.efris_fdn,
+      verificationCode: fiscalizedPayment.efris_verification_code,
+      qrCode: fiscalizedPayment.efris_qr_code,
+      ...receiptMetadata,
+      alreadySynced: true,
+    };
+  }
   if (order.efris_status === 'fiscalized' && order.efris_fdn) {
     const receiptMetadata = await getFiscalReceiptMetadata(order);
     await storeFiscalReceiptMetadata(orderId, receiptMetadata);
@@ -280,32 +340,67 @@ export async function fiscalizePaidOrder(orderId) {
 
   
 
-  const claim = await pool.query(
-    `UPDATE public.orders
-     SET efris_status = 'pending', efris_error = NULL, updated_at = NOW()
-     WHERE id = $1
-       AND efris_status IS DISTINCT FROM 'fiscalized'
-       AND (
-         efris_status IS DISTINCT FROM 'pending'
-         OR updated_at < NOW() - INTERVAL '5 minutes'
-       )
-     RETURNING id`,
-    [orderId],
-  );
-  if (claim.rowCount === 0) {
-    const latest = await pool.query(
-      `SELECT efris_fdn, efris_verification_code, efris_qr_code,
-              efris_business_tin, efris_business_address, efris_tax_details, efris_status
-       FROM public.orders WHERE id = $1`,
+  const claim = paymentGroupId
+    ? await pool.query(
+      `UPDATE public.orders
+       SET efris_status = 'pending', efris_error = NULL, updated_at = NOW()
+       WHERE efris_payment_group_id = $1
+         AND efris_status IS DISTINCT FROM 'fiscalized'
+         AND (
+           efris_status IS DISTINCT FROM 'pending'
+           OR updated_at < NOW() - INTERVAL '5 minutes'
+         )
+       RETURNING id`,
+      [paymentGroupId],
+    )
+    : await pool.query(
+      `UPDATE public.orders
+       SET efris_status = 'pending', efris_error = NULL, updated_at = NOW()
+       WHERE id = $1
+         AND efris_status IS DISTINCT FROM 'fiscalized'
+         AND (
+           efris_status IS DISTINCT FROM 'pending'
+           OR updated_at < NOW() - INTERVAL '5 minutes'
+         )
+       RETURNING id`,
       [orderId],
     );
-    if (latest.rows[0]?.efris_status === 'fiscalized' && latest.rows[0]?.efris_fdn) {
-      const receiptMetadata = await getFiscalReceiptMetadata({ ...order, ...latest.rows[0] });
-      await storeFiscalReceiptMetadata(orderId, receiptMetadata);
+  if (claim.rowCount === 0) {
+    const latest = paymentGroupId
+      ? await pool.query(
+        `SELECT efris_fdn, efris_verification_code, efris_qr_code,
+                efris_business_tin, efris_business_address, efris_tax_details,
+                efris_fiscal_items, efris_status
+         FROM public.orders WHERE efris_payment_group_id = $1 ORDER BY id`,
+        [paymentGroupId],
+      )
+      : await pool.query(
+        `SELECT efris_fdn, efris_verification_code, efris_qr_code,
+                efris_business_tin, efris_business_address, efris_tax_details,
+                efris_status
+         FROM public.orders WHERE id = $1`,
+        [orderId],
+      );
+    const latestFiscalized = latest.rows.find((row) => row.efris_status === 'fiscalized' && row.efris_fdn);
+    if (latestFiscalized) {
+      const receiptMetadata = await getFiscalReceiptMetadata({
+        ...order,
+        ...latestFiscalized,
+        items: latestFiscalized.efris_fiscal_items || order.items,
+      });
+      if (paymentGroupId) {
+        await storeFiscalPaymentGroup(paymentGroupId, {
+          fdn: latestFiscalized.efris_fdn,
+          verificationCode: latestFiscalized.efris_verification_code,
+          qrCode: latestFiscalized.efris_qr_code,
+        }, receiptMetadata);
+      } else {
+        await storeFiscalReceiptMetadata(orderId, receiptMetadata);
+      }
       return {
-        fdn: latest.rows[0].efris_fdn,
-        verificationCode: latest.rows[0].efris_verification_code,
-        qrCode: latest.rows[0].efris_qr_code,
+        fdn: latestFiscalized.efris_fdn,
+        verificationCode: latestFiscalized.efris_verification_code,
+        qrCode: latestFiscalized.efris_qr_code,
         ...receiptMetadata,
         alreadySynced: true,
       };
@@ -316,7 +411,12 @@ export async function fiscalizePaidOrder(orderId) {
     });
   }
   try {
-    let orderItems = parseOrderItems(order.items);
+    const storedFiscalItems = paymentGroupResult.rows.find((row) => (
+      Array.isArray(row.efris_fiscal_items) && row.efris_fiscal_items.length > 0
+    ))?.efris_fiscal_items;
+    let orderItems = paymentGroupId
+      ? parseOrderItems(storedFiscalItems || order.efris_fiscal_items || order.items)
+      : parseOrderItems(order.items);
     if (!orderItems.length && Array.isArray(order.original_order_ids) && order.original_order_ids.length) {
       const sourceOrderIds = [...new Set(order.original_order_ids
         .map(Number)
@@ -327,56 +427,80 @@ export async function fiscalizePaidOrder(orderId) {
           [sourceOrderIds],
         )
         : { rows: [] };
+      const expectedTotal = paymentGroupId
+        ? paymentGroupResult.rows.reduce((sum, row) => sum + Number(row.total || 0), 0)
+        : Number(order.total);
       orderItems = buildPaidOrderItems(
         sourceResult.rows.map((sourceOrder) => ({
           ...sourceOrder,
           items: parseOrderItems(sourceOrder.items),
         })),
         order.payment_method,
-        order.total,
+        expectedTotal,
       );
     }
     const items = await prepareOrderMenuItems(orderItems);
+    const efrisPaymentLines = paymentGroupId
+      ? paymentGroupResult.rows.map((row) => ({
+        method: row.payment_method,
+        amount: Number(row.total),
+      }))
+      : undefined;
     const fiscal = await efris.fiscalizeOrder({
       ...order,
       items,
+      efris_payment_lines: efrisPaymentLines,
     });
     const receiptMetadata = await getFiscalReceiptMetadata(order, fiscal.response);
-    await pool.query(
-      `UPDATE public.orders
-       SET efris_fdn = $1,
-           efris_verification_code = $2,
-           efris_qr_code = $3,
-           efris_business_tin = $4,
-           efris_business_address = $5,
-           efris_tax_details = $6::jsonb,
-           items = $7::jsonb,
-           efris_status = 'fiscalized',
-           efris_error = NULL,
-           efris_synced_at = NOW(),
-           updated_at = NOW()
-       WHERE id = $8`,
-      [
-        fiscal.fdn,
-        fiscal.verificationCode,
-        fiscal.qrCode,
-        receiptMetadata.businessTin,
-        receiptMetadata.businessAddress,
-        JSON.stringify(receiptMetadata.taxDetails),
-        JSON.stringify(items),
-        orderId,
-      ],
-    );
+    if (paymentGroupId) {
+      await storeFiscalPaymentGroup(paymentGroupId, fiscal, receiptMetadata);
+    } else {
+      await pool.query(
+        `UPDATE public.orders
+         SET efris_fdn = $1,
+             efris_verification_code = $2,
+             efris_qr_code = $3,
+             efris_business_tin = $4,
+             efris_business_address = $5,
+             efris_tax_details = $6::jsonb,
+             items = $7::jsonb,
+             efris_status = 'fiscalized',
+             efris_error = NULL,
+             efris_synced_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $8`,
+        [
+          fiscal.fdn,
+          fiscal.verificationCode,
+          fiscal.qrCode,
+          receiptMetadata.businessTin,
+          receiptMetadata.businessAddress,
+          JSON.stringify(receiptMetadata.taxDetails),
+          JSON.stringify(items),
+          orderId,
+        ],
+      );
+    }
     return { ...fiscal, ...receiptMetadata, alreadySynced: false };
   } catch (error) {
-    await pool.query(
-      `UPDATE public.orders
-       SET efris_status = 'failed',
-           efris_error = $1,
-           updated_at = NOW()
-       WHERE id = $2`,
-      [error.message || 'EFRIS fiscalization failed', orderId],
-    ).catch((databaseError) => {
+    const failureUpdate = paymentGroupId
+      ? pool.query(
+        `UPDATE public.orders
+         SET efris_status = 'failed',
+             efris_error = $1,
+             updated_at = NOW()
+         WHERE efris_payment_group_id = $2`,
+        [error.message || 'EFRIS fiscalization failed', paymentGroupId],
+      )
+      : pool.query(
+        `UPDATE public.orders
+         SET efris_status = 'failed',
+             efris_error = $1,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [error.message || 'EFRIS fiscalization failed', orderId],
+      );
+    await failureUpdate.catch((databaseError) => {
       console.error(`Could not record EFRIS failure for order ${orderId}:`, databaseError.message);
     });
     throw error;
