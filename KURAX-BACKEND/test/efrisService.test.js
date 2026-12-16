@@ -265,10 +265,19 @@ test('cashier payment fiscalization requires its own item snapshot', () => {
     original_order_ids: [7],
     items: [],
   }, itemSnapshot), itemSnapshot);
+  assert.equal(resolveFiscalizationItems({
+    original_order_ids: [7],
+    efris_fiscal_items: itemSnapshot,
+    items: [{ name: 'Previously paid item', payableAmount: 27000 }],
+  }), itemSnapshot);
+  assert.equal(resolveFiscalizationItems({
+    original_order_ids: [7],
+    items: itemSnapshot,
+  }), itemSnapshot);
   assert.throws(
     () => resolveFiscalizationItems({
       original_order_ids: [7],
-      items: [{ name: 'Previously paid kitchen item', payableAmount: 27000 }],
+      items: [],
     }),
     (error) => error.code === 'EFRIS_PAYMENT_ITEMS_MISSING',
   );

@@ -29,7 +29,7 @@ export class EfrisError extends Error {
 }
 
 export function resolveFiscalizationItems(order = {}, storedFiscalItems = null) {
-  const items = [storedFiscalItems, order.efris_fiscal_items]
+  const items = [storedFiscalItems, order.efris_fiscal_items, order.items]
     .find((candidate) => Array.isArray(candidate) && candidate.length > 0);
   if (items) return items;
   if (Array.isArray(order.original_order_ids) && order.original_order_ids.length > 0) {

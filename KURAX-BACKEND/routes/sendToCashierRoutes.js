@@ -2158,7 +2158,10 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     }
     if (confirmedItems.length > 0) {
       await pool.query(
-        `UPDATE public.orders SET items = $1::jsonb WHERE id = $2`,
+        `UPDATE public.orders
+         SET items = $1::jsonb,
+             efris_fiscal_items = $1::jsonb
+         WHERE id = $2`,
         [JSON.stringify(confirmedItems), newOrderId]
       );
     }
