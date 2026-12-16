@@ -33,6 +33,18 @@ test('EFRIS maps prepared items as hospitality services and only packaged drinks
     efris_measure_unit: '101',
     efris_commodity_category_code: '50202306',
   });
+
+  test('Minute Maid maps as a stock-tracked packaged beverage', () => {
+    const mappings = getEfrisMenuMappings({
+      id: 44,
+      name: 'MINUTE MAID',
+      category: 'Juices',
+      price: 5000,
+    });
+    assert.equal(mappings.efris_goods_type_code, '101');
+    assert.equal(mappings.efris_measure_unit, '101');
+    assert.equal(mappings.efris_commodity_category_code, '50202306');
+  });
   assert.equal(baristaMappings.efris_goods_code, 'KURAX-HOSP-311');
   assert.equal(baristaMappings.efris_goods_type_code, '102');
   assert.equal(baristaMappings.efris_commodity_category_code, '90101501');

@@ -1,10 +1,101 @@
 import {
   getOrderItemOriginalAmount,
   getOrderItemPaidAmount,
+  getOrderItemPayableAmount,
   getOrderItemUnitPayableAmount,
   getOrderItemUnitStates,
   roundMoney,
 } from './complimentaryItems.js';
+
+function moneyCents(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? Math.round(amount * 100) : null;
+}
+
+export function buildSafeLegacyFullPaymentSnapshot({
+  payment,
+  sourceOrders,
+  hasOtherPayments = false,
+} = {}) {
+  const sourceIds = Array.isArray(payment?.original_order_ids)
+    ? payment.original_order_ids.map(Number)
+    : [];
+  const paymentTotalCents = moneyCents(payment?.total);
+  const paymentMethod = String(payment?.payment_method || '').trim().toLowerCase();
+  if (!sourceIds.length || !Array.isArray(sourceOrders) || hasOtherPayments
+    || payment?.efris_payment_group_id || paymentMethod === 'split'
+    || paymentTotalCents == null || paymentTotalCents <= 0
+    || sourceOrders.length !== sourceIds.length) {
+    return null;
+  }
+
+  const sourceTotalCents = sourceOrders.reduce((total, order) => {
+    const orderTotalCents = moneyCents(order?.total);
+    return orderTotalCents == null ? null : total + orderTotalCents;
+  }, 0);
+  if (sourceTotalCents == null || sourceTotalCents !== paymentTotalCents) return null;
+
+  const itemSnapshot = [];
+  for (const order of sourceOrders) {
+    if (!Array.isArray(order?.items)) return null;
+    for (const [itemIndex, item] of order.items.entries()) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+      if (item.voidProcessed === true || String(item.status || '').toUpperCase() === 'VOIDED') continue;
+      if (item.creditRequested === true
+        || String(item.payment_method || '').toUpperCase().includes('CREDIT')
+        || item.complimentary === true
+        || Number(item.complimentaryWaivedAmount || 0) > 0) {
+        return null;
+      }
+
+      if (Array.isArray(item.unitStates)) {
+        const states = getOrderItemUnitStates(item);
+        const grossPerUnit = getOrderItemOriginalAmount(item) / states.length;
+        for (const [unitIndex, state] of states.entries()) {
+          if (state?.voidProcessed === true || state?.voidRequested === true) continue;
+          const unitAmount = getOrderItemUnitPayableAmount(item, unitIndex);
+          if (unitAmount <= 0) continue;
+          const paidAmount = Number(state?.paidAmount || 0);
+          if (paidAmount > 0 && moneyCents(paidAmount) !== moneyCents(unitAmount)) return null;
+          itemSnapshot.push({
+            ...item,
+            quantity: 1,
+            price: grossPerUnit,
+            originalUnitPrice: grossPerUnit,
+            originalLineAmount: grossPerUnit,
+            payableAmount: unitAmount,
+            paidAmount: unitAmount,
+            line_total: unitAmount,
+            unitStates: undefined,
+            _unitIndex: unitIndex,
+            _unitCount: states.length,
+            _orderItemIndex: itemIndex,
+          });
+        }
+        continue;
+      }
+
+      const payableAmount = getOrderItemPayableAmount(item);
+      if (payableAmount <= 0) continue;
+      const paidAmount = getOrderItemPaidAmount(item);
+      if (paidAmount > 0 && moneyCents(paidAmount) !== moneyCents(payableAmount)) return null;
+      itemSnapshot.push({
+        ...item,
+        payableAmount,
+        paidAmount: payableAmount,
+        line_total: payableAmount,
+      });
+    }
+  }
+
+  const snapshotTotalCents = itemSnapshot.reduce(
+    (total, item) => total + (moneyCents(item.payableAmount) || 0),
+    0,
+  );
+  return itemSnapshot.length > 0 && snapshotTotalCents === paymentTotalCents
+    ? itemSnapshot
+    : null;
+}
 
 export function resolveCashierQueueItem(queueItem, sourceOrders) {
   const itemName = String(queueItem?.name || '').trim().toLowerCase();

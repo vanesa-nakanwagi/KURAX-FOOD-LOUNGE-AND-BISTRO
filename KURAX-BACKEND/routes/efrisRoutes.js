@@ -3,6 +3,7 @@ import pool from '../db.js';
 import requireCashier from '../middleware/cashierAuth.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
+import { buildSafeLegacyFullPaymentSnapshot } from '../helpers/cashierFiscalItems.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
 import {
   buildComplimentaryPaymentItems,
@@ -15,6 +16,65 @@ import {
 const router = express.Router();
 const efris = createEfrisService();
 const DEFAULT_EFRIS_BUSINESS_ADDRESS = 'RUBAGA KAMPALA RUBAGA DIVISION NORTH RUBAGA DIVISION KASUBI';
+
+async function backfillLegacyFullPaymentSnapshot(order) {
+  const sourceIds = Array.isArray(order.original_order_ids)
+    ? [...new Set(order.original_order_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0))]
+    : [];
+  if (!sourceIds.length || order.efris_payment_group_id
+    || String(order.payment_method || '').trim().toLowerCase() === 'split') {
+    return null;
+  }
+
+  const sourceResult = await pool.query(
+    `SELECT id, total, items
+     FROM public.orders
+     WHERE id = ANY($1::int[])
+     ORDER BY id`,
+    [sourceIds],
+  );
+  if (sourceResult.rows.length !== sourceIds.length) return null;
+
+  const siblingPayment = await pool.query(
+    `SELECT id
+     FROM public.orders
+     WHERE id <> $1
+       AND COALESCE(original_order_ids, '[]'::jsonb) ?| $2::text[]
+     LIMIT 1`,
+    [order.id, sourceIds.map(String)],
+  );
+  if (siblingPayment.rowCount > 0) return null;
+
+  const sourceOrders = sourceResult.rows.map((source) => ({
+    ...source,
+    items: parseOrderItems(source.items),
+  }));
+  const itemSnapshot = buildSafeLegacyFullPaymentSnapshot({
+    payment: order,
+    sourceOrders,
+  });
+  if (!itemSnapshot) return null;
+
+  const saved = await pool.query(
+    `UPDATE public.orders
+     SET items = $1::jsonb,
+         efris_fiscal_items = $1::jsonb,
+         updated_at = NOW()
+     WHERE id = $2
+       AND (efris_fiscal_items IS NULL OR efris_fiscal_items = '[]'::jsonb)
+     RETURNING id`,
+    [JSON.stringify(itemSnapshot), order.id],
+  );
+  if (saved.rowCount === 0) {
+    const latest = await pool.query(
+      'SELECT efris_fiscal_items FROM public.orders WHERE id = $1',
+      [order.id],
+    );
+    const existing = parseOrderItems(latest.rows[0]?.efris_fiscal_items);
+    return existing.length ? existing : null;
+  }
+  return itemSnapshot;
+}
 
 async function getOrderTaxDetails(order) {
   const items = parseOrderItems(order.items);
@@ -577,9 +637,17 @@ export async function fiscalizePaidOrder(orderId) {
     });
   }
   try {
-    const storedFiscalItems = paymentGroupResult.rows.find((row) => (
+    let storedFiscalItems = paymentGroupResult.rows.find((row) => (
       Array.isArray(row.efris_fiscal_items) && row.efris_fiscal_items.length > 0
     ))?.efris_fiscal_items;
+    const hasPaymentItemSnapshot = [
+      storedFiscalItems,
+      order.efris_fiscal_items,
+      order.items,
+    ].some((items) => Array.isArray(items) && items.length > 0);
+    if (!paymentGroupId && !hasPaymentItemSnapshot) {
+      storedFiscalItems = await backfillLegacyFullPaymentSnapshot(order);
+    }
     const orderItems = parseOrderItems(resolveFiscalizationItems(order, storedFiscalItems));
     const items = await prepareOrderMenuItems(orderItems);
     const efrisPaymentLines = paymentGroupId

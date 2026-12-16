@@ -28,10 +28,11 @@ const quantity = positiveNumber(optionValue('quantity') || '100', 'Stock quantit
 const stockUnitPriceOption = optionValue('stock-unit-price');
 const expectedName = optionValue('expected-name');
 const execute = process.argv.includes('--execute');
+const stockOnly = process.argv.includes('--stock-only');
 
 if (!menuId || !/^\d+$/.test(menuId)) {
   throw new Error(
-    'Usage: node scripts/fiscalizeSandboxMenuItem.js <menu-id> --stock-unit-price=<test-value> [--expected-name="SKY BLUE DROP"] [--quantity=100] [--execute]',
+    'Usage: node scripts/fiscalizeSandboxMenuItem.js <menu-id> --stock-unit-price=<test-value> [--expected-name="MINUTE MAID"] [--quantity=100] [--stock-only] [--execute]',
   );
 }
 if (!stockUnitPriceOption) {
@@ -67,7 +68,8 @@ try {
     quantity,
     stockUnitPrice,
     salePrice: unitPrice,
-    willCreateTestInvoice: execute,
+    sendsT131: execute,
+    willCreateTestInvoice: execute && !stockOnly,
   };
 
   if (!execute) {
@@ -93,30 +95,38 @@ try {
       goodsCode: stockIn.goodsCode,
       quantity: stockIn.quantity,
     }));
-    const fiscal = await service.fiscalizeOrder({
-      id: `SANDBOX-MENU-${menu.id}-${Date.now()}`,
-      payment_method: 'Cash',
-      items: [{
-        ...menu,
-        ...mappings,
-        quantity: 1,
-        price: unitPrice,
-        total: unitPrice,
-      }],
-    });
-    if (!fiscal.fdn) {
-      throw new Error('EFRIS T109 completed without returning an FDN.');
+    if (!stockOnly) {
+      const fiscal = await service.fiscalizeOrder({
+        id: `SANDBOX-MENU-${menu.id}-${Date.now()}`,
+        payment_method: 'Cash',
+        items: [{
+          ...menu,
+          ...mappings,
+          quantity: 1,
+          price: unitPrice,
+          total: unitPrice,
+        }],
+      });
+      if (!fiscal.fdn) {
+        throw new Error('EFRIS T109 completed without returning an FDN.');
+      }
+      console.log(JSON.stringify({
+        ok: true,
+        plan,
+        stockIn: { stockedIn: stockIn.stockedIn, quantity: stockIn.quantity },
+        fiscalization: {
+          fdn: fiscal.fdn,
+          verificationCode: fiscal.verificationCode,
+          qrCode: fiscal.qrCode,
+        },
+      }, null, 2));
+    } else {
+      console.log(JSON.stringify({
+        ok: true,
+        plan,
+        stockIn: { stockedIn: stockIn.stockedIn, quantity: stockIn.quantity },
+      }, null, 2));
     }
-    console.log(JSON.stringify({
-      ok: true,
-      plan,
-      stockIn: { stockedIn: stockIn.stockedIn, quantity: stockIn.quantity },
-      fiscalization: {
-        fdn: fiscal.fdn,
-        verificationCode: fiscal.verificationCode,
-        qrCode: fiscal.qrCode,
-      },
-    }, null, 2));
   }
 } finally {
   await pool.end();

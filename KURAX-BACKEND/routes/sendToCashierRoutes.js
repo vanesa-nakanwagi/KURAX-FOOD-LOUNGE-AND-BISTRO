@@ -452,7 +452,12 @@ async function confirmSplitCashierPayment({
     }
     if (queue.status !== 'Pending') throw new Error('This request is no longer waiting for cashier processing.');
 
-    orderIds = parseOrderIds(queue.order_ids || []);
+    const queueItem = parseQueueItem(queue.item);
+    queue.item = queueItem;
+    orderIds = [...new Set([
+      ...parseOrderIds(queue.order_ids || []),
+      Number(queueItem?._orderId),
+    ].filter((orderId) => Number.isInteger(orderId) && orderId > 0))];
     tableName = queue.table_name || tableName;
     requestedBy = queue.requested_by || requestedBy;
     const discountResult = await client.query(
@@ -481,8 +486,19 @@ async function confirmSplitCashierPayment({
       throw new Error('A source order is no longer available.');
     }
 
-    const queueItem = parseQueueItem(queue.item);
-    queue.item = queueItem;
+    const selectedQueueItem = queue.is_item === true
+      ? resolveCashierQueueItem(queueItem, sourceOrders)
+      : null;
+    if (queue.is_item === true && !selectedQueueItem) {
+      throw new Error('The selected item could not be matched to one source item.');
+    }
+    if (selectedQueueItem) {
+      Object.assign(queueItem, {
+        _orderId: selectedQueueItem.orderId,
+        _orderItemIndex: selectedQueueItem.itemIndex,
+      });
+      queue.item = queueItem;
+    }
     const pourPricing = prepareCashierPourPricing({
       queue,
       sourceOrders,
@@ -561,9 +577,8 @@ async function confirmSplitCashierPayment({
           });
         }
         const selected = queue.is_item === true
-          && (queue.item?._orderId === undefined || Number(queue.item._orderId) === orderId)
-          && (queue.item?._orderItemIndex === undefined || Number(queue.item._orderItemIndex) === itemIndex)
-          && (!queue.item?.name || queue.item.name === item.name);
+          && selectedQueueItem?.orderId === orderId
+          && selectedQueueItem?.itemIndex === itemIndex;
         const nextItem = { ...effectiveItem };
 
         if (isUnitRequest && selected) {
@@ -746,8 +761,11 @@ async function confirmSplitCashierPayment({
       );
     }
     await client.query(
-      `UPDATE public.orders SET efris_fiscal_items = $1::jsonb WHERE id = $2`,
-      [JSON.stringify(fiscalItems), createdOrderIds[0]]
+      `UPDATE public.orders
+       SET items = $1::jsonb,
+           efris_fiscal_items = $1::jsonb
+       WHERE id = ANY($2::int[])`,
+      [JSON.stringify(fiscalItems), createdOrderIds]
     );
 
     for (const orderId of orderIds) {
@@ -1760,6 +1778,13 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
         error: 'The selected item could not be matched to one unpaid source item. Refresh the table and submit a new request.',
       });
     }
+    if (selectedQueueItem) {
+      q.item = {
+        ...q.item,
+        _orderId: selectedQueueItem.orderId,
+        _orderItemIndex: selectedQueueItem.itemIndex,
+      };
+    }
     let pourPricing;
     try {
       pourPricing = prepareCashierPourPricing({
@@ -1856,26 +1881,6 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       pourOverrides: pourPricing?.overrides,
       sourceOrders,
     });
-    await createSalesJournalEntry({
-      amount: amountDue,
-      paymentMethod,
-      revenueBreakdown,
-      description: `Cashier sale · ${q.table_name || 'WALK-IN'}`,
-      sourceTransaction: `cashier_queue:${id}`,
-      postedBy: confirmed_by || 'Cashier',
-      postedByStaffId: req.cashier.id,
-      entryDate: req.businessDate,
-    });
-
-    await pool.query(
-      `UPDATE cashier_queue
-       SET status = 'Confirmed', amount = $7, method = $2, payment_details = $3::jsonb,
-           confirmed_by = $1, confirmed_by_staff_id = $4, confirmed_at = NOW(), transaction_id = $5,
-           business_date = $6::date
-       WHERE id = $8`,
-      [confirmed_by || "Cashier", paymentMethod, JSON.stringify(payments), req.cashier.id, transactionId || null, req.businessDate, amountDue, id]
-    );
-
     let waiterName = null;
     if (q.order_ids && q.order_ids.length) {
       waiterName = await getStaffNameFromOrderIds(q.order_ids, q.requested_by || null);
@@ -1883,20 +1888,6 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     if (!waiterName) waiterName = q.requested_by || null;
 
     console.log(`👤 Waiter name resolved: "${waiterName}" for new paid order`);
-
-    // ── 1. Create a new order for the confirmed payment amount ───────────────
-    const newOrderRes = await pool.query(
-      `INSERT INTO orders
-         (table_name, payment_method, total, status, is_paid, payment_confirmed,
-          staff_name, staff_id, original_order_ids, transaction_id,
-          paid_at, created_at, updated_at, sent_to_cashier, is_archived, date, business_date)
-       VALUES ($1, $2, $3, 'Paid', true, true, $4, $5, $6::jsonb, $7,
-               NOW(), NOW(), NOW(), false, false, $8::date, $8::date)
-       RETURNING id`,
-      [q.table_name, orderPaymentMethod, amountDue, waiterName, q.staff_id || null, JSON.stringify(sourceOrderIds), transactionId || null, req.businessDate]
-    );
-    const newOrderId = newOrderRes.rows[0].id;
-    console.log(`✅ Created paid order #${newOrderId} for UGX ${amountDue} via ${orderPaymentMethod}, staff_name="${waiterName}"`);
 
     // ── 2. Stamp _rowPaid on confirmed items in original orders ─────────────
     // MUST happen before the archive check so the check sees up-to-date items.
@@ -2262,15 +2253,55 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
         paymentRequested: false,
       });
     }
-    if (confirmedItems.length > 0) {
-      await pool.query(
-        `UPDATE public.orders
-         SET items = $1::jsonb,
-             efris_fiscal_items = $1::jsonb
-         WHERE id = $2`,
-        [JSON.stringify(confirmedItems), newOrderId]
-      );
+    if (confirmedItems.length === 0) {
+      return res.status(409).json({
+        error: 'No payment-specific item snapshot could be built. The payment was not recorded; refresh the table and submit a new request.',
+      });
     }
+
+    const itemSnapshot = JSON.stringify(confirmedItems);
+    const newOrderRes = await pool.query(
+      `INSERT INTO public.orders
+         (table_name, items, efris_fiscal_items, payment_method, total, status,
+          is_paid, payment_confirmed, staff_name, staff_id, original_order_ids,
+          transaction_id, paid_at, created_at, updated_at, sent_to_cashier,
+          is_archived, date, business_date)
+       VALUES ($1, $2::jsonb, $2::jsonb, $3, $4, 'Paid', true, true, $5, $6,
+               $7::jsonb, $8, NOW(), NOW(), NOW(), false, false, $9::date, $9::date)
+       RETURNING id`,
+      [
+        q.table_name,
+        itemSnapshot,
+        orderPaymentMethod,
+        amountDue,
+        waiterName,
+        q.staff_id || null,
+        JSON.stringify(sourceOrderIds),
+        transactionId || null,
+        req.businessDate,
+      ],
+    );
+    const newOrderId = newOrderRes.rows[0].id;
+    console.log(`✅ Created paid order #${newOrderId} for UGX ${amountDue} via ${orderPaymentMethod}, staff_name="${waiterName}"`);
+
+    await pool.query(
+      `UPDATE cashier_queue
+       SET status = 'Confirmed', amount = $7, method = $2, payment_details = $3::jsonb,
+           confirmed_by = $1, confirmed_by_staff_id = $4, confirmed_at = NOW(), transaction_id = $5,
+           business_date = $6::date
+       WHERE id = $8`,
+      [confirmed_by || "Cashier", paymentMethod, JSON.stringify(payments), req.cashier.id, transactionId || null, req.businessDate, amountDue, id],
+    );
+    await createSalesJournalEntry({
+      amount: amountDue,
+      paymentMethod,
+      revenueBreakdown,
+      description: `Cashier sale · ${q.table_name || 'WALK-IN'}`,
+      sourceTransaction: `cashier_queue:${id}`,
+      postedBy: confirmed_by || 'Cashier',
+      postedByStaffId: req.cashier.id,
+      entryDate: req.businessDate,
+    });
 
     // ── 3. Archive original orders where all non-credit items are now paid ───
     // Runs AFTER Step 2 so items reflect the just-confirmed payments.

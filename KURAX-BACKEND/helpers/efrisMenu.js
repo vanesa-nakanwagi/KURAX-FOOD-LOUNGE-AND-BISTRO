@@ -10,7 +10,10 @@ function normalizeTaxRate(value, label) {
 function isDrink(menu) {
   const category = String(menu.category || '').trim().toLowerCase();
   const station = String(menu.station || '').trim().toLowerCase();
-  return category.includes('drink') || ['bar', 'barman', 'barista'].includes(station);
+  const product = `${menu.name || ''} ${menu.description || ''}`.toLowerCase();
+  return category.includes('drink')
+    || ['bar', 'barman', 'barista'].includes(station)
+    || /\bminute\s+maid\b/.test(product);
 }
 
 function isBaristaItem(menu) {
@@ -20,7 +23,7 @@ function isBaristaItem(menu) {
 }
 
 function isPrepackagedDrink(menu) {
-  if (!isDrink(menu) || isBaristaItem(menu)) return false;
+  if (isBaristaItem(menu)) return false;
   const isPouredServing = Boolean(menu.shot_inventory_item_id || menu.wine_inventory_item_id)
     || Number(menu.shot_volume_ml) > 0
     || Number(menu.wine_glass_volume_ml) > 0;
@@ -29,6 +32,9 @@ function isPrepackagedDrink(menu) {
   const name = String(menu.name || '').trim().toLowerCase();
   const description = String(menu.description || '').trim().toLowerCase();
   const product = `${name} ${description}`;
+  if (/\bminute\s+maid\b/.test(product)) return true;
+  if (!isDrink(menu)) return false;
+
   const bottleVolume = Number(menu.bottle_volume_ml);
   if (Number.isFinite(bottleVolume) && bottleVolume > 0) return true;
   if (/\b(?:bottled?|canned?|can|pack|carton)\b|\b\d+(?:\.\d+)?\s?(?:ml|cl|l)\b/.test(product)) {

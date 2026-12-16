@@ -5,6 +5,7 @@ import {
   normalizeCashierPaymentLines,
 } from '../helpers/cashierPayments.js';
 import {
+  buildSafeLegacyFullPaymentSnapshot,
   buildCashierItemFiscalSnapshot,
   resolveCashierQueueItem,
   settleCashierItemUnitsForFiscalization,
@@ -101,6 +102,46 @@ test('whole-item cashier confirmation snapshots only unpaid, non-voided units', 
       paymentRequested: false,
     });
     assert.ok(Number.isFinite(Date.parse(snapshot.paid_at)));
+  });
+
+  test('allows legacy snapshot backfill only for one full, non-split payment', () => {
+    const payment = {
+      original_order_ids: [17],
+      payment_method: 'cash',
+      total: 30000,
+    };
+    const sourceOrders = [{
+      id: 17,
+      total: 30000,
+      items: [
+        { name: 'Tusker Cider', quantity: 2, price: 10000 },
+        { name: 'Minute Maid', quantity: 1, price: 10000 },
+      ],
+    }];
+
+    const snapshot = buildSafeLegacyFullPaymentSnapshot({ payment, sourceOrders });
+    assert.equal(snapshot.length, 2);
+    assert.equal(snapshot.reduce((total, item) => total + item.payableAmount, 0), 30000);
+    assert.equal(buildSafeLegacyFullPaymentSnapshot({
+      payment: { ...payment, payment_method: 'split' },
+      sourceOrders,
+    }), null);
+    assert.equal(buildSafeLegacyFullPaymentSnapshot({
+      payment,
+      sourceOrders,
+      hasOtherPayments: true,
+    }), null);
+    assert.equal(buildSafeLegacyFullPaymentSnapshot({
+      payment: { ...payment, total: 20000 },
+      sourceOrders,
+    }), null);
+    assert.equal(buildSafeLegacyFullPaymentSnapshot({
+      payment,
+      sourceOrders: [{
+        ...sourceOrders[0],
+        items: [{ name: 'Tusker Cider', quantity: 2, price: 10000, paidAmount: 5000 }],
+      }],
+    }), null);
   });
 
   assert.equal(result.fiscalItems.length, 1);
