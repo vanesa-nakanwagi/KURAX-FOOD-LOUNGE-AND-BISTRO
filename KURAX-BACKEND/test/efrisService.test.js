@@ -13,12 +13,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   buildComplimentaryPaymentItems,
-  buildPaidOrderItems,
   buildGlobalInfo,
   buildT109Payload,
   createEfrisService,
   eatTimestamp,
   extractFiscalMetadata,
+  resolveFiscalizationItems,
 } from '../services/efrisService.js';
 import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
 
@@ -259,32 +259,18 @@ test('T109 refuses menu lines without explicit URA tax mappings', () => {
   assert.throws(() => buildT109Payload({ id: 44, items: null }, {}), /items are not a list/i);
 });
 
-test('cashier payment fiscalization recovers only paid source items and checks the payment total', () => {
-  const items = buildPaidOrderItems([
-    {
-      id: 7,
-      items: [
-        {
-          name: 'Paid dish',
-          quantity: 1,
-          price: 25000,
-          paidAmount: 25000,
-          _rowPaid: true,
-          payment_method: 'Split',
-        },
-        { name: 'Unpaid dish', quantity: 1, price: 10000, _rowPaid: false },
-        { name: 'Voided dish', quantity: 1, price: 5000, _rowPaid: true, voidProcessed: true },
-      ],
-    },
-  ], 'Card', 25000);
-
-  assert.equal(items.length, 1);
-  assert.equal(items[0].name, 'Paid dish');
-  assert.equal(items[0].payment_method, 'Card');
-  assert.equal(items[0].payableAmount, 25000);
+test('cashier payment fiscalization requires its own item snapshot', () => {
+  const itemSnapshot = [{ name: 'Bar item', quantity: 1, payableAmount: 25000 }];
+  assert.equal(resolveFiscalizationItems({
+    original_order_ids: [7],
+    items: [],
+  }, itemSnapshot), itemSnapshot);
   assert.throws(
-    () => buildPaidOrderItems([{ items: [{ name: 'Paid dish', _rowPaid: true, price: 25000 }] }], 'Card', 10000),
-    (error) => error.code === 'EFRIS_ORDER_ITEM_TOTAL_MISMATCH',
+    () => resolveFiscalizationItems({
+      original_order_ids: [7],
+      items: [{ name: 'Previously paid kitchen item', payableAmount: 27000 }],
+    }),
+    (error) => error.code === 'EFRIS_PAYMENT_ITEMS_MISSING',
   );
 });
 

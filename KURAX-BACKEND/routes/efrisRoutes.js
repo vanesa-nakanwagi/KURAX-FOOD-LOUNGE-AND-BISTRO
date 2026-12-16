@@ -5,11 +5,11 @@ import { readSessionToken } from '../middleware/sessionTokens.js';
 import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
 import {
-  buildPaidOrderItems,
   buildComplimentaryPaymentItems,
   buildT109Payload,
   createEfrisService,
   EfrisError,
+  resolveFiscalizationItems,
 } from '../services/efrisService.js';
 
 const router = express.Router();
@@ -580,31 +580,7 @@ export async function fiscalizePaidOrder(orderId) {
     const storedFiscalItems = paymentGroupResult.rows.find((row) => (
       Array.isArray(row.efris_fiscal_items) && row.efris_fiscal_items.length > 0
     ))?.efris_fiscal_items;
-    let orderItems = paymentGroupId
-      ? parseOrderItems(storedFiscalItems || order.efris_fiscal_items || order.items)
-      : parseOrderItems(order.items);
-    if (!orderItems.length && Array.isArray(order.original_order_ids) && order.original_order_ids.length) {
-      const sourceOrderIds = [...new Set(order.original_order_ids
-        .map(Number)
-        .filter((id) => Number.isInteger(id) && id > 0))];
-      const sourceResult = sourceOrderIds.length
-        ? await pool.query(
-          `SELECT id, items FROM public.orders WHERE id = ANY($1::int[]) ORDER BY id`,
-          [sourceOrderIds],
-        )
-        : { rows: [] };
-      const expectedTotal = paymentGroupId
-        ? paymentGroupResult.rows.reduce((sum, row) => sum + Number(row.total || 0), 0)
-        : Number(order.total);
-      orderItems = buildPaidOrderItems(
-        sourceResult.rows.map((sourceOrder) => ({
-          ...sourceOrder,
-          items: parseOrderItems(sourceOrder.items),
-        })),
-        order.payment_method,
-        expectedTotal,
-      );
-    }
+    const orderItems = parseOrderItems(resolveFiscalizationItems(order, storedFiscalItems));
     const items = await prepareOrderMenuItems(orderItems);
     const efrisPaymentLines = paymentGroupId
       ? paymentGroupResult.rows.map((row) => ({

@@ -28,6 +28,19 @@ export class EfrisError extends Error {
   }
 }
 
+export function resolveFiscalizationItems(order = {}, storedFiscalItems = null) {
+  const items = [storedFiscalItems, order.efris_fiscal_items]
+    .find((candidate) => Array.isArray(candidate) && candidate.length > 0);
+  if (items) return items;
+  if (Array.isArray(order.original_order_ids) && order.original_order_ids.length > 0) {
+    throw new EfrisError(
+      'This cashier payment has no payment-specific item snapshot. Reconcile the payment before retrying; source-order items cannot be safely reused.',
+      { statusCode: 409, code: 'EFRIS_PAYMENT_ITEMS_MISSING' },
+    );
+  }
+  return order.items;
+}
+
 export function eatTimestamp(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Kampala',
@@ -200,60 +213,6 @@ function paymentMode(method) {
     statusCode: 400,
     code: 'EFRIS_UNSUPPORTED_PAYMENT_METHOD',
   });
-}
-
-export function buildPaidOrderItems(sourceOrders, paymentMethod, expectedTotal) {
-  const items = [];
-  for (const order of sourceOrders) {
-    const sourceItems = Array.isArray(order.items) ? order.items : [];
-    for (const item of sourceItems) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)
-        || item.voidProcessed === true || item.status === 'VOIDED' || item.complimentary === true) {
-        continue;
-      }
-
-      const unitStates = Array.isArray(item.unitStates) ? item.unitStates : null;
-      if (unitStates) {
-        const unitGross = Number(item.price ?? item.unitPrice ?? item.unit_price) * Number(item.quantity || 1)
-          / Math.max(unitStates.length, 1);
-        for (const state of unitStates) {
-          if (state?.paid !== true || state.voidProcessed === true) continue;
-          const gross = Number(state.paidAmount ?? unitGross);
-          if (!Number.isFinite(gross) || gross <= 0) continue;
-          items.push({
-            ...item,
-            quantity: 1,
-            price: gross,
-            total: gross,
-            payableAmount: gross,
-            paidAmount: gross,
-            unitStates: undefined,
-            payment_method: paymentMethod,
-          });
-        }
-        continue;
-      }
-
-      if (item._rowPaid !== true) continue;
-      const paidAmount = Number(item.paidAmount ?? item.payableAmount ?? item.total
-        ?? Number(item.price ?? item.unitPrice ?? item.unit_price) * Number(item.quantity || 1));
-      if (!Number.isFinite(paidAmount) || paidAmount <= 0) continue;
-      items.push({
-        ...item,
-        payableAmount: paidAmount,
-        payment_method: paymentMethod,
-      });
-    }
-  }
-
-  const actualTotal = items.reduce((sum, item) => sum + Number(item.payableAmount || 0), 0);
-  if (!items.length || Math.abs(actualTotal - Number(expectedTotal)) > 0.01) {
-    throw new EfrisError(
-      `Cannot safely fiscalize this cashier payment: paid item total ${actualTotal.toFixed(2)} does not match payment total ${Number(expectedTotal).toFixed(2)}.`,
-      { statusCode: 409, code: 'EFRIS_ORDER_ITEM_TOTAL_MISMATCH' },
-    );
-  }
-  return items;
 }
 
 export function buildComplimentaryPaymentItems(item, paymentMethod, paymentAmount) {
