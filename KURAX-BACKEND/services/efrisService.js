@@ -785,7 +785,7 @@ export function createEfrisService({
     const existing = goodsPage.records.some((record) => (
       String(record.goodsCode || '').trim() === mappings.efris_goods_code
     ));
-    const operationType = existing ? '102' : '101';
+    let operationType = existing ? '102' : '101';
     const price = Number(menu.price || 0);
     if (!Number.isFinite(price) || price < 0) {
       throw new EfrisError(`Menu item "${menu.name || menu.id}" has an invalid EFRIS goods price.`, {
@@ -814,18 +814,30 @@ export function createEfrisService({
         code: 'EFRIS_INVALID_GOODS',
       });
     }
-    const uploadResult = await requestEncrypted('T130', [goods], {
+    let uploadResult = await requestEncrypted('T130', [goods], {
       taxpayerId: session.taxpayer.id,
       allowPartialFailure: true,
     });
-    const response = uploadResult.content;
-    const resultItems = Array.isArray(response)
-      ? response
+    const resultItemsFor = (content) => Array.isArray(content)
+      ? content
       : ['goodsList', 'goodsInfoList', 'records', 'resultList']
-        .flatMap((key) => Array.isArray(response?.[key]) ? response[key] : []);
-    const refusal = resultItems.find((item) => (
+        .flatMap((key) => Array.isArray(content?.[key]) ? content[key] : []);
+    let resultItems = resultItemsFor(uploadResult.content);
+    let refusal = resultItems.find((item) => (
       item?.returnCode != null && !['00', '0'].includes(String(item.returnCode))
     ));
+    if (operationType === '101'
+      && /goodsCode already exists/i.test(`${refusal?.returnMessage || ''} ${uploadResult.returnMessage || ''}`)) {
+      operationType = '102';
+      uploadResult = await requestEncrypted('T130', [{ ...goods, operationType }], {
+        taxpayerId: session.taxpayer.id,
+        allowPartialFailure: true,
+      });
+      resultItems = resultItemsFor(uploadResult.content);
+      refusal = resultItems.find((item) => (
+        item?.returnCode != null && !['00', '0'].includes(String(item.returnCode))
+      ));
+    }
     if (refusal || (uploadResult.returnCode && uploadResult.returnCode !== '00')) {
       throw new EfrisError(
         `EFRIS T130 rejected "${mappings.efris_goods_code}": ${refusal?.returnMessage || uploadResult.returnMessage || `return code ${refusal?.returnCode || uploadResult.returnCode}`}`,

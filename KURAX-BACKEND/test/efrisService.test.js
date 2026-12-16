@@ -477,11 +477,23 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
           isLeafNode: '101',
         }];
       } else if (interfaceCode === 'T130') {
-        if ([1, 3].includes(t130Requests.length)) {
+        if ([1, 3, 5].includes(t130Requests.length)) {
           responseContent = [{
-            goodsCode: t130Requests.length === 1 ? 'KURAX-HOSP-42' : 'KURAX-HOSP-45',
+            goodsCode: {
+              1: 'KURAX-HOSP-42',
+              3: 'KURAX-HOSP-45',
+              5: 'KURAX-HOSP-46',
+            }[t130Requests.length],
             returnCode: '00',
             returnMessage: 'Success',
+          }];
+        } else if (t130Requests.length === 4) {
+          returnCode = '45';
+          returnMessage = 'Partial failure!';
+          responseContent = [{
+            goodsCode: 'KURAX-HOSP-46',
+            returnCode: '45',
+            returnMessage: 'goodsCode already exists!',
           }];
         } else {
           returnCode = '45';
@@ -579,6 +591,21 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
   });
   assert.equal(baristaSync.synced, true);
   assert.equal(baristaSync.operationType, '102');
+  const duplicateSync = await service.syncMenuItem({
+    id: 46,
+    name: 'Barista Mocktail',
+    station: 'Barista',
+    category: 'Drinks',
+    price: 18000,
+    efris_goods_code: 'KURAX-ITEM-46',
+    efris_goods_type_code: '101',
+    efris_commodity_category_code: '50202306',
+    efris_measure_unit: '101',
+    efris_tax_category: '01',
+    efris_tax_rate: 0.18,
+  });
+  assert.equal(duplicateSync.goodsCode, 'KURAX-HOSP-46');
+  assert.equal(duplicateSync.operationType, '102');
   const fiscal = await service.fiscalizeOrder({
     id: 44,
     is_paid: true,
@@ -603,7 +630,7 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
   assert.equal(t104Count, 2);
   assert.deepEqual(interfaceCodes, [
     'T104', 'T103', 'T131', 'T123', 'T127', 'T130', 'T127', 'T130',
-    'T127', 'T130', 'T109', 'T104', 'T109',
+    'T127', 'T130', 'T127', 'T130', 'T130', 'T109', 'T104', 'T109',
   ]);
 
   for (const request of [t103Request, ...t131Requests, ...t130Requests, ...t109Requests]) {
@@ -624,6 +651,8 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
   const [goods] = JSON.parse(goodsContent.toString('utf8'));
   const baristaGoodsContent = decryptRequestContent(t130Requests[2], aesKeys[0]);
   const [baristaGoods] = JSON.parse(baristaGoodsContent.toString('utf8'));
+  const duplicateAttempt = JSON.parse(decryptRequestContent(t130Requests[3], aesKeys[0]))[0];
+  const duplicateRetry = JSON.parse(decryptRequestContent(t130Requests[4], aesKeys[0]))[0];
   const stockInContent = JSON.parse(decryptRequestContent(t131Requests[0], aesKeys[0]));
   assert.equal(stockInContent.goodsStockIn.operationType, '101');
   assert.equal(stockInContent.goodsStockIn.stockInType, '102');
@@ -647,6 +676,9 @@ test('T103, T127, T130, T131 and T109 use RSA-SHA1 and refresh the key after cod
   assert.equal(baristaGoods.goodsTypeCode, '102');
   assert.equal(baristaGoods.measureUnit, '102');
   assert.equal(baristaGoods.commodityCategoryId, '90101501');
+  assert.equal(duplicateAttempt.operationType, '101');
+  assert.equal(duplicateRetry.operationType, '102');
+  assert.equal(duplicateRetry.goodsCode, 'KURAX-HOSP-46');
   assert.equal(goods.measureUnit, '102');
   assert.equal(goods.commodityCategoryId, '90101501');
   assert.equal(goods.currency, '101');
