@@ -29,6 +29,7 @@ import {
 import { applyProportionalPartialPayment } from '../helpers/cashierCreditPayments.js';
 import {
   buildCashierItemFiscalSnapshot,
+  matchesCashierItemOutstandingAmount,
   resolveCashierQueueItem,
   settleCashierItemUnitsForFiscalization,
 } from '../helpers/cashierFiscalItems.js';
@@ -2140,6 +2141,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
         }
       }
     }
+    let missingSnapshotContext = null;
     if (confirmedItems.length === 0 && q.is_item === true && selectedQueueItem
       && !Number.isInteger(Number(q.item?._unitIndex))) {
       const currentOrderResult = await pool.query(
@@ -2154,11 +2156,31 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       const currentItemMatches = currentItem
         && String(currentItem.name || '').trim().toLowerCase()
           === String(q.item.name || '').trim().toLowerCase()
-        && currentItem._rowPaid !== true
-        && currentItem.voidProcessed !== true
-        && String(currentItem.status || '').toUpperCase() !== 'VOIDED'
-        && currentItem.creditRequested !== true
-        && !String(currentItem.payment_method || '').toUpperCase().includes('CREDIT');
+        && matchesCashierItemOutstandingAmount(currentItem, amountDue);
+      missingSnapshotContext = {
+        queueId: Number(id),
+        sourceOrderId: selectedQueueItem.orderId,
+        sourceItemIndex: selectedQueueItem.itemIndex,
+        itemName: String(q.item.name || ''),
+        requestedAmount: Number(amountDue),
+        sourceRowPaid: currentItem?._rowPaid === true,
+        sourceItemPaymentRequested: currentItem?.paymentRequested === true,
+        sourcePaidAmount: currentItem ? getOrderItemPaidAmount(currentItem) : null,
+        sourceOutstandingAmount: currentItem
+          ? Math.max(0, getOrderItemPayableAmount(currentItem) - getOrderItemPaidAmount(currentItem))
+          : null,
+        sourceUnitStates: Array.isArray(currentItem?.unitStates)
+          ? currentItem.unitStates.map((state) => ({
+            paid: state?.paid === true,
+            paymentRequested: state?.paymentRequested === true,
+            cashierQueueId: state?.cashierQueueId ?? null,
+            paidAmount: Number(state?.paidAmount || 0),
+            voidProcessed: state?.voidProcessed === true,
+            voidRequested: state?.voidRequested === true,
+          }))
+          : null,
+        sourceItemMatched: Boolean(currentItemMatches),
+      };
       if (currentItemMatches) {
         let effectiveItem = applyCashierPourPrice(
           currentItem,
@@ -2186,23 +2208,25 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
             transactionId,
           });
           if (settlement.fiscalItems.length > 0) {
-            confirmedItems.push(...settlement.fiscalItems);
-            currentItems[selectedQueueItem.itemIndex] = settlement.item;
-            await pool.query(
-              'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
-              [JSON.stringify(currentItems), selectedQueueItem.orderId],
+            const settledAmount = settlement.fiscalItems.reduce(
+              (total, fiscalItem) => total + Number(fiscalItem.payableAmount || 0),
+              0,
             );
+            if (Math.round(settledAmount * 100) === Math.round(Number(amountDue) * 100)) {
+              confirmedItems.push(...settlement.fiscalItems);
+              currentItems[selectedQueueItem.itemIndex] = settlement.item;
+              await pool.query(
+                'UPDATE public.orders SET items = $1::jsonb, updated_at = NOW() WHERE id = $2',
+                [JSON.stringify(currentItems), selectedQueueItem.orderId],
+              );
+            }
           }
         } else {
-          const itemPaymentAmount = Math.max(
-            0,
-            getOrderItemPayableAmount(effectiveItem) - getOrderItemPaidAmount(effectiveItem),
-          );
           const snapshot = buildCashierItemFiscalSnapshot(
             { ...effectiveItem, ...q.item },
             { amount: amountDue, paymentMethod: orderPaymentMethod, transactionId },
           );
-          if (itemPaymentAmount > 0 && snapshot) {
+          if (matchesCashierItemOutstandingAmount(effectiveItem, amountDue) && snapshot) {
             confirmedItems.push(snapshot);
             currentItems[selectedQueueItem.itemIndex] = {
               ...effectiveItem,
@@ -2254,6 +2278,12 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       });
     }
     if (confirmedItems.length === 0) {
+      console.warn('Cashier payment confirmation produced no item snapshot:', missingSnapshotContext || {
+        queueId: Number(id),
+        isItem: q.is_item === true,
+        sourceOrderIds,
+        requestedAmount: Number(amountDue),
+      });
       return res.status(409).json({
         error: 'No payment-specific item snapshot could be built. The payment was not recorded; refresh the table and submit a new request.',
       });

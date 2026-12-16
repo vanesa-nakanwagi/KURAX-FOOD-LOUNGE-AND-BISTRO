@@ -152,6 +152,24 @@ export function buildCashierItemFiscalSnapshot(item, {
   };
 }
 
+export function matchesCashierItemOutstandingAmount(item, amount) {
+  const paymentAmount = roundMoney(Number(amount));
+  if (!item || item._rowPaid === true || item.voidProcessed === true
+    || String(item.status || '').toUpperCase() === 'VOIDED'
+    || item.creditRequested === true
+    || String(item.payment_method || '').toUpperCase().includes('CREDIT')
+    || !Number.isFinite(paymentAmount) || paymentAmount <= 0) {
+    return false;
+  }
+
+  const outstandingAmount = roundMoney(Math.max(
+    0,
+    getOrderItemPayableAmount(item) - getOrderItemPaidAmount(item),
+  ));
+  return outstandingAmount > 0
+    && Math.round(outstandingAmount * 100) === Math.round(paymentAmount * 100);
+}
+
 export function settleCashierItemUnitsForFiscalization(item, {
   queueId,
   orderItemIndex,

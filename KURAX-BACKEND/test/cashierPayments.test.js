@@ -7,6 +7,7 @@ import {
 import {
   buildSafeLegacyFullPaymentSnapshot,
   buildCashierItemFiscalSnapshot,
+  matchesCashierItemOutstandingAmount,
   resolveCashierQueueItem,
   settleCashierItemUnitsForFiscalization,
 } from '../helpers/cashierFiscalItems.js';
@@ -102,6 +103,19 @@ test('whole-item cashier confirmation snapshots only unpaid, non-voided units', 
       paymentRequested: false,
     });
     assert.ok(Number.isFinite(Date.parse(snapshot.paid_at)));
+  });
+
+  test('matches a single-item payment only to the uniquely selected line outstanding amount', () => {
+    const item = {
+      name: 'Tusker Cider',
+      quantity: 1,
+      price: 7000,
+      paidAmount: 0,
+    };
+    assert.equal(matchesCashierItemOutstandingAmount(item, 7000), true);
+    assert.equal(matchesCashierItemOutstandingAmount(item, 6999), false);
+    assert.equal(matchesCashierItemOutstandingAmount({ ...item, _rowPaid: true }, 7000), false);
+    assert.equal(matchesCashierItemOutstandingAmount({ ...item, paidAmount: 1000 }, 7000), false);
   });
 
   test('allows legacy snapshot backfill only for one full, non-split payment', () => {
