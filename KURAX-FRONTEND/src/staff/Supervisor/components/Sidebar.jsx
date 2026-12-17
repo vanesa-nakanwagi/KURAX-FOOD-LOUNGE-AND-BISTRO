@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { 
   ClipboardList, Target, Clock, LogOut, History, LayoutGrid, 
-  MoreVertical, X, Menu
+  X, Menu
 } from "lucide-react";
 import logo from "../../../customer/assets/images/logo.jpeg";
 import { useData } from "../../../customer/components/context/DataContext";
@@ -17,11 +17,6 @@ const DEFAULT_MENU = [
   { id: "history", label: "Performance Hub", path: "/supervisor/manage-order", icon: History },
   { id: "tables",  label: "manage table", path: "/supervisor/manage-table", icon: LayoutGrid },
   { id: "targets", label: "set staff targets", path: "/supervisor/staff-targets", icon: Target },
-];
-
-const BOTTOM_NAV_ITEMS = [
-  { id: "status", label: "status", path: "/supervisor/view-order-status", icon: Clock },
-  { id: "targets", label: "targets", path: "/supervisor/staff-targets", icon: Target },
 ];
 
 export default function Sidebar({ menuItems, onNavigate, openMenuRequest = 0 }) {
@@ -149,7 +144,7 @@ export default function Sidebar({ menuItems, onNavigate, openMenuRequest = 0 }) 
             </div>
 
             <nav className="flex-1 overflow-y-auto px-4 py-3 space-y-1">
-              {items.filter(item => !BOTTOM_NAV_ITEMS.some(nav => nav.id === item.id)).map(item => (
+              {items.map(item => (
                 <NavButton
                   key={item.id}
                   item={item}
@@ -173,33 +168,6 @@ export default function Sidebar({ menuItems, onNavigate, openMenuRequest = 0 }) 
           </div>
         </div>
 
-        <div
-          className={`fixed bottom-0 left-0 right-0 z-30 flex justify-around items-center px-3 py-2 border-t backdrop-blur-lg
-            ${isDark ? "bg-zinc-950/95 border-white/10" : "bg-white/95 border-gray-200 shadow-lg"}`}
-          style={{ paddingBottom: "env(safe-area-inset-bottom, 6px)" }}
-        >
-          {BOTTOM_NAV_ITEMS.map(item => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.id}
-                to={item.path}
-                end
-                onClick={onNavigate}
-                className={({ isActive }) => `relative flex-1 flex flex-col items-center justify-center gap-1 py-2 rounded-xl transition-all
-                  ${isActive ? "bg-yellow-500 text-black" : isDark ? "text-zinc-500 hover:text-white" : "text-gray-600 hover:text-gray-900"}`}
-              >
-                {({ isActive }) => (
-                  <>
-                    <Icon size={20} className={isActive ? "text-black" : "text-yellow-500"} />
-                    <span className="text-[8px] font-black tracking-wide">{item.label}</span>
-                  </>
-                )}
-              </NavLink>
-            );
-          })}
-        </div>
-        <div className="pb-20" />
       </>
     );
   }

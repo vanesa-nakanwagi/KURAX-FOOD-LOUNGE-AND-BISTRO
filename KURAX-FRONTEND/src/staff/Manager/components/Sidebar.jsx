@@ -8,7 +8,6 @@ import {
   Clock,
   ChevronLeft,
   ChevronRight,
-  Menu,
   X,
   History,
   Table,
@@ -24,19 +23,19 @@ import { useTheme } from "../../../customer/components/context/ThemeContext";
 import LogoutConfirmDialog from "../../components/LogoutConfirmDialog";
 
 const NAV_ITEMS = [
-  { id: "target", label: "Dashboard", path: "/staff/manager/dashboard", short: "Home", icon: LayoutDashboard },
-  { id: "order", label: "Take Order", path: "/staff/manager/take-order", short: "Order", icon: ClipboardList },
-  { id: "history", label: "Performance Hub", path: "/staff/manager/performance-hub", short: "Performance", icon: History },
-  { id: "manage", label: "Manage Table", path: "/staff/manager/manage-table", short: "Table", icon: Table },
-  { id: "live-audit", label: "Live Audit", path: "/staff/manager/live-audit", short: "Audit", icon: CheckCircle2 },
-  { id: "tables", label: "All Floor", path: "/staff/manager/all-floor", short: "Floor", icon: LayoutDashboard },
-  { id: "status", label: "Order Status", path: "/staff/manager/order-status", short: "Status", icon: Clock },
-  { id: "reconciliation", label: "Payment Reconciliation", path: "/staff/manager/payment-reconciliation", short: "Reconcile", icon: WalletCards },
-  { id: "reports", label: "Staff Performance", path: "/staff/manager/staff-performance", short: "Reports", icon: BarChart3 },
-  { id: "department-reports", label: "Department Reports", path: "/staff/manager/department-reports", short: "Dept. Sales", icon: CircleDollarSign },
-  { id: "complimentary", label: "Complimentary Items", path: "/staff/manager/complimentary-items", short: "Complimentary", icon: Gift },
-  { id: "shisha-sales", label: "Shisha Sales", path: "/staff/manager/shisha-sales", short: "Shisha", icon: Flame },
-  { id: "audit-trail", label: "Audit Trail", path: "/staff/manager/audit-trail", short: "Audit", icon: ClipboardList },
+  { id: "target", label: "Dashboard", path: "/staff/manager/dashboard", icon: LayoutDashboard },
+  { id: "order", label: "Take Order", path: "/staff/manager/take-order", icon: ClipboardList },
+  { id: "history", label: "Performance Hub", path: "/staff/manager/performance-hub", icon: History },
+  { id: "manage", label: "Manage Table", path: "/staff/manager/manage-table", icon: Table },
+  { id: "live-audit", label: "Live Audit", path: "/staff/manager/live-audit", icon: CheckCircle2 },
+  { id: "tables", label: "All Floor", path: "/staff/manager/all-floor", icon: LayoutDashboard },
+  { id: "status", label: "Order Status", path: "/staff/manager/order-status", icon: Clock },
+  { id: "reconciliation", label: "Payment Reconciliation", path: "/staff/manager/payment-reconciliation", icon: WalletCards },
+  { id: "reports", label: "Staff Performance", path: "/staff/manager/staff-performance", icon: BarChart3 },
+  { id: "department-reports", label: "Department Reports", path: "/staff/manager/department-reports", icon: CircleDollarSign },
+  { id: "complimentary", label: "Complimentary Items", path: "/staff/manager/complimentary-items", icon: Gift },
+  { id: "shisha-sales", label: "Shisha Sales", path: "/staff/manager/shisha-sales", icon: Flame },
+  { id: "audit-trail", label: "Audit Trail", path: "/staff/manager/audit-trail", icon: ClipboardList },
 ];
 
 export default function ManagerSidebar({ debtorCount = 0, voidCount = 0, openMenuRequest = 0, onNavigate }) {
@@ -256,44 +255,6 @@ export default function ManagerSidebar({ debtorCount = 0, voidCount = 0, openMen
         </div>
       )}
 
-      {/* Bottom tab bar (mobile) – unchanged but uses consistent icon/color */}
-      <nav
-        className={`fixed bottom-0 inset-x-0 z-40 border-t flex items-center justify-around px-1 py-1 md:hidden
-          ${isDark ? "bg-zinc-950/95 backdrop-blur-xl border-white/5" : "bg-white/95 backdrop-blur-xl border-gray-200"}`}
-        style={{ paddingBottom: "env(safe-area-inset-bottom, 6px)" }}
-      >
-        {NAV_ITEMS.slice(0, 5).map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.id}
-              to={item.path}
-              end
-              onClick={() => {
-                setMobileOpen(false);
-                onNavigate?.();
-              }}
-              className={({ isActive }) => `flex flex-col items-center gap-0.5 px-2 py-2 rounded-xl flex-1 transition-all
-                ${isActive ? "text-yellow-500" : isDark ? "text-zinc-600" : "text-gray-400"}`}
-            >
-              {({ isActive }) => (
-                <>
-                  <Icon size={20} className={isActive ? "scale-110" : ""} />
-                  <span className="text-[8px] font-black uppercase tracking-wide">{item.short}</span>
-                </>
-              )}
-            </NavLink>
-          );
-        })}
-        <button
-          onClick={() => setMobileOpen(true)}
-          className={`flex flex-col items-center gap-0.5 px-2 py-2 rounded-xl flex-1
-            ${isDark ? "text-zinc-600" : "text-gray-400"}`}
-        >
-          <Menu size={20} />
-          <span className="text-[8px] font-black uppercase tracking-wide">More</span>
-        </button>
-      </nav>
     </>
   );
 
