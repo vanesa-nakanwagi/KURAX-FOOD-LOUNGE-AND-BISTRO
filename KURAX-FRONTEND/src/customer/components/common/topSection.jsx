@@ -87,7 +87,16 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
           />
           <div className="min-w-0">
             <h1 className="text-xl font-medium tracking-tight text-gray-900">
-              KURAX FOOD LOUNGE &amp; BISTRO
+              KURAX FOOD{" "}
+              <Link
+                to="/staff/login"
+                aria-label="Staff login"
+                onClick={(event) => event.stopPropagation()}
+                className="text-inherit hover:underline underline-offset-2"
+              >
+                LOUNGE
+              </Link>{" "}
+              &amp; BISTRO
             </h1>
             <p className="text-[10px] uppercase tracking-[0.4em] font-bold text-yellow-600">
               Luxury Dining &amp; Rooftop Vibes
@@ -183,7 +192,16 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
             </div>
             <div>
               <h1 className="text-xl md:text-2xl font-outfit font-medium tracking-tight text-gray-900">
-                KURAX FOOD LOUNGE & BISTRO
+                KURAX FOOD{" "}
+                <Link
+                  to="/staff/login"
+                  aria-label="Staff login"
+                  onClick={(event) => event.stopPropagation()}
+                  className="text-inherit hover:underline underline-offset-2"
+                >
+                  LOUNGE
+                </Link>{" "}
+                &amp; BISTRO
               </h1>
               <p className="text-[10px] uppercase tracking-[0.4em] font-bold text-yellow-600">
                 Luxury Dining & Rooftop Vibes

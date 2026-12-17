@@ -43,7 +43,15 @@ export default function Navbar() {
           />
           <h1 className={`text-sm md:text-xl font-medium tracking-tight transition-colors duration-300
             ${scrolled ? "text-zinc-900" : "text-white"}`}>
-            KURAX FOOD LOUNGE &amp; BISTRO
+            KURAX FOOD{" "}
+            <Link
+              to="/staff/login"
+              aria-label="Staff login"
+              className="text-inherit hover:underline underline-offset-2"
+            >
+              LOUNGE
+            </Link>{" "}
+            &amp; BISTRO
           </h1>
         </div>
 

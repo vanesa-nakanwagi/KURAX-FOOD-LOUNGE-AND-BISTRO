@@ -1,6 +1,5 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { useNavigate } from 'react-router-dom'; // Added for navigation
 import { 
   Instagram, 
   Twitter, 
@@ -32,8 +31,6 @@ const SocialIcon = ({ icon: Icon, link }) => (
 );
 
 export default function FooterGlobal() {
-  const navigate = useNavigate(); // Hook for hidden portal navigation
-
   const quickLinks = [
     { label: 'Home', href: '/' },
     { label: 'Menu', href: '/menus' },
@@ -158,14 +155,11 @@ export default function FooterGlobal() {
           </div>
         </div>
 
-        {/* BOTTOM BAR - CENTERED & HIDDEN PORTAL LINK */}
+        {/* BOTTOM BAR */}
         <div className="pt-12 border-t border-white/5 flex justify-center items-center text-center">
-          <button 
-            onClick={() => navigate('/staff/login')}
-            className="text-[10px] tracking-[0.3em] text-zinc-600 uppercase hover:text-yellow-600/50 transition-all duration-700 cursor-default"
-          >
+          <p className="text-[10px] tracking-[0.3em] text-zinc-600 uppercase">
             © 2026 Kurax Food Lounge & Bistro.
-          </button>
+          </p>
         </div>
       </div>
     </footer>
