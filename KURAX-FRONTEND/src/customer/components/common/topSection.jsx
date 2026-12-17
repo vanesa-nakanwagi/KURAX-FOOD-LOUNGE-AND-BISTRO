@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence, useScroll, useTransform } from "framer-motion";
 import { Search, ShoppingCart } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import OffersNavLink from "./OffersNavLink";
 import { useCart } from "../context/CartContext";
 import logo from "../../assets/images/logo.jpeg";
 
@@ -136,7 +137,9 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
       </div>
 
       <nav className="md:hidden flex flex-nowrap justify-start items-center gap-2 px-3 py-4 overflow-x-auto no-scrollbar bg-white">
-        {navLinks.map((link) => (
+        {navLinks.map((link) => link.name === "Our Offers" ? (
+          <OffersNavLink key={link.name} />
+        ) : (
           <Link
             key={link.name}
             to={link.path}
@@ -233,7 +236,9 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
 
         {/* Navigation links – border line removed */}
         <nav className="flex flex-nowrap justify-start sm:justify-center items-center gap-2 sm:gap-6 py-4 px-3 overflow-x-auto no-scrollbar">
-          {navLinks.map((link) => (
+          {navLinks.map((link) => link.name === "Our Offers" ? (
+            <OffersNavLink key={link.name} />
+          ) : (
             <Link
               key={link.name}
               to={link.path}

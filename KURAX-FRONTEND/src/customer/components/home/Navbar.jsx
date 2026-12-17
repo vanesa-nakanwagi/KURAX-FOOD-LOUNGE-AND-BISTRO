@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import logo from "../../assets/images/optimized/logo.jpg";
 import { Link } from "react-router-dom";
 import { Menu, X } from "lucide-react";
+import OffersNavLink from "../common/OffersNavLink";
 
 const navLinks = [
   { name: "Home",         path: "/"              },
@@ -49,7 +50,9 @@ export default function Navbar() {
 
         {/* Desktop Nav */}
         <nav className="hidden md:flex max-w-full flex-wrap items-center gap-6 overflow-x-auto no-scrollbar">
-          {navLinks.map(link => (
+          {navLinks.map(link => link.name === "Our Offers" ? (
+            <OffersNavLink key={link.name} />
+          ) : (
             <Link
               key={link.name}
               to={link.path}
@@ -79,7 +82,9 @@ export default function Navbar() {
         <div className={`md:hidden border-t animate-in slide-in-from-top duration-300
           ${scrolled ? "bg-white border-black/10" : "bg-black/95 border-yellow-500/20"}`}>
           <div className="flex flex-col px-6 py-6 gap-5">
-            {navLinks.map(link => (
+            {navLinks.map(link => link.name === "Our Offers" ? (
+              <OffersNavLink key={link.name} onClick={() => setOpen(false)} />
+            ) : (
               <Link
                 key={link.name}
                 to={link.path}
