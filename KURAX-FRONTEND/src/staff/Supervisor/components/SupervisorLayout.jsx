@@ -95,7 +95,10 @@ export default function SupervisorLayout() {
       {/* ── Mobile hamburger ───────────────────────────────────────────────── */}
       <div className="lg:hidden fixed top-0 left-0 right-0 h-16 flex items-center px-6 z-[60] bg-transparent">
         <button
-          onClick={() => setIsMobileMenuOpen(true)}
+          onClick={() => {
+            setIsMobileMenuOpen(true);
+            setOpenMenuRequest(request => request + 1);
+          }}
           className="p-2.5 bg-yellow-500 text-black rounded-xl shadow-lg active:scale-90 transition-all"
         >
           <MenuIcon size={20} strokeWidth={3} />
