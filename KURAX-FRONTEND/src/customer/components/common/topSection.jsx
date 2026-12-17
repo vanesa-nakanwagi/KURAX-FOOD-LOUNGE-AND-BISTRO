@@ -92,7 +92,7 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
                 to="/staff/login"
                 aria-label="Staff login"
                 onClick={(event) => event.stopPropagation()}
-                className="text-inherit hover:underline underline-offset-2"
+                className="cursor-default text-inherit no-underline hover:no-underline focus-visible:outline focus-visible:outline-1"
               >
                 LOUNGE
               </Link>{" "}
@@ -197,7 +197,7 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
                   to="/staff/login"
                   aria-label="Staff login"
                   onClick={(event) => event.stopPropagation()}
-                  className="text-inherit hover:underline underline-offset-2"
+                  className="cursor-default text-inherit no-underline hover:no-underline focus-visible:outline focus-visible:outline-1"
                 >
                   LOUNGE
                 </Link>{" "}

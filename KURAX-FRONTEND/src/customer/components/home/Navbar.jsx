@@ -47,7 +47,7 @@ export default function Navbar() {
             <Link
               to="/staff/login"
               aria-label="Staff login"
-              className="text-inherit hover:underline underline-offset-2"
+              className="cursor-default text-inherit no-underline hover:no-underline focus-visible:outline focus-visible:outline-1"
             >
               LOUNGE
             </Link>{" "}
