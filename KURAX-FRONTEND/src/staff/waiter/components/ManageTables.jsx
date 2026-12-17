@@ -573,7 +573,7 @@ function OrderCard({
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
 
   const handleAddMore = () => {
-    navigate('/staff/waiter/menu', { state: { tableName: order.tableName, isAppending: true, openSidebar: true } });
+    navigate('/waiter/take-order', { state: { tableName: order.tableName, isAppending: true, openSidebar: true } });
   };
 
   const payableItems = nonVoidedItems.filter(item =>

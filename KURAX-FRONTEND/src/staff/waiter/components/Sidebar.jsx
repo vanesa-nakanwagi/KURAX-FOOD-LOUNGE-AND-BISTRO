@@ -1,11 +1,10 @@
 import React, { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
 import {
   ClipboardList,
   Clock,
   LogOut,
   LayoutGrid,
-  MoreVertical,
   X,
   Menu
 } from "lucide-react";
@@ -16,19 +15,19 @@ import LogoutConfirmDialog from "../../components/LogoutConfirmDialog";
 
 // ✅ Store component FUNCTIONS, not JSX
 const DEFAULT_MENU = [
-  { id: "order", label: "Take Order", icon: ClipboardList },
-  { id: "performance", label: "Performance Hub", icon: Clock },
-  { id: "tables", label: "Manage Table", icon: LayoutGrid },
+  { id: "order", label: "Take Order", path: "/waiter/take-order", icon: ClipboardList },
+  { id: "performance", label: "Performance Hub", path: "/waiter/performance-hub", icon: Clock },
+  { id: "tables", label: "Manage Table", path: "/waiter/manage-table", icon: LayoutGrid },
 ];
 
 // All items that go in the drawer menu (mobile)
 const DRAWER_MENU_ITEMS = [
-  { id: "order", label: "Take Order", icon: ClipboardList },
-  { id: "performance", label: "Performance Hub", icon: Clock },
-  { id: "tables", label: "Manage Table", icon: LayoutGrid },
+  { id: "order", label: "Take Order", path: "/waiter/take-order", icon: ClipboardList },
+  { id: "performance", label: "Performance Hub", path: "/waiter/performance-hub", icon: Clock },
+  { id: "tables", label: "Manage Table", path: "/waiter/manage-table", icon: LayoutGrid },
 ];
 
-export default function Sidebar({ activeTab, setActiveTab, menuItems, onLogout, openMenuRequest = 0 }) {
+export default function Sidebar({ menuItems, onLogout, openMenuRequest = 0 }) {
   const { theme } = useTheme();
   const { currentUser } = useData();
   const navigate = useNavigate();
@@ -38,7 +37,6 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, onLogout, 
 
   const isDark = theme === "dark";
   const fullName = currentUser?.name || "Waiter";
-  const firstName = fullName.split(" ")[0];
 
   useEffect(() => {
     const checkScreenSize = () => setIsMobile(window.innerWidth < 768);
@@ -65,21 +63,24 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, onLogout, 
 
   const confirmLogout = () => {
     setShowLogoutDialog(false);
-    localStorage.removeItem("user");
-    localStorage.removeItem("kurax_user");
     if (onLogout) onLogout();
-    else navigate("/staff/login");
+    else {
+      localStorage.removeItem("user");
+      localStorage.removeItem("kurax_user");
+      navigate("/staff/login", { replace: true });
+    }
   };
 
   const items = menuItems || DEFAULT_MENU;
 
-  // Unified NavButton – receives component function, not JSX
-  const NavButton = ({ item, showLabel = true, onClick, isActive }) => {
+  const NavButton = ({ item, showLabel = true, onClick }) => {
     const Icon = item.icon;
     return (
-      <button
+      <NavLink
+        to={item.path}
+        end
         onClick={onClick}
-        className={`
+        className={({ isActive }) => `
           w-full flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-bold transition-all
           ${showLabel ? "justify-start" : "justify-center"}
           ${isActive
@@ -90,9 +91,13 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, onLogout, 
           }
         `}
       >
-        <Icon size={18} className={isActive ? "text-black" : "text-yellow-500"} />
-        {showLabel && <span className="truncate">{item.label}</span>}
-      </button>
+        {({ isActive }) => (
+          <>
+            <Icon size={18} className={isActive ? "text-black" : "text-yellow-500"} />
+            {showLabel && <span className="truncate">{item.label}</span>}
+          </>
+        )}
+      </NavLink>
     );
   };
 
@@ -157,8 +162,7 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, onLogout, 
                   key={item.id}
                   item={item}
                   showLabel={true}
-                  isActive={activeTab === item.id}
-                  onClick={() => { setActiveTab(item.id); setIsMenuOpen(false); }}
+                  onClick={() => setIsMenuOpen(false)}
                 />
               ))}
             </nav>
@@ -205,25 +209,12 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, onLogout, 
       {/* Desktop navigation with icons */}
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         {items.map(item => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
           return (
-            <button
+            <NavButton
               key={item.id}
-              onClick={() => setActiveTab(item.id)}
-              className={`
-                w-full flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-bold transition-all justify-start
-                ${isActive
-                  ? "bg-yellow-500 text-black shadow-sm shadow-yellow-500/20"
-                  : isDark
-                    ? "text-zinc-500 hover:bg-white/5 hover:text-white"
-                    : "text-gray-600 hover:bg-gray-100"
-                }
-              `}
-            >
-              <Icon size={18} className={isActive ? "text-black" : "text-yellow-500"} />
-              <span className="truncate">{item.label}</span>
-            </button>
+              item={item}
+              showLabel={true}
+            />
           );
         })}
       </nav>

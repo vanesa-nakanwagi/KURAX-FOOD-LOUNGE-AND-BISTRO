@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useData } from '../customer/components/context/DataContext';
 import kuraxLogo from '../customer/assets/images/optimized/logo.jpg';
 import { CASHIER_SESSION_KEY } from './cashier/cashierApi';
+import { getValidWaiterSession } from './utils/staffSession';
 
 import carouselImg1 from '../customer/assets/images/optimized/carousel-1.jpg';
 import carouselImg2 from '../customer/assets/images/optimized/carousel-2.jpg';
@@ -228,6 +229,13 @@ const StaffLogin = () => {
   const navigate = useNavigate();
   const { setCurrentUser } = useData();
 
+  useEffect(() => {
+    const waiterSession = getValidWaiterSession();
+    if (!waiterSession) return;
+    setCurrentUser(waiterSession);
+    navigate('/waiter/take-order', { replace: true });
+  }, [navigate, setCurrentUser]);
+
   // Validation
   const emailError = touchedEmail && !email.trim()
     ? 'Email is required'
@@ -267,7 +275,7 @@ const StaffLogin = () => {
         setCurrentUser(data.user);
         const roleRoutes = {
           DIRECTOR: '/director/dashboard',
-          WAITER: '/staff/waiter',
+          WAITER: '/waiter/take-order',
           CASHIER: '/cashier',
           BARISTA: '/barista',
           BARMAN: '/barman',

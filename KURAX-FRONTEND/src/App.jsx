@@ -25,13 +25,23 @@ const BaristaRoutes = lazy(() => import("./staff/routes/BaristaRoutes"));
 const ShishaDepartment = lazy(() => import("./staff/Shisha/ShishaDepartment.jsx"));
 const SupervisorRoutes = lazy(() => import("./staff/routes/SupervisorRoutes"));
 const StaffRoutes = lazy(() => import("./staff/routes/StaffLoginRoutes"));
-const WaiterLayout = lazy(() => import("./staff/waiter/components/WaiterLayout.jsx"));
 const StaffNotificationControl = lazy(() => import('./staff/components/StaffNotificationControl.jsx'));
+
+function LegacyWaiterRedirect() {
+  const location = useLocation();
+  return (
+    <Navigate
+      to={{ pathname: "/waiter/take-order", search: location.search, hash: location.hash }}
+      state={location.state}
+      replace
+    />
+  );
+}
 
 function InternalStaffNotifications() {
   const { pathname } = useLocation();
   const isShisha = pathname.startsWith('/shisha');
-  const isStaffRoute = /^\/(director|cashier|staff\/(waiter|manager)|supervisor|accountant|kitchen|barman|barista|shisha)(\/|$)/.test(pathname);
+  const isStaffRoute = /^\/(waiter|director|cashier|staff\/(waiter|manager)|supervisor|accountant|kitchen|barman|barista|shisha)(\/|$)/.test(pathname);
   return isStaffRoute ? (
     <Suspense fallback={null}>
       <StaffNotificationControl key={isShisha ? 'shisha' : 'restaurant'} isShisha={isShisha} />
@@ -43,7 +53,7 @@ function GlobalBusinessDateNotice() {
   const { pathname } = useLocation();
   const { businessDate, businessDateMode } = useData();
   const isShisha = pathname.startsWith("/shisha");
-  const isStaffRoute = /^\/(director|cashier|staff\/(waiter|manager)|supervisor|accountant|kitchen|barman|barista|content-creator)(\/|$)/.test(pathname);
+  const isStaffRoute = /^\/(waiter|director|cashier|staff\/(waiter|manager)|supervisor|accountant|kitchen|barman|barista|content-creator)(\/|$)/.test(pathname);
   if (!isStaffRoute || isShisha || businessDateMode !== "HISTORICAL") return null;
 
   return (
@@ -60,13 +70,13 @@ function getSessionExpiry(storageKey) {
   try {
     const { token } = JSON.parse(storedSession);
     const payload = token?.split('.')[1];
-    if (!payload) return 0;
+    if (!payload) return null;
     const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
     const claims = JSON.parse(window.atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
     const expiresAt = Number(claims.exp) * 1000;
-    return Number.isFinite(expiresAt) ? expiresAt : 0;
+    return Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : null;
   } catch {
-    return 0;
+    return null;
   }
 }
 
@@ -89,19 +99,19 @@ function SessionExpiryHandler() {
 
         if (expiresAt <= Date.now()) {
           sessionExpired = true;
-          if (storageKey === 'kurax_user' || storageKey === 'kurax_cashier_session') {
-            localStorage.removeItem('kurax_user');
-            localStorage.removeItem('kurax_cashier_session');
+          localStorage.removeItem(storageKey);
+          if (storageKey === 'kurax_user') {
             staffSessionExpired = true;
-          } else {
-            localStorage.removeItem(storageKey);
+          } else if (storageKey === 'kurax_cashier_session' && /^\/cashier(?:\/|$)/.test(pathname)) {
+            staffSessionExpired = true;
           }
         } else {
           nextExpiry = Math.min(nextExpiry, expiresAt);
         }
       }
 
-      const onStaffRoute = (pathname.startsWith('/staff/') && !/^\/staff\/login(?:\/|$)/.test(pathname))
+      const onStaffRoute = pathname === '/waiter' || pathname.startsWith('/waiter/')
+        || (pathname.startsWith('/staff/') && !/^\/staff\/login(?:\/|$)/.test(pathname))
         || /^\/(director|cashier|supervisor|accountant|kitchen|barman|barista|content-creator)(\/|$)/.test(pathname);
       if (staffSessionExpired && onStaffRoute) {
         navigate('/staff/login', { replace: true });
@@ -277,15 +287,14 @@ export default function App() {
           <Route path="/combos" element={<CombosPage />} />
           <Route path="/events" element={<EventsPage />} />
           <Route path="/reservations" element={<ReservationsPage />} />
-          <Route path="/staff/waiter/menu" element={<WaiterLayout />} />
-
           {/* --- STAFF DIRECT URL ACCESS --- */}
           <Route path="/staff/login/*" element={<StaffRoutes />} />
 
           {/* --- ROLE-BASED STAFF ROUTES --- */}
+          <Route path="/waiter/*" element={<WaiterRoutes />} />
+          <Route path="/staff/waiter/*" element={<LegacyWaiterRedirect />} />
           <Route path="/director/*" element={<DirectorRoutes />} />
           <Route path="/cashier/*" element={<CashierRoutes />} />
-          <Route path="/staff/waiter/*" element={<WaiterRoutes />} />
           <Route path="/staff/manager/*" element={<ManagerRoutes />} />
           <Route path="/supervisor/*" element={<SupervisorRoutes />} />
           <Route path="/accountant/*" element={<AccountantRoutes />} />
