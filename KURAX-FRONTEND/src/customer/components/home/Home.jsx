@@ -3,7 +3,7 @@ import { useNavigate, Link, useLocation } from "react-router-dom";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import axios from "axios";
 import { 
-  ArrowRight, Calendar, Truck, Clock, CreditCard
+  ArrowDown, ArrowRight, Calendar, Truck, Clock, CreditCard
 } from "lucide-react";
 
 // Existing Utils & Components
@@ -420,6 +420,14 @@ export default function Home() {
             </motion.div>
           </motion.div>
         </div>
+        <button
+          type="button"
+          aria-label="View more content"
+          onClick={() => document.getElementById("menus")?.scrollIntoView({ behavior: "smooth" })}
+          className="md:hidden absolute bottom-5 left-1/2 z-20 -translate-x-1/2 rounded-full bg-neutral-950/60 p-2.5 text-[#eab308] ring-1 ring-[#eab308]/40 motion-safe:animate-bounce"
+        >
+          <ArrowDown aria-hidden="true" size={20} strokeWidth={2.5} />
+        </button>
       </section>
 
       {/* Our Offers Section */}
