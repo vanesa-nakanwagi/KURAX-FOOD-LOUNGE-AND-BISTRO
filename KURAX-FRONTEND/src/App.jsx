@@ -1,8 +1,10 @@
-import { Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Routes, Route, Navigate, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import ScrollToHash from "./customer/components/home/ScrollToHash";
-import { lazy, Suspense, useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import { useData } from "./customer/components/context/DataContext";
 import SEO from "./customer/components/common/SEO.jsx";
+import { getValidStaffSession } from "./staff/utils/staffSession";
+import { CASHIER_SESSION_KEY, readCashierSession } from "./staff/cashier/cashierApi";
 // Public Pages
 const HomePage = lazy(() => import("./customer/pages/HomePage.jsx"));
 const MenusPage = lazy(() => import("./customer/pages/menuPage.jsx"));
@@ -148,6 +150,73 @@ function SessionExpiryHandler() {
   return null;
 }
 
+function StaffPanelExitPrompt() {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const navigate = useNavigate();
+  const { setCurrentUser } = useData();
+  const previousLocationRef = useRef(location);
+
+  useEffect(() => {
+    const previousLocation = previousLocationRef.current;
+    previousLocationRef.current = location;
+
+    const panelPaths = ['/waiter', '/supervisor', '/staff/manager', '/kitchen', '/barman', '/barista', '/cashier', '/accountant', '/director', '/shisha'];
+    const wasInCashierPanel = previousLocation.pathname === '/cashier' || previousLocation.pathname.startsWith('/cashier/');
+    const wasInShishaPanel = previousLocation.pathname === '/shisha' || previousLocation.pathname.startsWith('/shisha/');
+    const wasInPanel = panelPaths.some(path =>
+      previousLocation.pathname === path || previousLocation.pathname.startsWith(`${path}/`)
+    );
+    const isInPanel = panelPaths.some(path =>
+      location.pathname === path || location.pathname.startsWith(`${path}/`)
+    );
+    const staffSession = getValidStaffSession();
+    const shishaStaffRoles = ['SHISHA_HOD', 'SHISHA_WAITER', 'SHISHA_CHEF', 'DIRECTOR', 'MANAGER', 'ACCOUNTANT'];
+    const validShishaStaffSession = shishaStaffRoles.includes(String(staffSession?.role || '').toUpperCase())
+      ? staffSession
+      : null;
+    const validSession = wasInCashierPanel
+      ? getValidStaffSession('CASHIER') || getValidStaffSession('CASHIER', CASHIER_SESSION_KEY)
+      : wasInShishaPanel
+        ? getValidStaffSession(undefined, 'kurax_shisha_session') || validShishaStaffSession
+        : staffSession;
+    if (navigationType !== 'POP' || !wasInPanel || isInPanel || !validSession) return;
+
+    const shouldLogout = window.confirm('Are you sure you want to log out? Press OK to log out, or Cancel to stay in the panel.');
+    if (!shouldLogout) {
+      navigate(previousLocation);
+      return;
+    }
+
+    localStorage.removeItem('user');
+    if (wasInShishaPanel) {
+      localStorage.removeItem('kurax_shisha_session');
+      localStorage.removeItem('kurax_user');
+    } else if (wasInCashierPanel) {
+      const cashierSession = readCashierSession();
+      localStorage.removeItem(CASHIER_SESSION_KEY);
+      try {
+        const staffSession = JSON.parse(localStorage.getItem('kurax_user') || 'null');
+        if (
+          staffSession?.role?.toUpperCase() === 'CASHIER' &&
+          (!cashierSession?.id || String(staffSession.id) === String(cashierSession.id))
+        ) {
+          localStorage.removeItem('kurax_user');
+        }
+      } catch (error) {
+        console.error('Unable to clear cashier session:', error);
+      }
+    } else {
+      localStorage.removeItem('kurax_user');
+    }
+    setCurrentUser(null);
+    window.dispatchEvent(new Event('kurax:staff-session-changed'));
+    navigate(wasInShishaPanel ? '/shisha' : '/staff/login', { replace: true });
+  }, [location, navigationType, navigate, setCurrentUser]);
+
+  return null;
+}
+
 //  PWA Install Prompt Component
 function PWAInstallPrompt() {
   const [deferredPrompt, setDeferredPrompt] = useState(null);
@@ -276,6 +345,7 @@ export default function App() {
       <SEO />
       <ScrollToHash />
       <SessionExpiryHandler />
+      <StaffPanelExitPrompt />
       <GlobalBusinessDateNotice />
       <Suspense fallback={<div className="min-h-screen bg-[#f4f3ef]" />}>
         <Routes>

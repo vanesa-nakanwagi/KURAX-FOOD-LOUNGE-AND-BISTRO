@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Users, BarChart3,
   History, Target, Bell, Menu, X, LogOut, Bike,
@@ -29,6 +29,7 @@ import ShishaSalesReports from "../Shisha/ShishaSalesReports";
 import LogoutConfirmDialog from "../components/LogoutConfirmDialog";
 import DiscountAuditReport from "../Accountant/DiscountAuditReport";
 import SpecialDiscountSettings from "./components/SpecialDiscountSettings";
+import { getDirectorSectionUrl, resolveDirectorLocation } from "./directorNavigation";
 
 const NAV = [
   { icon: <LayoutDashboard size={18} />, label: "Dashboard",  tab: "TARGETS"  },
@@ -45,10 +46,17 @@ const NAV = [
 ];
 
 export default function DirectorDashboard() {
+  const location = useLocation();
   const navigate = useNavigate();
-  const [activeTab,       setActiveTab]   = useState(() =>
-    new URLSearchParams(window.location.search).get("tab")?.toUpperCase() === "STAFF" ? "STAFF" : "TARGETS"
+  const directorLocation = useMemo(
+    () => resolveDirectorLocation(location.pathname),
+    [location.pathname]
   );
+  const activeTab = directorLocation?.activeTab || "TARGETS";
+  const setActiveTab = useCallback((tab) => {
+    const destination = getDirectorSectionUrl(tab);
+    if (location.pathname !== destination) navigate(destination);
+  }, [location.pathname, navigate]);
   const [isSidebarOpen,   setSidebarOpen] = useState(false);
   const [currentUser,     setCurrentUser] = useState(null);
   const [editingStaff,    setEditingStaff]   = useState(null);
@@ -59,26 +67,35 @@ export default function DirectorDashboard() {
   const [creditsError,    setCreditsError]   = useState(null);
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
 
-  const { staffList, setStaffList, orders = [] } = useData();
+  const { staffList, setStaffList, orders = [], setCurrentUser: setAppCurrentUser } = useData();
 
   // Get firstName from currentUser
   const firstName = currentUser?.name?.split(' ')[0] || 'Director';
 
   const handleNavigation = (tab) => {
-    if (tab === "DEPARTMENT_REPORTS") setActiveTab(tab);
-    else setActiveTab(tab);
+    setActiveTab(tab);
     setSidebarOpen(false);
   };
 
   // ── Auth ───────────────────────────────────────────────────────────────────
   useEffect(() => {
+    if (!directorLocation) {
+      navigate("/director/dashboard", { replace: true });
+      return;
+    }
+    if (location.pathname !== directorLocation.canonicalUrl) {
+      navigate(directorLocation.canonicalUrl, { replace: true });
+    }
+  }, [directorLocation, location.pathname, navigate]);
+
+  useEffect(() => {
     const saved = localStorage.getItem("kurax_user");
-    if (!saved) { navigate("/staff/login"); return; }
+    if (!saved) { navigate("/staff/login", { replace: true }); return; }
     try {
       const p = JSON.parse(saved);
-      if (p.role?.toUpperCase() !== "DIRECTOR") navigate("/staff/login");
+      if (p.role?.toUpperCase() !== "DIRECTOR") navigate("/staff/login", { replace: true });
       else setCurrentUser(p);
-    } catch { navigate("/staff/login"); }
+    } catch { navigate("/staff/login", { replace: true }); }
   }, [navigate]);
 
   // ── Fetch staff ────────────────────────────────────────────────────────────
@@ -262,7 +279,11 @@ export default function DirectorDashboard() {
   const confirmLogout = () => {
     setShowLogoutDialog(false);
     localStorage.removeItem("kurax_user");
-    navigate("/staff/login");
+    localStorage.removeItem("user");
+    setCurrentUser(null);
+    setAppCurrentUser(null);
+    window.dispatchEvent(new Event("kurax:staff-session-changed"));
+    navigate("/staff/login", { replace: true });
   };
   const handleCardClick = useCallback((staff, stats) => setStaffModal({ staff, stats }), []);
 

@@ -1,20 +1,24 @@
 import React from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import DirectorDashboard from '../Director/directorDashboard';
 
-// You can create separate page components if the sections get too large
-// For now, we will use the combined Dashboard we built
+function DirectorIndexRedirect() {
+  const { search } = useLocation();
+  const legacyTab = new URLSearchParams(search).get('tab')?.toUpperCase();
+  return (
+    <Navigate
+      to={legacyTab === 'STAFF' ? '/director/staff' : '/director/dashboard'}
+      replace
+    />
+  );
+}
+
 const DirectorRoutes = () => {
   return (
     <Routes>
-      {/* Default path for /director goes to the main dashboard */}
-      <Route path="/" element={<DirectorDashboard />} />
-      
-      {/* You can add more specific sub-routes here if needed in the future */}
-      {/* Example: <Route path="reports" element={<DetailedReports />} /> */}
-      
-      {/* Catch-all: Redirect any unknown /director/* paths back to the dashboard */}
-      <Route path="*" element={<Navigate to="/director" replace />} />
+      <Route index element={<DirectorIndexRedirect />} />
+      <Route path=":section" element={<DirectorDashboard />} />
+      <Route path="*" element={<Navigate to="/director/dashboard" replace />} />
     </Routes>
   );
 };

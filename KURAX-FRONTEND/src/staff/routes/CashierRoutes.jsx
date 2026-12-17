@@ -4,8 +4,9 @@ import CashierDashboard from "../cashier/cashierDashboard";
 export default function CashierRoutes() {
   return (
     <Routes>
-      <Route path="/" element={<CashierDashboard />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route index element={<Navigate to="/cashier/collection" replace />} />
+      <Route path=":section/*" element={<CashierDashboard />} />
+      <Route path="*" element={<Navigate to="/cashier/collection" replace />} />
     </Routes>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import SideBar from "./SideBar";
 import {
   Menu, Banknote, Smartphone, CreditCard, X, Wallet,
@@ -19,6 +20,7 @@ import CashierTablesPanel from "./CashierTablesPanel";
 import ComplimentaryRequestsPanel from "./ComplimentaryRequestsPanel";
 import { useData } from "../../customer/components/context/DataContext";
 import { cashierAuthHeaders, readCashierSession } from "./cashierApi";
+import { getCashierSectionUrl, resolveCashierLocation } from "./cashierNavigation";
 import { getOrderItemPayableAmount } from "../../utils/orderItemAmounts";
 import ReceiptPrint from "../components/ReceiptPrint";
 
@@ -195,6 +197,8 @@ function GrossRevenueCard({ grossSales, creditSettledToday, dateLabel }) {
 
 // ─── MAIN DASHBOARD ───────────────────────────────────────────────────────────
 export default function CashierDashboard() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const { todaySummary, dayClosed, dayClosureInfo, refreshData, businessDate, orders: restaurantOrders = [] } = useData();
   const activeBusinessDate = businessDate || getTodayLocal();
   const businessDateLabel = formatBusinessDate(activeBusinessDate);
@@ -205,8 +209,11 @@ export default function CashierDashboard() {
   const cashierName = loggedInUser?.name || "Cashier";
   const isDark = false;
 
-  const [activeSection,      setActiveSection]      = useState("PENDING");
-  const [orderStatusFilter,  setOrderStatusFilter]  = useState("CLOSED");
+  const cashierLocation = resolveCashierLocation(location.pathname);
+  const activeSection = cashierLocation?.section || "PENDING";
+  const orderStatusFilter = activeSection === "CLOSED"
+    ? cashierLocation.orderStatus
+    : "CLOSED";
   const [isSidebarOpen,      setIsSidebarOpen]      = useState(false);
   const [showShiftSummary,   setShowShiftSummary]   = useState(false);
   const [showReceipt,        setShowReceipt]        = useState(false);
@@ -222,6 +229,28 @@ export default function CashierDashboard() {
   const [creditPayBy, setCreditPayBy] = useState("");
   const [rejecting,          setRejecting]          = useState(false);
   const [rejectNote,         setRejectNote]         = useState("");
+
+  useEffect(() => {
+    if (!cashierLocation) {
+      navigate("/cashier/collection", { replace: true });
+      return;
+    }
+    if (location.pathname !== cashierLocation.canonicalUrl || location.search || location.hash) {
+      navigate(cashierLocation.canonicalUrl, { replace: true });
+    }
+  }, [cashierLocation, location.hash, location.pathname, location.search, navigate]);
+
+  const navigateToSection = section => {
+    const destination = getCashierSectionUrl(section);
+    if (section !== activeSection || destination !== location.pathname) {
+      navigate(destination);
+    }
+  };
+
+  const navigateToOrderStatus = status => {
+    const destination = getCashierSectionUrl("CLOSED", status);
+    if (destination !== location.pathname) navigate(destination);
+  };
 
   const updateCashierPourPrice = (key, value) => {
     setCashierPourPrices((prices) => ({ ...prices, [key]: value }));
@@ -1152,10 +1181,7 @@ export default function CashierDashboard() {
     <div className="flex h-screen bg-white font-[Outfit] text-zinc-800 overflow-hidden">
       <SideBar
         activeSection={activeSection}
-        setActiveSection={(section) => {
-          setActiveSection(section);
-          if (section === "CLOSED") setOrderStatusFilter("CLOSED");
-        }}
+        setActiveSection={navigateToSection}
         isOpen={isSidebarOpen}
         setIsOpen={setIsSidebarOpen}
         onEndShift={() => setShowShiftSummary(true)}
@@ -1196,7 +1222,7 @@ export default function CashierDashboard() {
             )}
             {creditNeedsForwarding > 0 && (
               <button
-                onClick={() => setActiveSection("CREDITS")}
+                onClick={() => navigateToSection("CREDITS")}
                 className="flex items-center gap-2 px-3 py-2 bg-orange-100 border border-orange-300 rounded-xl hover:bg-orange-200 transition-all animate-pulse"
               >
                 <Send size={13} className="text-orange-600 shrink-0" />
@@ -1207,7 +1233,7 @@ export default function CashierDashboard() {
             )}
             {creditPendingManager > 0 && (
               <button
-                onClick={() => setActiveSection("CREDITS")}
+                onClick={() => navigateToSection("CREDITS")}
                 className="flex items-center gap-2 px-3 py-2 bg-purple-100 border border-purple-300 rounded-xl hover:bg-purple-200 transition-all"
               >
                 <Clock size={13} className="text-purple-600 shrink-0" />
@@ -1218,7 +1244,7 @@ export default function CashierDashboard() {
             )}
             {creditApprovedNotSettled > 0 && (
               <button
-                onClick={() => setActiveSection("CREDITS")}
+                onClick={() => navigateToSection("CREDITS")}
                 className="flex items-center gap-2 px-3 py-2 bg-emerald-100 border border-emerald-300 rounded-xl hover:bg-emerald-200 transition-all"
               >
                 <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
@@ -1229,7 +1255,7 @@ export default function CashierDashboard() {
             )}
             {deliveryBadge > 0 && (
               <button
-                onClick={() => setActiveSection("DELIVERIES")}
+                onClick={() => navigateToSection("DELIVERIES")}
                 className="flex items-center gap-2 px-3 py-2 bg-orange-100 border border-orange-300 rounded-xl hover:bg-orange-200 transition-all"
               >
                 <Bike size={13} className="text-orange-600 shrink-0" />
@@ -1287,7 +1313,7 @@ export default function CashierDashboard() {
               {["PENDING", "DELAYED", "CLOSED"].map(s => (
                 <button
                   key={s}
-                  onClick={() => setOrderStatusFilter(s)}
+                  onClick={() => navigateToOrderStatus(s)}
                   className={`pb-2 text-[11px] font-black uppercase tracking-widest relative transition-colors whitespace-nowrap
                     ${orderStatusFilter === s ? "text-yellow-600" : "text-zinc-500 hover:text-zinc-700"}`}
                 >
@@ -1382,7 +1408,7 @@ export default function CashierDashboard() {
                         isAnimating={animatingIds.includes(order.id)}
                         onConfirm={() => openModal(order)}
                         onDelivery={() => setDeliveryOrder(order)}
-                        onCreditView={() => setActiveSection("CREDITS")}
+                        onCreditView={() => navigateToSection("CREDITS")}
                       />
                     ))}
                   </div>
@@ -1929,7 +1955,7 @@ export default function CashierDashboard() {
                       {requestingApproval ? "Forwarding…" : <><Send size={14} /> Forward to Manager</>}
                     </button>
                     <button
-                      onClick={() => setActiveSection("CREDITS")}
+                      onClick={() => navigateToSection("CREDITS")}
                       className="w-full py-3 bg-purple-50 border border-purple-200 text-purple-600 rounded-2xl font-black uppercase text-[10px] flex items-center justify-center gap-2"
                     >
                       <BookOpen size={13} /> View Credit Ledger
@@ -2029,7 +2055,7 @@ export default function CashierDashboard() {
           onCreated={() => {
             setDeliveryOrder(null);
             setDeliveryRefreshKey(k => k + 1);
-            setActiveSection("DELIVERIES");
+            navigateToSection("DELIVERIES");
             fetchAll();
           }}
         />

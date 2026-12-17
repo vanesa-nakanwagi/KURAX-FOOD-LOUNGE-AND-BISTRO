@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Menu, RefreshCw, AlertTriangle, RotateCcw, Sparkles } from "lucide-react";
 import { useData } from "../../customer/components/context/DataContext";
 import SideBar from "./SideBar";
@@ -24,6 +24,7 @@ import ReopenDayModal from "./modals/ReopenDayModal";
 import StartNewDayModal from "./modals/StartNewDayModal";
 
 import { kampalaDate, fmt, toLocalDateStr, formatCurrencyCompact, getCreditStatus, forceHardRefresh } from "./utils/helpers";
+import { getAccountantSectionUrl, resolveAccountantLocation } from "./accountantNavigation";
 
 function getBusinessSettingsKey() {
   try {
@@ -46,6 +47,11 @@ function getStaffAuthHeaders() {
 // ─── MAIN DASHBOARD ───────────────────────────────────────────────────────────
 export default function AccountantLayout() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const accountantLocation = useMemo(
+    () => resolveAccountantLocation(location.pathname),
+    [location.pathname]
+  );
   const isInventoryRoute = location.pathname.startsWith("/accountant/inventory");
   const {
     todaySummary,
@@ -58,7 +64,11 @@ export default function AccountantLayout() {
   } = useData() || {};
   const businessSettingsKey = getBusinessSettingsKey();
 
-  const [activeSection, setActiveSection] = useState(() => location.state?.activeSection || "DASHBOARD");
+  const activeSection = accountantLocation?.section || "DASHBOARD";
+  const setActiveSection = useCallback((section) => {
+    const destination = getAccountantSectionUrl(section);
+    if (location.pathname !== destination) navigate(destination);
+  }, [location.pathname, navigate]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [error, setError] = useState(null);
   const [businessDateError, setBusinessDateError] = useState("");
@@ -100,6 +110,16 @@ export default function AccountantLayout() {
   const liveTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Kampala", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(clockNow);
   const businessDate = systemBusinessDate || liveDate;
   const historicalMode = businessDateMode === "HISTORICAL";
+
+  useEffect(() => {
+    if (!accountantLocation) {
+      navigate("/accountant/dashboard", { replace: true });
+      return;
+    }
+    if (location.pathname !== accountantLocation.canonicalUrl) {
+      navigate(accountantLocation.canonicalUrl, { replace: true });
+    }
+  }, [accountantLocation, location.pathname, navigate]);
 
   useEffect(() => {
     const timer = setInterval(() => setClockNow(new Date()), 1000);
@@ -392,11 +412,11 @@ export default function AccountantLayout() {
       setShowReopenModal(true);
       setTimeout(() => {
         if (activeSection === "REOPEN_DAY") {
-          setActiveSection("DASHBOARD");
+          navigate(getAccountantSectionUrl("DASHBOARD"), { replace: true });
         }
       }, 100);
     }
-  }, [activeSection, fetchClosedDays]);
+  }, [activeSection, fetchClosedDays, navigate]);
 
   // REMOVED START_NEW_DAY effect because it's no longer in the sidebar
 
@@ -798,7 +818,6 @@ export default function AccountantLayout() {
       <div className="sticky top-0 z-50 h-dvh flex-shrink-0 md:z-auto">
         <SideBar
           activeSection={isInventoryRoute ? "INVENTORY" : activeSection}
-          setActiveSection={setActiveSection}
           isOpen={mobileMenuOpen}
           setIsOpen={setMobileMenuOpen}
           isDark={false}

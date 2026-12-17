@@ -1,6 +1,6 @@
-export function getValidStaffSession(expectedRole) {
+export function getValidStaffSession(expectedRole, storageKey = "kurax_user") {
   try {
-    const session = JSON.parse(localStorage.getItem("kurax_user") || "null");
+    const session = JSON.parse(localStorage.getItem(storageKey) || "null");
     if (
       !session ||
       !String(session.role || "").trim() ||

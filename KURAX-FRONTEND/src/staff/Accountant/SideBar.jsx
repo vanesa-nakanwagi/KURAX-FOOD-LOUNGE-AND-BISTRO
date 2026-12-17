@@ -9,6 +9,7 @@ import logo from "../../customer/assets/images/logo.jpeg";
 import { useTheme } from "../../customer/components/context/ThemeContext";
 import { useData } from "../../customer/components/context/DataContext";
 import LogoutConfirmDialog from "../components/LogoutConfirmDialog";
+import { getAccountantSectionUrl } from "./accountantNavigation";
 
 const DESKTOP_MENU_ITEMS = [
   { key: "DASHBOARD",         label: "Dashboard",           icon: Receipt },
@@ -37,7 +38,6 @@ const DRAWER_MENU_ITEMS = DESKTOP_MENU_ITEMS.filter(
 
 export default function SideBar({ 
   activeSection, 
-  setActiveSection, 
   isOpen, 
   setIsOpen, 
   isDark = false,
@@ -46,7 +46,7 @@ export default function SideBar({
   historicalMode = false,
 }) {
   const { theme } = useTheme();
-  const { currentUser } = useData();
+  const { currentUser, setCurrentUser } = useData();
   const location = useLocation();
   const navigate = useNavigate();
   const [isMobile, setIsMobile] = useState(false);
@@ -76,21 +76,18 @@ export default function SideBar({
 
   const confirmLogout = () => {
     setShowLogoutDialog(false);
+    localStorage.removeItem('user');
     localStorage.removeItem('kurax_user');
-    navigate('/staff/login');
+    setCurrentUser(null);
+    window.dispatchEvent(new Event('kurax:staff-session-changed'));
+    navigate('/staff/login', { replace: true });
   };
 
   const handleNavigation = (key) => {
-    if (key === "INVENTORY") {
-      navigate("/accountant/inventory");
-      setIsOpen(false);
-      return;
-    }
     if (historicalMode && !["DASHBOARD", "INVENTORY", "REPORTS", "STAFF_PERFORMANCE", "DEPARTMENT_REPORTS", "SHISHA_SALES", "SYSTEM_CONFIGURATION"].includes(key)) return;
-    if (location.pathname.startsWith("/accountant/inventory")) {
-      navigate("/accountant", { state: { activeSection: key } });
-    }
-    setActiveSection(key);
+    const destination = getAccountantSectionUrl(key);
+    if (location.pathname !== destination) navigate(destination);
+    setIsOpen(false);
   };
 
   const NavButton = ({ item, showLabel = true, onClick, isActive, badge }) => {

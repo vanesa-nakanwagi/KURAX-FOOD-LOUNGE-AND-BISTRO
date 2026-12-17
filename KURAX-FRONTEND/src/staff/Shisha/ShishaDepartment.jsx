@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import {
   ArrowLeft, ArrowRight, Ban, Check, ChefHat, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, ShoppingCart, Trash2, X,
@@ -11,6 +11,8 @@ import ReceiptPrint from '../components/ReceiptPrint';
 import kuraxLogo from '../../customer/assets/images/logo.jpeg';
 import { EyeOpen, EyeClosed, EnvelopeIcon, LockIcon, ImageCarousel, UnderlineInput } from '../StaffLogin.jsx';
 import { partitionShishaOrders } from './shishaOrderFilters.js';
+import { getShishaHomeUrl, getShishaTabFromPath, getShishaTabUrl } from './shishaNavigation.js';
+import { useData } from '../../customer/components/context/DataContext';
 
 const METHODS = [
   ['MTN_MOBILE_MONEY', 'MTN Mobile Money'],
@@ -31,13 +33,6 @@ function readSession(requiredRole) {
     return null;
   }
   return null;
-}
-
-function shishaPathForRole(role) {
-  const normalizedRole = String(role || '').toUpperCase();
-  if (normalizedRole === 'SHISHA_WAITER') return '/shisha/waiter';
-  if (normalizedRole === 'SHISHA_CHEF') return '/shisha/mixer';
-  return '/shisha';
 }
 
 async function request(path, token, options = {}) {
@@ -139,14 +134,14 @@ function Field({ label, ...props }) {
 
 export default function ShishaDepartment({ requiredRole = null }) {
   const navigate = useNavigate();
-  const { search } = useLocation();
+  const location = useLocation();
+  const { setCurrentUser } = useData();
   const [session, setSession] = useState(() => readSession(requiredRole));
   const [email, setEmail] = useState('');
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [touchedEmail, setTouchedEmail] = useState(false);
   const [touchedPin, setTouchedPin] = useState(false);
-  const [tab, setTab] = useState('');
   const [orderQueueFilter, setOrderQueueFilter] = useState('incoming');
   const [packages, setPackages] = useState([]);
   const [packageSearch, setPackageSearch] = useState('');
@@ -254,14 +249,29 @@ export default function ShishaDepartment({ requiredRole = null }) {
           ? [['production', 'Production history', ClipboardList], ['reports', 'Reports', CircleDollarSign], ...(isDirector ? [['setup', 'HOD access', Users]] : [])]
           : [];
 
-  useEffect(() => {
-    if (navItems.length && !navItems.some(([key]) => key === tab)) setTab(navItems[0][0]);
-  }, [role, tab]);
+  const pathTab = getShishaTabFromPath(location.pathname, role);
+  const legacyTab = new URLSearchParams(location.search).get('tab');
+  const tab = navItems.some(([key]) => key === pathTab)
+    ? pathTab
+    : navItems.some(([key]) => key === legacyTab)
+      ? legacyTab
+      : navItems[0]?.[0] || '';
 
   useEffect(() => {
-    const requestedTab = new URLSearchParams(search).get('tab');
-    if (requestedTab && navItems.some(([key]) => key === requestedTab)) setTab(requestedTab);
-  }, [search, role]);
+    if (!session?.token || routeRoleMismatch || !tab) return;
+    const canonicalUrl = getShishaTabUrl(role, tab);
+    if (location.pathname !== canonicalUrl || location.search) {
+      navigate(canonicalUrl, { replace: true });
+    }
+  }, [location.pathname, location.search, navigate, role, routeRoleMismatch, session?.token, tab]);
+
+  function navigateToTab(nextTab) {
+    if (!navItems.some(([key]) => key === nextTab)) {
+      throw new Error(`Tab ${nextTab} is not available for the current Shisha role.`);
+    }
+    const destination = getShishaTabUrl(role, nextTab);
+    if (location.pathname !== destination || location.search) navigate(destination);
+  }
 
   async function loadData() {
     if (!session?.token) return;
@@ -339,7 +349,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
       setSession(next);
       window.dispatchEvent(new Event('kurax:staff-session-changed'));
       setPin('');
-      navigate(shishaPathForRole(next.role), { replace: true });
+      navigate(getShishaHomeUrl(next.role), { replace: true });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -355,6 +365,8 @@ export default function ShishaDepartment({ requiredRole = null }) {
     setShowLogoutDialog(false);
     localStorage.removeItem('kurax_shisha_session');
     localStorage.removeItem('kurax_user');
+    localStorage.removeItem('user');
+    setCurrentUser(null);
     setSession(null);
     window.dispatchEvent(new Event('kurax:staff-session-changed'));
     navigate('/shisha', { replace: true });
@@ -389,7 +401,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
       setCart([]);
       setTable('');
       setOrderNotes('');
-      setTab('my-orders');
+      navigateToTab('my-orders');
     }, 'Shisha order sent to the station.');
     if (submitted) setIsCartOpen(false);
   }
@@ -654,7 +666,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
   }
 
   if (routeRoleMismatch) {
-    return <Navigate to={shishaPathForRole(role)} replace />;
+    return <Navigate to={getShishaHomeUrl(role)} replace />;
   }
 
   return (
@@ -684,9 +696,9 @@ export default function ShishaDepartment({ requiredRole = null }) {
               : 'flex gap-1 overflow-x-auto border-b border-zinc-200'}`}
             aria-label="Shisha workspace"
           >
-            {navItems.map(([key, label, Icon]) => <button key={key} onClick={() => setTab(key)} aria-label={key === 'voids' && voidRequests.length ? `${label}, ${voidRequests.length} pending` : label} className={`flex items-center gap-2 text-sm font-bold transition ${isSidebarNav
+            {navItems.map(([key, label, Icon]) => <NavLink key={key} to={getShishaTabUrl(role, key)} end aria-label={key === 'voids' && voidRequests.length ? `${label}, ${voidRequests.length} pending` : label} className={`flex items-center gap-2 text-sm font-bold transition ${isSidebarNav
               ? `w-full rounded-lg border-l-4 px-3 py-3 text-left ${tab === key ? 'border-amber-600 bg-amber-50 text-zinc-950' : 'border-transparent text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'}`
-              : `shrink-0 border-b-2 px-4 py-3 ${tab === key ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}`}><Icon size={16} />{label}{key === 'voids' && voidRequests.length > 0 && <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-black leading-none text-white">{voidRequests.length > 99 ? '99+' : voidRequests.length}</span>}</button>)}
+              : `shrink-0 border-b-2 px-4 py-3 ${tab === key ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}`}><Icon size={16} />{label}{key === 'voids' && voidRequests.length > 0 && <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-black leading-none text-white">{voidRequests.length > 99 ? '99+' : voidRequests.length}</span>}</NavLink>)}
           </nav>
 
           <div className="min-w-0">
