@@ -299,7 +299,7 @@ const StaffLogin = () => {
 
         {/* Branding */}
         <div className="flex flex-col items-center text-center mb-4 relative z-10">
-          <img src={kuraxLogo} alt="Kurax" className="h-16 w-auto object-contain mb-2" />
+          <img src={kuraxLogo} alt="Kurax" className="h-16 w-16 rounded-full object-cover mb-2" />
           <h1 className="text-black text-lg font-black tracking-widest uppercase">Kurax Food</h1>
           <p className="text-black text-xs font-bold tracking-[0.2em] uppercase">Lounge & Bistro</p>
           <p className="text-zinc-700 text-[11px] font-medium tracking-wide mt-1">Luxury Dining & Rooftop Vibes</p>
