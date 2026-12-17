@@ -421,6 +421,51 @@ test('cashier confirms a 10000 single-item cash payment and saves its fiscal sna
   });
 });
 
+test('cashier confirms one queued unit without including paid or other queued sibling units', async () => {
+  const { app, calls, queue, order } = makeRequestHarness({
+    queueOverrides: {
+      label: 'Mojito · Unit 2',
+      amount: 15000,
+      method: 'Cash',
+    },
+  });
+  queue.item._unitIndex = 1;
+  order.items[0].unitStates[0] = { paid: true, paidAmount: 15000 };
+  order.items[0].unitStates[1] = {
+    paymentRequested: true,
+    cashierQueueId: 55,
+  };
+  order.items[1] = {
+    name: 'Another item',
+    quantity: 1,
+    price: 5000,
+    _rowPaid: false,
+  };
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/cashier-queue/55/confirm`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payment_lines: [{ method: 'Cash', amount: 15000 }] }),
+    });
+    const result = await response.json();
+    const insert = calls.find((call) => (
+      call.sql.includes('INSERT INTO public.orders')
+      && call.sql.includes('efris_fiscal_items')
+    ));
+
+    assert.equal(response.status, 200);
+    assert.equal(result.amount, 15000);
+    assert.equal(queue.status, 'Confirmed');
+    const snapshot = JSON.parse(insert.params[1]);
+    assert.equal(snapshot.length, 1);
+    assert.equal(snapshot[0].name, 'Mojito');
+    assert.equal(snapshot[0]._unitIndex, 1);
+    assert.equal(snapshot[0].payableAmount, 15000);
+  });
+});
+
 test('cashier confirms a 10000 multi-item cash payment and saves every paid line', async () => {
   const { app, calls, queue } = makeRequestHarness({
     queueOverrides: {

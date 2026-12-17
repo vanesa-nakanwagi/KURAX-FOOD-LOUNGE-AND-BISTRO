@@ -127,6 +127,47 @@ test('whole-item cashier confirmation snapshots only unpaid, non-voided units', 
     assert.equal(result.updatedOrders[0].items[0]._rowPaid, true);
   });
 
+  test('builds only the requested unit snapshot when sibling units are settled or queued', () => {
+    const sourceOrders = new Map([
+      [19, [{
+        name: 'Test cans',
+        quantity: 3,
+        price: 10000,
+        originalLineAmount: 30000,
+        unitStates: [
+          { paid: true, paidAmount: 10000 },
+          { paymentRequested: true, cashierQueueId: 88 },
+          { paymentRequested: true, cashierQueueId: 57 },
+        ],
+      }]],
+    ]);
+    const result = buildCashierPaymentSnapshotFromOrders({
+      queue: {
+        id: 57,
+        is_item: true,
+        item: {
+          name: 'Test cans',
+          _orderId: 19,
+          _orderItemIndex: 0,
+          _unitIndex: 2,
+        },
+      },
+      sourceOrders,
+      amount: 10000,
+      paymentMethod: 'cash',
+    });
+
+    assert.equal(result.reason, undefined);
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0]._unitIndex, 2);
+    assert.equal(result.items[0].payableAmount, 10000);
+    assert.deepEqual(result.updatedOrders[0].items[0].unitStates.map((state) => state.paid === true), [
+      true,
+      false,
+      true,
+    ]);
+  });
+
   test('builds a 10000 table snapshot from all unpaid source-order items', () => {
     const sourceOrders = new Map([
       [18, [

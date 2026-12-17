@@ -895,7 +895,7 @@ router.post("/send-to-cashier", async (req, res) => {
     return res.status(500).json({ error: 'Could not verify complimentary request status. Please retry.' });
   }
 
-  if (is_item && Number.isInteger(Number(item?._unitIndex))) {
+  if (is_item && hasQueueUnitIndex(item)) {
     if (!item?._orderId || !Number.isInteger(Number(item?._orderItemIndex))) {
       return res.status(400).json({ error: 'A valid item unit is required.' });
     }
