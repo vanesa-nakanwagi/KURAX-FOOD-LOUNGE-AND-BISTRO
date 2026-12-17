@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useData } from '../customer/components/context/DataContext';
 import kuraxLogo from '../customer/assets/images/optimized/logo.jpg';
 import { CASHIER_SESSION_KEY } from './cashier/cashierApi';
-import { getValidWaiterSession } from './utils/staffSession';
+import { getValidStaffSession } from './utils/staffSession';
 
 import carouselImg1 from '../customer/assets/images/optimized/carousel-1.jpg';
 import carouselImg2 from '../customer/assets/images/optimized/carousel-2.jpg';
@@ -230,10 +230,22 @@ const StaffLogin = () => {
   const { setCurrentUser } = useData();
 
   useEffect(() => {
-    const waiterSession = getValidWaiterSession();
-    if (!waiterSession) return;
-    setCurrentUser(waiterSession);
-    navigate('/waiter/take-order', { replace: true });
+    const savedSession = getValidStaffSession();
+    const roleRoutes = {
+      WAITER: '/waiter/take-order',
+      SUPERVISOR: '/supervisor/take-order',
+      MANAGER: '/staff/manager/dashboard',
+      CHEF: '/kitchen/orders',
+      BARMAN: '/barman/orders',
+      BARISTA: '/barista/orders',
+      KITCHEN_HOD: '/kitchen/hod/orders',
+      BAR_HOD: '/barman/hod/orders',
+      BARISTA_HOD: '/barista/hod/orders',
+    };
+    const destination = roleRoutes[String(savedSession?.role || '').trim().toUpperCase()];
+    if (!savedSession || !destination) return;
+    setCurrentUser(savedSession);
+    navigate(destination, { replace: true });
   }, [navigate, setCurrentUser]);
 
   // Validation
@@ -277,16 +289,16 @@ const StaffLogin = () => {
           DIRECTOR: '/director/dashboard',
           WAITER: '/waiter/take-order',
           CASHIER: '/cashier',
-          BARISTA: '/barista',
-          BARMAN: '/barman',
+          BARISTA: '/barista/orders',
+          BARMAN: '/barman/orders',
           ACCOUNTANT: '/accountant',
           'CONTENT-MANAGER': '/content-creator',
-          MANAGER: '/staff/manager',
-          SUPERVISOR: '/supervisor',
-          CHEF: '/kitchen',
-          KITCHEN_HOD: '/kitchen/hod',
-          BAR_HOD: '/barman/hod',
-          BARISTA_HOD: '/barista/hod',
+          MANAGER: '/staff/manager/dashboard',
+          SUPERVISOR: '/supervisor/take-order',
+          CHEF: '/kitchen/orders',
+          KITCHEN_HOD: '/kitchen/hod/orders',
+          BAR_HOD: '/barman/hod/orders',
+          BARISTA_HOD: '/barista/hod/orders',
         };
         navigate(roleRoutes[role] || '/staff/dashboard', { replace: true });
       } else {

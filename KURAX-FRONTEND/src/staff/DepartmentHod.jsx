@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from './components/LogoutConfirmDialog';
 import { ArrowRight, BellRing, Boxes, ChefHat, ClipboardList, CircleDollarSign, Coffee, Download, FileSpreadsheet, LogOut, RefreshCw, Search, Wine } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -7,6 +7,7 @@ import ProductionPanel from './components/ProductionPanel';
 import API_URL from '../config/api';
 import { downloadReportPdf } from './reportExport';
 import DepartmentInventory from './DepartmentInventory';
+import { useData } from '../customer/components/context/DataContext';
 import { isCompletedTicket, isCompletedTodayTicket } from '../utils/departmentTicketStatus.js';
 
 const DEPARTMENTS = {
@@ -85,13 +86,14 @@ async function request(path, token, options = {}) {
 
 export default function DepartmentHod({ department: departmentKey = 'all', embedded = false, initialRange = null }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { setCurrentUser } = useData();
   const [session] = useState(readSession);
   const [tickets, setTickets] = useState([]);
   const [report, setReport] = useState(null);
   const [preset, setPreset] = useState(() => initialRange ? 'Custom' : 'Today');
   const [reportMonth, setReportMonth] = useState(() => kampalaToday().slice(0, 7));
   const [[from, to], setRange] = useState(() => initialRange?.start && initialRange?.end ? [initialRange.start, initialRange.end] : datesFor('Today'));
-  const [tab, setTab] = useState(departmentKey === 'all' ? 'reports' : 'orders');
   const [ticketView, setTicketView] = useState('active');
   const [tableSearch, setTableSearch] = useState('');
   const [error, setError] = useState('');
@@ -116,9 +118,28 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   const DepartmentIcon = config?.icon || ClipboardList;
   const role = String(session?.role || '').toUpperCase();
   const isManagement = departmentKey === 'all';
+  const departmentBasePath = {
+    kitchen: '/kitchen/hod',
+    bar: '/barman/hod',
+    barista: '/barista/hod',
+  }[departmentKey];
+  const routeTab = location.pathname.slice(departmentBasePath?.length || 0).split('/').filter(Boolean)[0];
+  const tab = isManagement
+    ? 'reports'
+    : ['orders', 'inventory', 'reports'].includes(routeTab) ? routeTab : 'orders';
   const allowed = isManagement
     ? ['DIRECTOR', 'MANAGER', 'ACCOUNTANT'].includes(session?.role)
     : session?.role === config?.role;
+
+  useEffect(() => {
+    if (isManagement) return;
+    const suffix = location.pathname
+      .slice(departmentBasePath.length)
+      .replace(/^\/+|\/+$/g, '');
+    if (!['orders', 'inventory', 'reports'].includes(suffix)) {
+      navigate(`${departmentBasePath}/orders`, { replace: true });
+    }
+  }, [departmentBasePath, isManagement, location.pathname, navigate]);
 
   useEffect(() => {
     if (!session?.token || !allowed) return undefined;
@@ -588,7 +609,9 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   function confirmLogout() {
     setShowLogoutDialog(false);
     localStorage.removeItem('kurax_user');
-    navigate('/staff/login');
+    setCurrentUser(null);
+    window.dispatchEvent(new Event('kurax:staff-session-changed'));
+    navigate('/staff/login', { replace: true });
   }
 
   if (!session?.token) return <><LogoutConfirmDialog open={showLogoutDialog} onConfirm={confirmLogout} onCancel={() => setShowLogoutDialog(false)} /><main className="min-h-screen bg-white p-8 text-black">Sign in to continue.</main></>;
@@ -650,7 +673,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       {!isManagement && <div className="mx-auto mb-6 flex max-w-[1440px] flex-col justify-between gap-4 px-5 pt-6 sm:flex-row sm:items-end md:px-8"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-amber-700">Department control</p><h1 className="mt-1 text-3xl font-black tracking-tight">{config.title}</h1></div><div className="text-xs font-medium text-zinc-500">Connected to restaurant orders and waiter updates</div></div>}
       <div className={`mx-auto ${isManagement ? 'w-full px-5 py-6 sm:px-8' : 'max-w-[1440px] px-5 pb-8 md:px-8'}`}>
         {!isManagement && <nav className="mb-6 flex gap-1 overflow-x-auto border-b border-zinc-200" aria-label="Department workspace">
-          {tabs.map(([key, label, Icon]) => <button key={key} onClick={() => setTab(key)} className={`flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-bold transition ${tab === key ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}><Icon size={16} /> {label}</button>)}
+          {tabs.map(([key, label, Icon]) => <NavLink key={key} to={`${departmentBasePath}/${key}`} end className={({ isActive }) => `flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-bold transition ${isActive ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}><Icon size={16} /> {label}</NavLink>)}
         </nav>}
         {error && <div className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">{error}</div>}
         {isManagement && reportLoading && <p role="status" className="mb-4 text-sm font-semibold text-zinc-600">Loading department report…</p>}

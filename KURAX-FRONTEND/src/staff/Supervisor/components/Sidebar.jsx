@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
 import { 
   ClipboardList, Target, Clock, LogOut, History, LayoutGrid, 
   MoreVertical, X, Menu
@@ -12,25 +12,21 @@ import LogoutConfirmDialog from "../../components/LogoutConfirmDialog";
 //  Store component FUNCTIONS, not JSX
 const DEFAULT_MENU = [
   //{ id: "order",   label: "Take Order",        icon: ClipboardList },
-  { id: "order", label: "take order", icon: ClipboardList },
-  { id: "status",  label: "order status",      icon: Clock },
-  { id: "history", label: "Performance Hub",   icon: History },
-  { id: "tables",  label: "manage table",      icon: LayoutGrid },
-  { id: "targets", label: "set staff targets", icon: Target },
+  { id: "order", label: "take order", path: "/supervisor/take-order", icon: ClipboardList },
+  { id: "status",  label: "order status", path: "/supervisor/view-order-status", icon: Clock },
+  { id: "history", label: "Performance Hub", path: "/supervisor/manage-order", icon: History },
+  { id: "tables",  label: "manage table", path: "/supervisor/manage-table", icon: LayoutGrid },
+  { id: "targets", label: "set staff targets", path: "/supervisor/staff-targets", icon: Target },
 ];
 
 const BOTTOM_NAV_ITEMS = [
-  { id: "status", label: "status", icon: Clock },
-  { id: "targets", label: "targets", icon: Target },
+  { id: "status", label: "status", path: "/supervisor/view-order-status", icon: Clock },
+  { id: "targets", label: "targets", path: "/supervisor/staff-targets", icon: Target },
 ];
 
-const DRAWER_MENU_ITEMS = DEFAULT_MENU.filter(
-  item => !BOTTOM_NAV_ITEMS.some(nav => nav.id === item.id)
-);
-
-export default function Sidebar({ activeTab, setActiveTab, menuItems, openMenuRequest = 0 }) {
+export default function Sidebar({ menuItems, onNavigate, openMenuRequest = 0 }) {
   const { theme } = useTheme();
-  const { currentUser } = useData();
+  const { currentUser, setCurrentUser } = useData();
   const navigate = useNavigate();
   const [isMobile, setIsMobile] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -67,18 +63,21 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, openMenuRe
     setShowLogoutDialog(false);
     localStorage.removeItem("user");
     localStorage.removeItem("kurax_user");
-    navigate("/staff/login");
+    setCurrentUser(null);
+    navigate("/staff/login", { replace: true });
   };
 
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
 
   // Unified NavButton – expects item.icon to be a component function
-  const NavButton = ({ item, showLabel = true, onClick, isActive }) => {
+  const NavButton = ({ item, showLabel = true, onClick }) => {
     const Icon = item.icon;
     return (
-      <button
+      <NavLink
+        to={item.path}
+        end
         onClick={onClick}
-        className={`
+        className={({ isActive }) => `
           w-full flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-bold transition-all
           ${showLabel ? "justify-start" : "justify-center"}
           ${isActive
@@ -89,9 +88,13 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, openMenuRe
           }
         `}
       >
-        <Icon size={18} className={isActive ? "text-black" : "text-yellow-500"} />
-        {showLabel && <span className="truncate">{item.label}</span>}
-      </button>
+        {({ isActive }) => (
+          <>
+            <Icon size={18} className={isActive ? "text-black" : "text-yellow-500"} />
+            {showLabel && <span className="truncate">{item.label}</span>}
+          </>
+        )}
+      </NavLink>
     );
   };
 
@@ -146,13 +149,15 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, openMenuRe
             </div>
 
             <nav className="flex-1 overflow-y-auto px-4 py-3 space-y-1">
-              {DRAWER_MENU_ITEMS.map(item => (
+              {items.filter(item => !BOTTOM_NAV_ITEMS.some(nav => nav.id === item.id)).map(item => (
                 <NavButton
                   key={item.id}
                   item={item}
                   showLabel={true}
-                  isActive={activeTab === item.id}
-                  onClick={() => { setActiveTab(item.id); setIsMenuOpen(false); }}
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    onNavigate?.();
+                  }}
                 />
               ))}
             </nav>
@@ -174,23 +179,23 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, openMenuRe
           style={{ paddingBottom: "env(safe-area-inset-bottom, 6px)" }}
         >
           {BOTTOM_NAV_ITEMS.map(item => {
-            const isActive = activeTab === item.id;
             const Icon = item.icon;
             return (
-              <button
+              <NavLink
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`relative flex-1 flex flex-col items-center justify-center gap-1 py-2 rounded-xl transition-all
-                  ${isActive
-                    ? "bg-yellow-500 text-black"
-                    : isDark
-                      ? "text-zinc-500 hover:text-white"
-                      : "text-gray-600 hover:text-gray-900"
-                  }`}
+                to={item.path}
+                end
+                onClick={onNavigate}
+                className={({ isActive }) => `relative flex-1 flex flex-col items-center justify-center gap-1 py-2 rounded-xl transition-all
+                  ${isActive ? "bg-yellow-500 text-black" : isDark ? "text-zinc-500 hover:text-white" : "text-gray-600 hover:text-gray-900"}`}
               >
-                <Icon size={20} className={isActive ? "text-black" : "text-yellow-500"} />
-                <span className="text-[8px] font-black tracking-wide">{item.label}</span>
-              </button>
+                {({ isActive }) => (
+                  <>
+                    <Icon size={20} className={isActive ? "text-black" : "text-yellow-500"} />
+                    <span className="text-[8px] font-black tracking-wide">{item.label}</span>
+                  </>
+                )}
+              </NavLink>
             );
           })}
         </div>
@@ -242,8 +247,7 @@ export default function Sidebar({ activeTab, setActiveTab, menuItems, openMenuRe
             key={item.id}
             item={item}
             showLabel={true}
-            isActive={activeTab === item.id}
-            onClick={() => setActiveTab(item.id)}
+            onClick={onNavigate}
           />
         ))}
       </nav>

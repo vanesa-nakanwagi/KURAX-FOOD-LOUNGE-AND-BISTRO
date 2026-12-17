@@ -209,7 +209,7 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
 
 // ─── MAIN ────────────────────────────────────────────────────────────────────
 export default function BarmanDisplay() {
-  const { orders = [], setOrders, refreshData } = useData() || {};
+  const { orders = [], setOrders, refreshData, setCurrentUser } = useData() || {};
   const navigate = useNavigate();
 
   const savedUser = useMemo(() => {
@@ -239,7 +239,9 @@ export default function BarmanDisplay() {
   const confirmLogout  = () => {
     setShowLogoutDialog(false);
     localStorage.removeItem("kurax_user");
-    navigate("/staff/login");
+    setCurrentUser(null);
+    window.dispatchEvent(new Event("kurax:staff-session-changed"));
+    navigate("/staff/login", { replace: true });
   };
 
   const [audioEnabled,  setAudioEnabled]  = useState(false);

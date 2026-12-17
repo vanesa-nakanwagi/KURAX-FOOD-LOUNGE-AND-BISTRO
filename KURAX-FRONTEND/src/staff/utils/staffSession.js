@@ -1,9 +1,10 @@
-export function getValidWaiterSession() {
+export function getValidStaffSession(expectedRole) {
   try {
     const session = JSON.parse(localStorage.getItem("kurax_user") || "null");
     if (
       !session ||
-      String(session.role || "").trim().toUpperCase() !== "WAITER" ||
+      !String(session.role || "").trim() ||
+      (expectedRole && String(session.role).trim().toUpperCase() !== expectedRole) ||
       session.id == null ||
       typeof session.token !== "string"
     ) {
@@ -22,4 +23,8 @@ export function getValidWaiterSession() {
   } catch {
     return null;
   }
+}
+
+export function getValidWaiterSession() {
+  return getValidStaffSession("WAITER");
 }

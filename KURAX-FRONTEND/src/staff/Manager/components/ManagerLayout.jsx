@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { 
   Lock, ShieldCheck, RefreshCcw, Clock, AlertTriangle,
   Menu as MenuIcon, Zap, Bell, CreditCard 
@@ -27,9 +28,11 @@ import useOrderPermission from "../../hooks/useOrderPermission";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
 import { useData }  from "../../../customer/components/context/DataContext";
 import API_URL      from "../../../config/api";
+import { getValidStaffSession } from "../../utils/staffSession";
 
 export default function ManagerLayout() {
-  const [activeTab, setActiveTab] = useState("target");
+  const location = useLocation();
+  const navigate = useNavigate();
   const [isShiftModalOpen, setIsShiftModalOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [openMenuRequest, setOpenMenuRequest] = useState(0);
@@ -44,13 +47,24 @@ export default function ManagerLayout() {
   const { currentUser } = useData();
   const isGranted = useOrderPermission(currentUser);
   const isDark = theme === 'dark';
+  const savedUser = getValidStaffSession("MANAGER");
+  const tabPaths = {
+    target: "/staff/manager/dashboard",
+    order: "/staff/manager/take-order",
+    history: "/staff/manager/performance-hub",
+    manage: "/staff/manager/manage-table",
+    "live-audit": "/staff/manager/live-audit",
+    tables: "/staff/manager/all-floor",
+    status: "/staff/manager/order-status",
+    reconciliation: "/staff/manager/payment-reconciliation",
+    reports: "/staff/manager/staff-performance",
+    "department-reports": "/staff/manager/department-reports",
+    complimentary: "/staff/manager/complimentary-items",
+    "shisha-sales": "/staff/manager/shisha-sales",
+    "audit-trail": "/staff/manager/audit-trail",
+  };
+  const activeTab = Object.keys(tabPaths).find(tab => tabPaths[tab] === location.pathname) || "target";
 
-  // Safe User Retrieval from localStorage or Context
-  const savedUser = (() => { 
-    try { return JSON.parse(localStorage.getItem('kurax_user') || '{}'); } 
-    catch { return {}; } 
-  })();
-  
   const currentStaffId   = currentUser?.id   || savedUser?.id;
   const currentStaffName = currentUser?.name || savedUser?.name || "Manager";
   const staffToken = currentUser?.token || savedUser?.token;
@@ -181,7 +195,7 @@ export default function ManagerLayout() {
         if (currentStaffId != null && order?.tableName) {
           localStorage.setItem(`kurax_table_${currentStaffId}`, order.tableName);
         }
-        setActiveTab("order");
+        navigate("/staff/manager/take-order");
         setIsMobileMenuOpen(true);
         setOpenMenuRequest(request => request + 1);
       }} />;
@@ -197,14 +211,7 @@ export default function ManagerLayout() {
     }
   };
 
-  const handleTabChange = (tabId) => {
-    if (tabId === "shift") {
-      setIsShiftModalOpen(true);
-    } else {
-      setActiveTab(tabId);
-      setIsMobileMenuOpen(false);
-    }
-  };
+  if (!savedUser) return <Navigate to="/staff/login" replace />;
 
   return (
     <div className={`flex h-[100dvh] w-full font-[Outfit] overflow-hidden transition-colors duration-500 ${
@@ -234,8 +241,7 @@ export default function ManagerLayout() {
         isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
       } ${isDark ? 'bg-zinc-950 border-white/5' : 'bg-white border-black/5'}`}>
         <Sidebar
-          activeTab={activeTab}
-          setActiveTab={handleTabChange}
+          onNavigate={() => setIsMobileMenuOpen(false)}
           voidCount={voidRequests.length}
           openMenuRequest={openMenuRequest}
         />
@@ -263,6 +269,7 @@ export default function ManagerLayout() {
         {/* Dynamic Content Wrapper */}
         <div className="flex-1 min-w-0 w-full max-w-full pb-10 px-4 pt-20 lg:pt-10">
           {renderContent()}
+          <Outlet />
         </div>
       </main>
 

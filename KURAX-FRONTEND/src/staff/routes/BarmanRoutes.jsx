@@ -1,17 +1,22 @@
 import React from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
-import BarmanDisplay from "../Barman/BarmanDisplay"; // Adjust path as needed
+import BarmanDisplay from "../Barman/BarmanDisplay";
 import DepartmentHod from "../DepartmentHod";
+import StaffRoleGuard from "./StaffRoleGuard";
 
 export default function BarmanRoutes() {
   return (
     <Routes>
-      <Route path="hod" element={<DepartmentHod department="bar" />} />
-      {/* This renders at the base /barman path */}
-      <Route path="/" element={<BarmanDisplay />} />
-      
-      {/* Redirects any mistyped /barman/* sub-routes back to the main bar feed */}
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route index element={<Navigate to="/barman/orders" replace />} />
+      <Route
+        path="orders"
+        element={<StaffRoleGuard role="BARMAN"><BarmanDisplay /></StaffRoleGuard>}
+      />
+      <Route
+        path="hod/*"
+        element={<StaffRoleGuard role="BAR_HOD"><DepartmentHod department="bar" /></StaffRoleGuard>}
+      />
+      <Route path="*" element={<Navigate to="/barman/orders" replace />} />
     </Routes>
   );
 }

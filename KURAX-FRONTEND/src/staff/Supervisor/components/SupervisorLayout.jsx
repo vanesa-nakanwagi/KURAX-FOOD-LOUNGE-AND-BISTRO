@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { Navigate, useLocation, useNavigate, Outlet } from "react-router-dom";
 import { Lock, ShieldCheck, RefreshCcw, LayoutGrid, Menu as MenuIcon, Zap, Bell } from "lucide-react";
 import { BarChart3, ClipboardList, Clock, History, Target } from "lucide-react";
 import { Flame } from "lucide-react";
@@ -16,20 +17,22 @@ import API_URL from "../../../config/api";
 import StaffSalesPerformance from "../../components/StaffSalesPerformance";
 import ShishaSalesReports from "../../Shisha/ShishaSalesReports";
 import useOrderPermission from "../../hooks/useOrderPermission";
+import { getValidStaffSession } from "../../utils/staffSession";
 
 // ── MENU CONFIGURATION (Shift Removed) ──────────────────────────────────────
 const SUPERVISOR_MENU = [
-  { id: "order",   label: "Take Order",        icon: ClipboardList },
-  { id: "manage",  label: "Manage Order",      icon: History },
-  { id: "tables",  label: "Manage Table",      icon: LayoutGrid },
-  { id: "status",  label: "View Order Status", icon: Clock },
-  { id: "targets", label: "Staff Targets",     icon: Target },
-  { id: "performance", label: "Staff Performance", icon: BarChart3 },
-  { id: "shisha-sales", label: "Shisha Sales", icon: Flame },
+  { id: "order",   label: "Take Order",        path: "/supervisor/take-order", icon: ClipboardList },
+  { id: "manage",  label: "Manage Order",       path: "/supervisor/manage-order", icon: History },
+  { id: "tables",  label: "Manage Table",       path: "/supervisor/manage-table", icon: LayoutGrid },
+  { id: "status",  label: "View Order Status",  path: "/supervisor/view-order-status", icon: Clock },
+  { id: "targets", label: "Staff Targets",      path: "/supervisor/staff-targets", icon: Target },
+  { id: "performance", label: "Staff Performance", path: "/supervisor/staff-performance", icon: BarChart3 },
+  { id: "shisha-sales", label: "Shisha Sales",  path: "/supervisor/shisha-sales", icon: Flame },
 ];
 
 export default function SupervisorLayout() {
-  const [activeTab, setActiveTab] = useState("order");
+  const location = useLocation();
+  const navigate = useNavigate();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [openMenuRequest, setOpenMenuRequest] = useState(0);
   const [selectedTableData, setSelectedTableData] = useState(null);
@@ -39,10 +42,8 @@ export default function SupervisorLayout() {
   const isGranted = useOrderPermission(currentUser);
   const isDark = theme === "dark";
 
-  const savedUser = (() => { 
-    try { return JSON.parse(localStorage.getItem("kurax_user") || "{}"); } 
-    catch { return {}; } 
-  })();
+  const savedUser = getValidStaffSession("SUPERVISOR");
+  const activeTab = SUPERVISOR_MENU.find(item => item.path === location.pathname)?.id || "order";
   
   const currentStaffName = currentUser?.name || savedUser?.name || "Supervisor";
 
@@ -73,7 +74,7 @@ export default function SupervisorLayout() {
           <OrderHistory
             onAddItems={(order) => {
               setSelectedTableData({ name: order.tableName, items: order.items || [] });
-              setActiveTab("order");
+              navigate("/supervisor/take-order");
               setIsMobileMenuOpen(true);
               setOpenMenuRequest(request => request + 1);
             }}
@@ -83,6 +84,8 @@ export default function SupervisorLayout() {
         return isGranted ? <NewOrder staffRole="SUPERVISOR" /> : <LockedView name={currentStaffName} role="Supervisor" />;
     }
   };
+
+  if (!savedUser) return <Navigate to="/staff/login" replace />;
 
   return (
     <div className={`flex h-[100dvh] w-full font-[Outfit] overflow-hidden transition-colors duration-500 ${
@@ -112,12 +115,8 @@ export default function SupervisorLayout() {
         isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
       }`}>
         <Sidebar
-          activeTab={activeTab}
           openMenuRequest={openMenuRequest}
-          setActiveTab={(tabId) => {
-            setActiveTab(tabId);
-            setIsMobileMenuOpen(false);
-          }}
+          onNavigate={() => setIsMobileMenuOpen(false)}
           menuItems={SUPERVISOR_MENU}
         />
       </aside>
@@ -141,6 +140,7 @@ export default function SupervisorLayout() {
 
         <div className="flex-1 pb-10">
           {renderContent()}
+          <Outlet />
         </div>
       </main>
     </div>

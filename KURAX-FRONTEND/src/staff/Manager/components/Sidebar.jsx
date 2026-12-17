@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
 import {
   ClipboardList,
   LayoutDashboard,
@@ -24,24 +24,24 @@ import { useTheme } from "../../../customer/components/context/ThemeContext";
 import LogoutConfirmDialog from "../../components/LogoutConfirmDialog";
 
 const NAV_ITEMS = [
-  { id: "target", label: "Dashboard", short: "Home", icon: LayoutDashboard },
-  { id: "order",   label: "Take Order",       short: "Order",   icon: ClipboardList },
-  { id: "history", label: "Performance Hub",   short: "Performance", icon: History },
-  { id: "manage",  label: "Manage Table",      short: "Table",   icon: Table },
-  { id: "live-audit", label: "Live Audit", short: "Audit", icon: CheckCircle2 },
-  { id: "tables",  label: "All Floor",         short: "Floor",   icon: LayoutDashboard },
-  { id: "status",  label: "Order Status",      short: "Status",  icon: Clock },
-  { id: "reconciliation", label: "Payment Reconciliation", short: "Reconcile", icon: WalletCards },
-  { id: "reports", label: "Staff Performance", short: "Reports", icon: BarChart3 },
-  { id: "department-reports", label: "Department Reports", short: "Dept. Sales", icon: CircleDollarSign },
-  { id: "complimentary", label: "Complimentary Items", short: "Complimentary", icon: Gift },
-  { id: "shisha-sales", label: "Shisha Sales", short: "Shisha", icon: Flame },
-  { id: "audit-trail", label: "Audit Trail", short: "Audit", icon: ClipboardList },
+  { id: "target", label: "Dashboard", path: "/staff/manager/dashboard", short: "Home", icon: LayoutDashboard },
+  { id: "order", label: "Take Order", path: "/staff/manager/take-order", short: "Order", icon: ClipboardList },
+  { id: "history", label: "Performance Hub", path: "/staff/manager/performance-hub", short: "Performance", icon: History },
+  { id: "manage", label: "Manage Table", path: "/staff/manager/manage-table", short: "Table", icon: Table },
+  { id: "live-audit", label: "Live Audit", path: "/staff/manager/live-audit", short: "Audit", icon: CheckCircle2 },
+  { id: "tables", label: "All Floor", path: "/staff/manager/all-floor", short: "Floor", icon: LayoutDashboard },
+  { id: "status", label: "Order Status", path: "/staff/manager/order-status", short: "Status", icon: Clock },
+  { id: "reconciliation", label: "Payment Reconciliation", path: "/staff/manager/payment-reconciliation", short: "Reconcile", icon: WalletCards },
+  { id: "reports", label: "Staff Performance", path: "/staff/manager/staff-performance", short: "Reports", icon: BarChart3 },
+  { id: "department-reports", label: "Department Reports", path: "/staff/manager/department-reports", short: "Dept. Sales", icon: CircleDollarSign },
+  { id: "complimentary", label: "Complimentary Items", path: "/staff/manager/complimentary-items", short: "Complimentary", icon: Gift },
+  { id: "shisha-sales", label: "Shisha Sales", path: "/staff/manager/shisha-sales", short: "Shisha", icon: Flame },
+  { id: "audit-trail", label: "Audit Trail", path: "/staff/manager/audit-trail", short: "Audit", icon: ClipboardList },
 ];
 
-export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 0, voidCount = 0, openMenuRequest = 0 }) {
+export default function ManagerSidebar({ debtorCount = 0, voidCount = 0, openMenuRequest = 0, onNavigate }) {
   const { theme } = useTheme();
-  const { currentUser } = useData();
+  const { currentUser, setCurrentUser } = useData();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -62,18 +62,13 @@ export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 
   const confirmLogout = () => {
     setShowLogoutDialog(false);
     localStorage.removeItem("kurax_user");
-    navigate("/staff/login");
+    localStorage.removeItem("user");
+    setCurrentUser(null);
+    navigate("/staff/login", { replace: true });
   };
 
-  const handleTab = (id) => {
-    setActiveTab(id);
-    setMobileOpen(false);
-  };
-
-  // Consistent NavButton style (mirrors Director sidebar)
   const NavBtn = ({ item, showLabel = true }) => {
     const Icon = item.icon;
-    const isActive = activeTab === item.id;
     const badgeCount = item.id === "tables"
       ? debtorCount
       : item.id === "live-audit"
@@ -82,9 +77,14 @@ export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 
     const hasBadge = badgeCount > 0;
 
     return (
-      <button
-        onClick={() => handleTab(item.id)}
-        className={`
+      <NavLink
+        to={item.path}
+        end
+        onClick={() => {
+          setMobileOpen(false);
+          onNavigate?.();
+        }}
+        className={({ isActive }) => `
           w-full flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-bold transition-all
           ${showLabel ? "justify-start" : "justify-center"}
           ${
@@ -96,17 +96,21 @@ export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 
           }
         `}
       >
-        <Icon size={18} className={isActive ? "text-black" : "text-yellow-500"} />
-        {showLabel && <span className="truncate">{item.label}</span>}
-        {hasBadge && (
-          <span
-            className={`ml-auto px-1.5 py-0.5 rounded-full text-[8px] font-black shrink-0
-              ${isActive ? "bg-black text-yellow-500" : "bg-rose-500 text-white"}`}
-          >
-            {badgeCount}
-          </span>
+        {({ isActive }) => (
+          <>
+            <Icon size={18} className={isActive ? "text-black" : "text-yellow-500"} />
+            {showLabel && <span className="truncate">{item.label}</span>}
+            {hasBadge && (
+              <span
+                className={`ml-auto px-1.5 py-0.5 rounded-full text-[8px] font-black shrink-0
+                  ${isActive ? "bg-black text-yellow-500" : "bg-rose-500 text-white"}`}
+              >
+                {badgeCount}
+              </span>
+            )}
+          </>
         )}
-      </button>
+      </NavLink>
     );
   };
 
@@ -260,17 +264,25 @@ export default function ManagerSidebar({ activeTab, setActiveTab, debtorCount = 
       >
         {NAV_ITEMS.slice(0, 5).map((item) => {
           const Icon = item.icon;
-          const isActive = activeTab === item.id;
           return (
-            <button
+            <NavLink
               key={item.id}
-              onClick={() => handleTab(item.id)}
-              className={`flex flex-col items-center gap-0.5 px-2 py-2 rounded-xl flex-1 transition-all
+              to={item.path}
+              end
+              onClick={() => {
+                setMobileOpen(false);
+                onNavigate?.();
+              }}
+              className={({ isActive }) => `flex flex-col items-center gap-0.5 px-2 py-2 rounded-xl flex-1 transition-all
                 ${isActive ? "text-yellow-500" : isDark ? "text-zinc-600" : "text-gray-400"}`}
             >
-              <Icon size={20} className={isActive ? "scale-110" : ""} />
-              <span className="text-[8px] font-black uppercase tracking-wide">{item.short}</span>
-            </button>
+              {({ isActive }) => (
+                <>
+                  <Icon size={20} className={isActive ? "scale-110" : ""} />
+                  <span className="text-[8px] font-black uppercase tracking-wide">{item.short}</span>
+                </>
+              )}
+            </NavLink>
           );
         })}
         <button
