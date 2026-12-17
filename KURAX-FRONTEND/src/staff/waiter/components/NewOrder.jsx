@@ -36,7 +36,6 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
   const isManagerOrder = staffRole === "MANAGER";
   const mobileHeaderClass = isManagerOrder ? "lg:hidden" : "md:hidden";
   const desktopHeaderClass = isManagerOrder ? "hidden lg:block" : "hidden md:block";
-  const stickySearchTopClass = isManagerOrder ? "top-16 lg:top-0" : "top-16 md:top-0";
   const CART_KEY = staffRole === "WAITER" ? "kurax_staff_cart" : `kurax_cart_${staffUser?.id ?? "guest"}`;
   const TABLE_KEY = staffRole === "WAITER" ? "kurax_table_name" : `kurax_table_${staffUser?.id ?? "guest"}`;
   
@@ -286,6 +285,54 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
           </div>
         </div>
 
+        <div className={`${mobileHeaderClass} z-30 shrink-0 border-b px-4 pb-3 pt-16 ${
+          theme === 'dark' ? 'border-white/5 bg-black' : 'border-black/5 bg-gray-50'
+        }`}>
+          <div className="flex items-center gap-3">
+            <div className="relative min-w-0 flex-1">
+              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500" size={18} />
+              <input
+                type="text"
+                aria-label="Search all menu categories"
+                placeholder="Search all menu categories..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className={`w-full rounded-2xl border-none py-3 pl-12 pr-12 text-sm font-bold outline-none transition-all ${
+                  theme === 'dark' ? 'bg-zinc-900 text-white focus:ring-1 ring-yellow-500/50' : 'bg-zinc-100 text-zinc-900 focus:ring-1 ring-yellow-500'
+                }`}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear menu search"
+                  onClick={() => setSearchQuery("")}
+                  className={`absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-2 transition-colors ${
+                    theme === 'dark' ? 'text-zinc-400 hover:bg-zinc-800 hover:text-white' : 'text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900'
+                  }`}
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+            <div className="relative flex shrink-0 items-center justify-center">
+              <button
+                onClick={() => setIsCartOpen(true)}
+                className={`rounded-full p-3 transition-all active:scale-95 hover:scale-105 ${
+                  theme === 'dark' ? 'bg-zinc-900 text-white' : 'bg-yellow-400 text-black'
+                }`}
+                aria-label="Open cart"
+              >
+                <ShoppingCart size={22} />
+              </button>
+              {cart.length > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-yellow-500 text-[10px] font-black text-black shadow-md">
+                  {cart.reduce((s, i) => s + i.quantity, 0)}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
         <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6 pt-4 sm:pt-6 pb-24 md:pb-6 custom-scrollbar">
           <div className={`${mobileHeaderClass} border-b px-1 pb-4 ${theme === 'dark' ? 'border-white/5' : 'border-black/5'}`}>
             <div className="flex items-center justify-between gap-3">
@@ -320,54 +367,6 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
                   </button>
                 </div>
               )}
-            </div>
-          </div>
-
-          <div className={`${mobileHeaderClass} sticky ${stickySearchTopClass} z-30 -mx-4 border-b px-4 pb-3 pt-3 ${
-            theme === 'dark' ? 'border-white/5 bg-black' : 'border-black/5 bg-gray-50'
-          }`}>
-            <div className="flex items-center gap-3">
-              <div className="relative min-w-0 flex-1">
-                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500" size={18} />
-                <input
-                  type="text"
-                  aria-label="Search all menu categories"
-                  placeholder="Search all menu categories..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className={`w-full rounded-2xl border-none py-3 pl-12 pr-12 text-sm font-bold outline-none transition-all ${
-                    theme === 'dark' ? 'bg-zinc-900 text-white focus:ring-1 ring-yellow-500/50' : 'bg-zinc-100 text-zinc-900 focus:ring-1 ring-yellow-500'
-                  }`}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    aria-label="Clear menu search"
-                    onClick={() => setSearchQuery("")}
-                    className={`absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-2 transition-colors ${
-                      theme === 'dark' ? 'text-zinc-400 hover:bg-zinc-800 hover:text-white' : 'text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900'
-                    }`}
-                  >
-                    <X size={16} />
-                  </button>
-                )}
-              </div>
-              <div className="relative flex shrink-0 items-center justify-center">
-                <button
-                  onClick={() => setIsCartOpen(true)}
-                  className={`rounded-full p-3 transition-all active:scale-95 hover:scale-105 ${
-                    theme === 'dark' ? 'bg-zinc-900 text-white' : 'bg-yellow-400 text-black'
-                  }`}
-                  aria-label="Open cart"
-                >
-                  <ShoppingCart size={22} />
-                </button>
-                {cart.length > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-yellow-500 text-[10px] font-black text-black shadow-md">
-                    {cart.reduce((s, i) => s + i.quantity, 0)}
-                  </span>
-                )}
-              </div>
             </div>
           </div>
 
