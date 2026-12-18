@@ -32,7 +32,6 @@ export default function StaffTargets() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
-  const [showSearch, setShowSearch] = useState(false);
   const [animateIn, setAnimateIn] = useState(false);
   const [businessTarget, setBusinessTarget] = useState(null);
   const [targetLoading, setTargetLoading] = useState(true);
@@ -134,8 +133,9 @@ export default function StaffTargets() {
       scrollRef.current.scrollBy({ left: dir * 220, behavior: "smooth" });
   };
 
+  const normalizedSearchTerm = searchTerm.trim().toLowerCase();
   const filtered = staff.filter(s =>
-    s.name.toLowerCase().includes(searchTerm.toLowerCase())
+    String(s.name || "").toLowerCase().includes(normalizedSearchTerm)
   );
 
   // Use dynamic business target as max
@@ -176,14 +176,6 @@ export default function StaffTargets() {
                 TEAM ROSTER · {staff.length} ACTIVE MEMBERS
               </p>
             </div>
-            <button
-              type="button"
-              aria-label={showSearch ? "Hide staff search" : "Search staff"}
-              onClick={() => { setShowSearch(v => !v); setSearchTerm(""); }}
-              className={`grid h-10 w-10 shrink-0 place-items-center rounded-lg transition-all duration-200 ${showSearch ? "bg-yellow-100 text-yellow-700 ring-2 ring-yellow-500/30" : "text-yellow-700 hover:text-gray-700 hover:bg-gray-100"}`}
-            >
-              <Search size={14}/>
-            </button>
           </div>
           <div className="mt-2">
             <p className="text-[11px] font-medium leading-relaxed text-zinc-700 sm:text-xs">
@@ -192,19 +184,16 @@ export default function StaffTargets() {
           </div>
         </div>
 
-        {/* Search input */}
-        <div className={`overflow-hidden transition-all duration-300 ${showSearch ? "max-h-20 opacity-100" : "max-h-0 opacity-0"}`}>
-          <div className="relative pt-1">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"/>
-            <input
-              autoFocus
-              type="text"
-              placeholder="Search by name..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="w-full bg-gray-50 border border-gray-200 rounded-xl py-2.5 pl-9 pr-3 text-sm font-medium text-gray-900 placeholder:text-gray-400 outline-none focus:border-yellow-400 focus:ring-2 focus:ring-yellow-400/20 transition-all"
-            />
-          </div>
+        <div className="relative pt-1">
+          <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"/>
+          <input
+            type="search"
+            aria-label="Search staff by name"
+            placeholder="Search staff by name..."
+            value={searchTerm}
+            onChange={e => setSearchTerm(e.target.value)}
+            className="w-full rounded-xl border border-gray-200 bg-gray-50 py-2.5 pl-9 pr-3 text-sm font-medium text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-yellow-400 focus:ring-2 focus:ring-yellow-400/20"
+          />
         </div>
 
         {/* Pill row */}
