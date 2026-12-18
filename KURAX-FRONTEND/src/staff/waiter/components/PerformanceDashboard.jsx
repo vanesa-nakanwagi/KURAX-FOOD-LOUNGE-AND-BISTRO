@@ -297,7 +297,6 @@ export default function PerformanceDashboard({ theme = "light" }) {
         if (mounted) {
           setDailyOrders(Array.isArray(result) ? result.filter(order =>
             isReportableOrder(order) &&
-            (isViewingHistoricalDate || (!order.shift_cleared && !order.day_cleared && !order.is_archived)) &&
             getItemCount(order.items) > 0
           ) : []);
           setFetchError(null);
