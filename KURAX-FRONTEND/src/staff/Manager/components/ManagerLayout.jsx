@@ -219,7 +219,7 @@ export default function ManagerLayout() {
     }`}>
       
       {/* 1. MOBILE HEADER BAR */}
-      <div className="lg:hidden fixed top-0 left-0 right-0 h-16 flex items-center px-6 z-[60] bg-transparent">
+      <div className="lg:hidden fixed top-0 left-0 right-0 z-[60] flex h-16 items-center justify-between px-4 bg-transparent sm:px-6">
         <button 
           onClick={() => {
             setIsMobileMenuOpen(true);
@@ -229,6 +229,16 @@ export default function ManagerLayout() {
         >
           <MenuIcon size={20} strokeWidth={3} />
         </button>
+        <div className={`flex items-center gap-2 rounded-full border px-3 py-2 backdrop-blur-md ${
+          isGranted
+            ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500'
+            : 'bg-rose-500/10 border-rose-500/20 text-rose-500'
+        }`}>
+          <div className={`h-1.5 w-1.5 rounded-full ${isGranted ? 'bg-emerald-500 animate-ping' : 'bg-rose-500'}`} />
+          <span className="text-[9px] font-black uppercase tracking-widest leading-none">
+            {isGranted ? 'Online' : 'Restricted'}
+          </span>
+        </div>
       </div>
 
       {/* 2. SIDEBAR DRAWER (Mobile Overlay) */}
@@ -240,7 +250,7 @@ export default function ManagerLayout() {
       />
 
       {/* 3. ASIDE (Sidebar Container) */}
-      <aside className={`fixed inset-y-0 left-0 z-[70] w-72 transform lg:relative lg:h-full lg:shrink-0 lg:translate-x-0 transition-all duration-500 ease-in-out border-r ${
+      <aside className={`fixed inset-y-0 left-0 z-[70] w-72 max-w-[85vw] transform lg:relative lg:h-full lg:max-w-none lg:shrink-0 lg:translate-x-0 transition-all duration-500 ease-in-out border-r ${
         isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
       } ${isDark ? 'bg-zinc-950 border-white/5' : 'bg-white border-black/5'}`}>
         <Sidebar
@@ -251,13 +261,13 @@ export default function ManagerLayout() {
       </aside>
 
       {/* 4. MAIN CONTENT AREA */}
-      <main className={`flex-1 h-full overflow-auto flex flex-col min-w-0 transition-all duration-500 relative ${
+      <main className={`relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto transition-all duration-500 ${
         isDark ? 'bg-[#0c0c0c]' : 'bg-zinc-50'
       }`}>
         
         {/* AUTHORIZATION BADGE */}
-        <div className="absolute top-6 right-6 z-50">
-           <div className={`flex items-center gap-2 px-4 py-2 rounded-full border-2 backdrop-blur-md shadow-xl transition-all ${
+        <div className="absolute right-6 top-6 z-50 hidden lg:block">
+           <div className={`flex items-center gap-2 rounded-full border-2 px-3 py-2 backdrop-blur-md shadow-xl transition-all lg:px-4 ${
              isGranted 
              ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500' 
              : 'bg-rose-500/10 border-rose-500/20 text-rose-500 animate-pulse'
@@ -270,7 +280,11 @@ export default function ManagerLayout() {
         </div>
 
         {/* Dynamic Content Wrapper */}
-        <div className="flex-1 min-w-0 w-full max-w-full pb-10 px-4 pt-20 lg:pt-10">
+        <div className={`flex min-h-0 min-w-0 w-full max-w-full flex-1 flex-col overflow-x-hidden ${
+          activeTab === "order"
+            ? ""
+            : "px-3 pb-6 pt-16 sm:px-4 sm:pb-8 sm:pt-20 lg:pb-10 lg:pt-10"
+        }`}>
           {renderContent()}
           <Outlet />
         </div>

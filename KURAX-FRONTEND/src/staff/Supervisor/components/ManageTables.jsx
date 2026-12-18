@@ -717,9 +717,9 @@ export default function SupervisorDashboard({ onAddItems }) {
 
   // ── Render ──
   return (
-    <div className={`min-h-screen font-[Outfit] pb-20 sm:pb-28 ${isDark ? "bg-zinc-950 text-white" : "bg-zinc-50 text-zinc-900"}`}>
+    <div className={`min-h-screen min-w-0 w-full max-w-full overflow-x-hidden pb-6 font-[Outfit] sm:pb-8 ${isDark ? "bg-zinc-950 text-white" : "bg-zinc-50 text-zinc-900"}`}>
       {/* Header */}
-      <div className={`sticky top-0 z-20 w-full border-b px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between
+      <div className={`sticky top-16 z-20 w-full border-b px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between lg:top-0
         ${isDark ? "bg-zinc-950/80 backdrop-blur-xl border-white/5" : "bg-white/80 backdrop-blur-xl border-black/5"}`}>
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-yellow-500 flex items-center justify-center font-black text-black shadow-lg shadow-yellow-500/20">

@@ -164,27 +164,29 @@ export default function StaffTargets() {
   })();
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-gradient-to-br from-gray-50 to-gray-100 font-[Outfit]">
+    <div className="flex h-full min-h-0 min-w-0 w-full max-w-full flex-col overflow-hidden bg-gradient-to-br from-gray-50 to-gray-100 font-[Outfit]">
 
       {/* ── HORIZONTAL STAFF SELECTOR ── */}
-      <div className="shrink-0 border-b border-gray-200 bg-white/80 backdrop-blur-sm px-4 pt-6 pb-4 space-y-3 shadow-sm sticky top-0 z-10">
+      <div className="z-10 shrink-0 space-y-2 border-b border-gray-200 bg-white/95 px-3 pb-3 pt-3 shadow-sm backdrop-blur-sm sm:space-y-3 sm:px-4 sm:pb-4 sm:pt-6">
         <div>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <div className="w-1 h-5 bg-yellow-500 rounded-full" />
-              <p className="text-[12px] font-black uppercase tracking-[0.25em] text-yellow-700">
+              <p className="truncate text-[10px] font-black uppercase tracking-[0.1em] text-yellow-700 sm:text-[12px] sm:tracking-[0.25em]">
                 TEAM ROSTER · {staff.length} ACTIVE MEMBERS
               </p>
             </div>
             <button
+              type="button"
+              aria-label={showSearch ? "Hide staff search" : "Search staff"}
               onClick={() => { setShowSearch(v => !v); setSearchTerm(""); }}
-              className={`p-1.5 rounded-lg transition-all duration-200 ${showSearch ? "bg-yellow-100 text-yellow-700 ring-2 ring-yellow-500/30" : "text-yellow-700 hover:text-gray-700 hover:bg-gray-100"}`}
+              className={`grid h-10 w-10 shrink-0 place-items-center rounded-lg transition-all duration-200 ${showSearch ? "bg-yellow-100 text-yellow-700 ring-2 ring-yellow-500/30" : "text-yellow-700 hover:text-gray-700 hover:bg-gray-100"}`}
             >
               <Search size={14}/>
             </button>
           </div>
           <div className="mt-2">
-            <p className="text-xs font-medium text-zinc-700 leading-relaxed">
+            <p className="text-[11px] font-medium leading-relaxed text-zinc-700 sm:text-xs">
               Select a team member to view and adjust their monthly revenue and daily order targets.
             </p>
           </div>
@@ -207,16 +209,16 @@ export default function StaffTargets() {
 
         {/* Pill row */}
         <div className="relative flex items-center gap-1 mt-1">
-          <button onClick={() => scroll(-1)}
-            className="shrink-0 p-1.5 rounded-lg bg-white border border-gray-200 text-gray-500 hover:text-gray-700 hover:bg-gray-50 transition-all shadow-sm">
+          <button type="button" aria-label="Scroll staff list left" onClick={() => scroll(-1)}
+            className="grid h-9 w-8 shrink-0 place-items-center rounded-lg border border-gray-200 bg-white text-gray-500 shadow-sm transition-all hover:bg-gray-50 hover:text-gray-700 sm:h-10 sm:w-9">
             <ChevronLeft size={14}/>
           </button>
-          <div className="relative flex-1">
+          <div className="relative min-w-0 flex-1">
             <div className="absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-white to-transparent pointer-events-none z-10" />
             <div className="absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-white to-transparent pointer-events-none z-10" />
             <div
               ref={scrollRef}
-              className="flex items-center gap-2 overflow-x-auto scroll-smooth py-1"
+              className="flex min-w-0 items-center gap-2 overflow-x-auto scroll-smooth py-1"
               style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
             >
               {loading ? (
@@ -265,29 +267,29 @@ export default function StaffTargets() {
               )}
             </div>
           </div>
-          <button onClick={() => scroll(1)}
-            className="shrink-0 p-1.5 rounded-lg bg-white border border-gray-200 text-gray-500 hover:text-gray-700 hover:bg-gray-50 transition-all shadow-sm">
+          <button type="button" aria-label="Scroll staff list right" onClick={() => scroll(1)}
+            className="grid h-9 w-8 shrink-0 place-items-center rounded-lg border border-gray-200 bg-white text-gray-500 shadow-sm transition-all hover:bg-gray-50 hover:text-gray-700 sm:h-10 sm:w-9">
             <ChevronRight size={14}/>
           </button>
         </div>
       </div>
 
       {/* ── MAIN CONTENT ── */}
-      <div className="flex-1 overflow-y-auto p-6 pt-8">
+      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 sm:p-6 sm:pt-8">
         {selected ? (
-          <div className={`mobile-motion-stable max-w-3xl mx-auto space-y-6 transition-all duration-500 ${animateIn ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`}>
+          <div className={`mobile-motion-stable mx-auto w-full max-w-3xl space-y-4 transition-all duration-500 sm:space-y-6 ${animateIn ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`}>
             
             {/* Hero Profile Card */}
-            <div className="relative overflow-hidden bg-gradient-to-r from-white to-gray-50 rounded-2xl border border-gray-200 shadow-sm p-6">
+            <div className="relative overflow-hidden rounded-2xl border border-gray-200 bg-gradient-to-r from-white to-gray-50 p-4 shadow-sm sm:p-6">
               <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-br from-yellow-500/5 to-transparent rounded-full -mr-16 -mt-16" />
               <div className="absolute bottom-0 left-0 w-24 h-24 bg-gradient-to-tr from-gray-100 to-transparent rounded-full -ml-12 -mb-12" />
               
-              <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-yellow-500 to-yellow-600 flex items-center justify-center text-white text-2xl font-black shadow-lg">
+              <div className="relative z-10 flex min-w-0 flex-col justify-between gap-4 md:flex-row md:items-center">
+                <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-yellow-500 to-yellow-600 text-xl font-black text-white shadow-lg sm:h-16 sm:w-16 sm:text-2xl">
                     {selected.name.charAt(0).toUpperCase()}
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-center gap-2 mb-1 flex-wrap">
                       <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[9px] font-semibold text-yellow-900 uppercase tracking-wider ${roleStyle(selected.role).bg} ${roleStyle(selected.role).text} ${roleStyle(selected.role).border}`}>
                         {roleStyle(selected.role).icon}
@@ -295,10 +297,10 @@ export default function StaffTargets() {
                       </span>
                       <span className="text-[9px] text-gray-400">ID: {String(selected.id).padStart(4, "0")}</span>
                     </div>
-                    <h1 className="text-3xl md:text-4xl font-semibold text-yellow-900 tracking-tight">
+                    <h1 className="break-words text-2xl font-semibold tracking-tight text-yellow-900 sm:text-3xl md:text-4xl">
                       {selected.name}
                     </h1>
-                    <p className="text-gray-500 text-[10px] font-bold uppercase tracking-wider mt-1">
+                    <p className="mt-1 text-[9px] font-bold uppercase tracking-wider text-gray-500 sm:text-[10px]">
                       Performance Targets & Analytics
                     </p>
                   </div>
@@ -307,7 +309,7 @@ export default function StaffTargets() {
                 <button
                   onClick={handleSave}
                   disabled={saving}
-                  className={`flex items-center gap-2 px-6 py-3 rounded-xl font-black text-[11px] uppercase tracking-wider transition-all active:scale-95 shadow-md
+                  className={`flex w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-[10px] font-black uppercase tracking-wider shadow-md transition-all active:scale-95 sm:w-auto sm:px-6 sm:text-[11px]
                     ${saved
                       ? "bg-emerald-500 text-white shadow-emerald-500/20"
                       : "bg-yellow-500 text-black hover:bg-yellow-600 shadow-yellow-500/30 hover:shadow-yellow-500/40 disabled:opacity-60"
@@ -321,18 +323,18 @@ export default function StaffTargets() {
             </div>
 
             {/* Target Inputs Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2 sm:gap-5">
               
               {/* Monthly Revenue Card - now uses dynamic business target */}
               <div className="group bg-white rounded-2xl border border-gray-200 shadow-sm hover:shadow-md transition-all duration-300 overflow-hidden">
-                <div className="p-5 space-y-4">
+                <div className="space-y-4 p-4 sm:p-5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <div className="p-2 rounded-xl bg-yellow-100 group-hover:scale-110 transition-transform duration-300">
                         <TrendingUp size={16} className="text-yellow-600"/>
                       </div>
                       <div>
-                        <p className="text-[12px] font-semibold uppercase tracking-[0.15em] text-yellow-900">Monthly Revenue Target</p>
+                        <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-yellow-900 sm:text-[12px] sm:tracking-[0.15em]">Monthly Revenue Target</p>
                         <p className="text-[10px] text-gray-400">Individual goal</p>
                       </div>
                     </div>
@@ -344,7 +346,7 @@ export default function StaffTargets() {
                       type="number"
                       value={selected.monthly_income_target || 0}
                       onChange={e => setSelected({ ...selected, monthly_income_target: e.target.value })}
-                      className="w-full bg-transparent text-4xl font-black text-gray-900 outline-none border-b-2 border-gray-200 focus:border-yellow-500 pb-2 transition-colors"
+                      className="w-full border-b-2 border-gray-200 bg-transparent pb-2 pr-12 text-3xl font-black text-gray-900 outline-none transition-colors focus:border-yellow-500 sm:text-4xl"
                       placeholder="0"
                     />
                     <div className="absolute right-0 bottom-2 text-[11px] text-gray-400 font-bold">
@@ -375,14 +377,14 @@ export default function StaffTargets() {
 
               {/* Daily Orders Card */}
               <div className="group bg-white rounded-2xl border border-gray-200 shadow-sm hover:shadow-md transition-all duration-300 overflow-hidden">
-                <div className="p-5 space-y-4">
+                <div className="space-y-4 p-4 sm:p-5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <div className="p-2 rounded-xl bg-blue-100 group-hover:scale-110 transition-transform duration-300">
                         <PieChart size={16} className="text-blue-600"/>
                       </div>
                       <div>
-                        <p className="text-[12px] font-semibold uppercase tracking-[0.15em] text-yellow-900">Daily Orders Target</p>
+                        <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-yellow-900 sm:text-[12px] sm:tracking-[0.15em]">Daily Orders Target</p>
                         <p className="text-[10px] text-gray-400">Per shift goal</p>
                       </div>
                     </div>
@@ -394,7 +396,7 @@ export default function StaffTargets() {
                       type="number"
                       value={selected.daily_order_target || 0}
                       onChange={e => setSelected({ ...selected, daily_order_target: e.target.value })}
-                      className="w-full bg-transparent text-4xl font-black text-gray-900 outline-none border-b-2 border-gray-200 focus:border-yellow-500 pb-2 transition-colors"
+                      className="w-full border-b-2 border-gray-200 bg-transparent pb-2 pr-12 text-3xl font-black text-gray-900 outline-none transition-colors focus:border-yellow-500 sm:text-4xl"
                       placeholder="0"
                     />
                     <div className="absolute right-0 bottom-2 text-[11px] text-gray-400 font-bold">
@@ -531,18 +533,18 @@ export default function StaffTargets() {
                 )}
               </div>
               </div>
-              <div className="flex flex-wrap gap-4 justify-between items-center">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
                 <div>
                   <p className="text-[9px] text-gray-500">Total Goal</p>
-                  <p className="text-lg font-black text-blue-900">{businessTargetValue.toLocaleString()} UGX</p>
+                  <p className="break-words text-base font-black text-blue-900 sm:text-lg">{businessTargetValue.toLocaleString()} UGX</p>
                 </div>
                 <div>
                   <p className="text-[9px] text-gray-500">Achieved</p>
-                  <p className="text-lg font-black text-emerald-600">{Number(businessTarget.grossSales ?? businessTarget.current ?? 0).toLocaleString()} UGX</p>
+                  <p className="break-words text-base font-black text-emerald-600 sm:text-lg">{Number(businessTarget.grossSales ?? businessTarget.current ?? 0).toLocaleString()} UGX</p>
                 </div>
                 <div>
                   <p className="text-[9px] text-gray-500">Percentage</p>
-                  <p className="text-lg font-black text-yellow-600">{businessTarget.percentage}%</p>
+                  <p className="text-base font-black text-yellow-600 sm:text-lg">{businessTarget.percentage}%</p>
                 </div>
               </div>
               <div className="w-full h-2 bg-gray-100 rounded-full mt-3 overflow-hidden">

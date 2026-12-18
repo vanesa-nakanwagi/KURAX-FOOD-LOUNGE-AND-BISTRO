@@ -186,7 +186,7 @@ export default function ManagerSidebar({ debtorCount = 0, voidCount = 0, openMen
         <div className="fixed inset-0 z-50 flex md:hidden">
           <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setMobileOpen(false)} />
           <aside
-            className={`relative z-10 w-72 h-dvh min-h-0 flex flex-col shadow-2xl
+            className={`relative z-10 h-dvh min-h-0 w-72 max-w-[85vw] flex flex-col shadow-2xl
               ${isDark ? "bg-zinc-950" : "bg-white border-r border-gray-200"}`}
           >
             <div
@@ -224,8 +224,8 @@ export default function ManagerSidebar({ debtorCount = 0, voidCount = 0, openMen
               <div className="w-9 h-9 rounded-lg bg-yellow-500 flex items-center justify-center font-black text-black text-base shrink-0">
                 {fullName[0]}
               </div>
-              <div>
-                <p className="text-sm font-black uppercase leading-none text-gray-900 dark:text-white">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-black uppercase leading-none text-gray-900 dark:text-white">
                   {fullName}
                 </p>
                 <div className="flex items-center gap-1.5 mt-1">

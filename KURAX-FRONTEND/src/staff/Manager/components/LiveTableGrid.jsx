@@ -445,11 +445,11 @@ export default function LiveTableGrid() {
   return (
     <div
       className={`min-h-screen font-[Outfit] transition-colors duration-300 ${isDark ? "bg-black text-white" : "bg-gray-50 text-gray-900"}`}
-      style={{ paddingBottom: "calc(5rem + env(safe-area-inset-bottom))" }}
+      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
     >
       {/* Sticky header strip */}
       <div
-        className={`sticky top-0 z-20 px-3 pt-3 pb-2 ${isDark ? "bg-black/95 backdrop-blur-sm" : "bg-gray-50/95 backdrop-blur-sm"}`}
+        className={`sticky top-16 z-20 px-3 pt-3 pb-2 lg:top-0 ${isDark ? "bg-black/95 backdrop-blur-sm" : "bg-gray-50/95 backdrop-blur-sm"}`}
         style={{ paddingTop: "calc(0.75rem + env(safe-area-inset-top))" }}
       >
         {/* Title row */}

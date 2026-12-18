@@ -591,8 +591,8 @@ export default function TargetSettings() {
   const chartProgress = chartPeriodMode === "day" ? dailyChartProgress : targetProgress;
 
   return (
-    <div className={`p-4 md:p-8 min-h-screen font-[Outfit] transition-colors duration-300 ${isDark ? 'bg-black text-white' : 'bg-zinc-50 text-zinc-900'}`}>
-      <div className="max-w-7xl mx-auto space-y-8">
+    <div className={`min-h-full min-w-0 w-full max-w-full overflow-x-hidden p-3 font-[Outfit] transition-colors duration-300 sm:p-4 md:p-8 ${isDark ? 'bg-black text-white' : 'bg-zinc-50 text-zinc-900'}`}>
+      <div className="mx-auto w-full max-w-7xl space-y-4 sm:space-y-6 lg:space-y-8">
         
         {error && (
           <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center gap-3">
@@ -605,17 +605,17 @@ export default function TargetSettings() {
         )}
 
         {/* HEADER */}
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div className="flex min-w-0 flex-col items-start justify-between gap-4 md:flex-row md:items-center">
           <div>
-            <h1 className="text-3xl font-black uppercase italic tracking-tighter flex items-center gap-3">
-              <Target className="text-yellow-500" size={32} />
+            <h1 className="flex items-center gap-2 text-2xl font-black uppercase italic tracking-tighter sm:gap-3 sm:text-3xl">
+              <Target className="shrink-0 text-yellow-500" size={28} />
               Performance Analytics
             </h1>
             <p className={`text-[10px] font-black uppercase tracking-widest mt-1 ${mutedClass}`}>
               Set Monthly Sales Goals & Track Sales, Settlements, Expenses, and Current Cash
             </p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex w-full gap-3 md:w-auto">
             <button onClick={handleRetry} className={`px-4 py-3 rounded-2xl font-black uppercase text-[10px] flex items-center gap-2 border ${isDark ? "border-white/10 hover:bg-white/5" : "border-black/10 hover:bg-black/5"}`}>
               <RefreshCw size={14} /> Refresh
             </button>
@@ -623,7 +623,7 @@ export default function TargetSettings() {
         </div>
 
         {/* MONTHLY TARGET SETTING CARD */}
-        <div className={`p-6 rounded-2xl border ${cardClass}`}>
+        <div className={`rounded-2xl border p-4 sm:p-6 ${cardClass}`}>
           <div className="flex flex-col md:flex-row gap-6 items-start md:items-center justify-between">
             <div className="flex items-center gap-4">
               <div className="p-3 rounded-xl bg-yellow-500/10"><Target size={24} className="text-yellow-500" /></div>
@@ -633,11 +633,11 @@ export default function TargetSettings() {
                 {currentTarget > 0 && <p className="text-[9px] text-emerald-500 mt-1">Target: {fmtUGX(currentTarget)}</p>}
               </div>
             </div>
-            <div className="flex gap-3 flex-wrap items-center">
-              <input type="month" value={targetMonth} onChange={(e) => setTargetMonth(e.target.value)} className={`px-3 py-2 rounded-xl text-xs font-black border outline-none ${isDark ? "bg-zinc-800 border-zinc-700 text-white" : "bg-white border-gray-300"}`} />
-              <div className="flex gap-2">
-                <input type="number" value={editTargetValue} onChange={(e) => setEditTargetValue(e.target.value)} placeholder="Target amount UGX" className={`px-4 py-3 rounded-xl font-black text-sm w-48 border outline-none ${isDark ? "bg-zinc-800 border-zinc-700" : "bg-white border-gray-300"}`} />
-                <button onClick={saveTarget} disabled={savingTarget} className="px-6 py-3 bg-yellow-500 text-black rounded-xl font-black uppercase text-[10px] flex items-center gap-2 hover:bg-yellow-400 disabled:opacity-50">
+            <div className="flex w-full flex-col items-stretch gap-3 md:w-auto md:flex-row md:flex-wrap md:items-center">
+              <input type="month" value={targetMonth} onChange={(e) => setTargetMonth(e.target.value)} className={`w-full px-3 py-2 rounded-xl text-xs font-black border outline-none md:w-auto ${isDark ? "bg-zinc-800 border-zinc-700 text-white" : "bg-white border-gray-300"}`} />
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                <input type="number" value={editTargetValue} onChange={(e) => setEditTargetValue(e.target.value)} placeholder="Target amount UGX" className={`w-full min-w-0 px-4 py-3 rounded-xl font-black text-sm sm:w-48 ${isDark ? "bg-zinc-800 border-zinc-700" : "bg-white border-gray-300"} border outline-none`} />
+                <button onClick={saveTarget} disabled={savingTarget} className="flex items-center justify-center gap-2 rounded-xl bg-yellow-500 px-5 py-3 text-[10px] font-black uppercase text-black hover:bg-yellow-400 disabled:opacity-50 sm:px-6">
                   {savingTarget ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Set Target
                 </button>
               </div>
@@ -694,7 +694,7 @@ export default function TargetSettings() {
         </div>
 
         {/* Report section */}
-        <div className={`p-6 rounded-2xl border ${cardClass}`}>
+        <div className={`rounded-2xl border p-4 sm:p-6 ${cardClass}`}>
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 mb-6">
             <div className="flex items-center gap-4"><div className="p-3 rounded-xl bg-yellow-500/10"><FileText size={20} className="text-yellow-500" /></div><div><p className={`text-[10px] font-black uppercase tracking-widest ${mutedClass}`}>Reports</p><h2 className="text-lg font-black italic uppercase">Transaction Reports</h2><p className={`text-[9px] mt-1 ${mutedClass}`}>Generate detailed business insights</p></div></div>
             <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Report date range">

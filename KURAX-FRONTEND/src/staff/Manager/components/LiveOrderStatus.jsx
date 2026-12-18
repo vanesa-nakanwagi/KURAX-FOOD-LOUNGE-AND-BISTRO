@@ -288,10 +288,10 @@ export default function LiveOrderStatus() {
     <div
       className={`min-h-screen font-[Outfit] transition-colors duration-300
         ${isDark ? "bg-gradient-to-br from-zinc-950 to-black text-white" : "bg-gradient-to-br from-gray-50 to-gray-100 text-gray-900"}`}
-      style={{ paddingBottom: "calc(6rem + env(safe-area-inset-bottom))" }}
+      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
     >
       <div
-        className={`sticky top-0 z-20 px-4 pt-4 pb-2 ${isDark ? "bg-zinc-950/95 backdrop-blur-sm" : "bg-gray-50/95 backdrop-blur-sm"}`}
+        className={`sticky top-16 z-20 px-4 pt-4 pb-2 lg:top-0 ${isDark ? "bg-zinc-950/95 backdrop-blur-sm" : "bg-gray-50/95 backdrop-blur-sm"}`}
         style={{ paddingTop: "calc(1rem + env(safe-area-inset-top))" }}
       >
         <div className="flex items-center justify-between gap-3 mb-3">

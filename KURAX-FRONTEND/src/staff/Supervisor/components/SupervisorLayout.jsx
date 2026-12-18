@@ -114,7 +114,7 @@ export default function SupervisorLayout() {
       />
 
       {/* ── Sidebar ────────────────────────────────────────────────────────── */}
-      <aside className={`fixed inset-y-0 left-0 z-[70] w-64 transform lg:relative lg:translate-x-0 transition-all duration-500 ease-in-out ${
+      <aside className={`fixed inset-y-0 left-0 z-[70] w-64 max-w-[85vw] transform lg:relative lg:max-w-none lg:translate-x-0 transition-all duration-500 ease-in-out ${
         isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
       }`}>
         <Sidebar
@@ -125,11 +125,11 @@ export default function SupervisorLayout() {
       </aside>
 
       {/* ── Main content ───────────────────────────────────────────────────── */}
-      <main className="flex-1 h-full overflow-y-auto relative flex flex-col min-w-0">
+      <main className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">
 
         {/* Status Badge */}
-        <div className="absolute top-6 right-6 z-50">
-          <div className={`flex items-center gap-2 px-4 py-2 rounded-full border-2 backdrop-blur-md shadow-xl transition-all ${
+        <div className="absolute right-3 top-20 z-50 lg:right-6 lg:top-6">
+          <div className={`flex items-center gap-2 rounded-full border-2 px-3 py-2 backdrop-blur-md shadow-xl transition-all lg:px-4 ${
             isGranted
               ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-500"
               : "bg-rose-500/10 border-rose-500/20 text-rose-500 animate-pulse"
@@ -141,7 +141,9 @@ export default function SupervisorLayout() {
           </div>
         </div>
 
-        <div className="flex-1 pb-10">
+        <div className={`flex min-h-0 min-w-0 w-full max-w-full flex-1 flex-col overflow-x-hidden pb-10 ${
+          activeTab === "order" ? "" : "pt-16 lg:pt-0"
+        }`}>
           {renderContent()}
           <Outlet />
         </div>
