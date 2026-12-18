@@ -136,7 +136,7 @@ export async function getMonthlyFinancials(pool, month) {
       WHERE ${monthlyOrderDateSql('o')}
         AND LOWER(COALESCE(o.status,'')) NOT IN ('voided', 'cancelled')
         AND main_items.gross_total > 0
-        AND ${hasNoPopulatedPaymentMirror('o')}
+        AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
     `, [month]),
     pool.query(`
       SELECT
@@ -326,7 +326,7 @@ export async function getDailyFinancials(pool, date) {
       WHERE COALESCE(o.business_date, DATE(COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Nairobi')) = $1::date
         AND LOWER(COALESCE(o.status,'')) NOT IN ('voided', 'cancelled')
         AND main_items.gross_total > 0
-        AND ${hasNoPopulatedPaymentMirror('o')}
+        AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
     `, [date]),
     pool.query(`
       SELECT

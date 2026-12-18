@@ -58,11 +58,11 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.equal(financials.complimentaryWaived, 3000);
   assert.equal(financials.creditBalance, 4000);
   const salesQuery = queries.find(({ sql }) => sql.includes('AS gross_sales')).sql;
-  assert.match(salesQuery, /mirror\.original_order_ids @> jsonb_build_array\(o\.id\)/);
-  assert.match(salesQuery, /jsonb_array_length\(mirror\.items\) > 0/);
+  assert.match(salesQuery, /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
+  assert.doesNotMatch(salesQuery, /mirror\.original_order_ids/);
 });
 
-test('monthly sales include paid public website orders even while fulfillment is pending', async () => {
+test('monthly sales use source order items and include paid public website orders while fulfillment is pending', async () => {
   const queries = [];
   const fakePool = {
     async query(sql) {
@@ -105,8 +105,8 @@ test('monthly sales include paid public website orders even while fulfillment is
   assert.match(queries[0], /voidProcessed/);
   assert.match(queries[0], /cancelled/);
   assert.match(queries[0], /main_items\.collected_total/);
-  assert.match(queries[0], /mirror\.original_order_ids @> jsonb_build_array\(o\.id\)/);
-  assert.match(queries[0], /jsonb_array_length\(mirror\.items\) > 0/);
+  assert.match(queries[0], /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
+  assert.doesNotMatch(queries[0], /mirror\.original_order_ids/);
   assert.match(queries[0], /o\.business_date >= \(\$1 \|\| '-01'\)::date/);
   assert.doesNotMatch(queries[0], /SUM\(main_items\.total\)/);
   assert.equal(financials.grossSales, 24000);
@@ -169,6 +169,7 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
   assert.match(complimentaryQuery, /o\.original_order_ids/);
   assert.match(complimentaryQuery, /complimentaryWaivedAmount/);
   assert.match(complimentaryQuery, /payment_confirmed/);
+  assert.match(queries[0], /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
 });
 
 test('monthly financial totals use collected sales for cash, not gross sales', () => {

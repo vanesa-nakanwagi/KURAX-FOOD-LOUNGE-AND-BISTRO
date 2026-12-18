@@ -126,7 +126,7 @@ async function getSalesRows(startDate, endDate, category, menuName, search) {
         ${orderItemSalesRecognizedSql('item')}
         OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true)
       )
-      AND ${hasNoPopulatedPaymentMirror('o')}
+      AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
       AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
       AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
       AND (
@@ -232,7 +232,7 @@ async function getCogsRows(startDate, endDate, menuName, category, salesRows = [
              ${orderItemSalesRecognizedSql('item')}
              OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true)
            )
-           AND ${hasNoPopulatedPaymentMirror('o')}
+           AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
            AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
            AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
            AND (

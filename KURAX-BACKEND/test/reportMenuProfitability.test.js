@@ -22,7 +22,7 @@ async function withServer(app, callback) {
   }
 }
 
-test('menu profitability includes sales with empty split-payment mirrors', async () => {
+test('menu profitability uses source order items instead of payment-copy snapshots', async () => {
   const calls = [];
   const originalQuery = pool.query;
   pool.query = async (sql) => {
@@ -71,8 +71,8 @@ test('menu profitability includes sales with empty split-payment mirrors', async
   const directCostQuery = calls.find(sql => sql.includes('WITH sold_lines AS'));
   for (const query of [salesQuery, directCostQuery]) {
     assert.ok(query);
-    assert.match(query, /mirror\.original_order_ids @> jsonb_build_array\(o\.id\)/);
-    assert.match(query, /jsonb_array_length\(mirror\.items\) > 0/);
+    assert.match(query, /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
+    assert.doesNotMatch(query, /mirror\.original_order_ids/);
     assert.match(query, /paidAmount/);
     assert.doesNotMatch(query, /original_order_ids::text LIKE/);
   }

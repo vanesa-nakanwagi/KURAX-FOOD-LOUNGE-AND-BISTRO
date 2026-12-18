@@ -18,7 +18,6 @@ import {
 } from '../helpers/orderItemSalesAmounts.js';
 import {
   collectedFinancialItemSql,
-  hasNoPopulatedPaymentMirror,
   recognizedFinancialItemSql,
 } from '../helpers/monthlyFinancials.js';
 import { hashStaffPin } from '../helpers/staffPin.js';
@@ -132,7 +131,7 @@ function departmentOrderItemsSource(department) {
       WHERE COALESCE(o.business_date, DATE(COALESCE(o.timestamp,o.created_at) AT TIME ZONE 'Africa/Nairobi'))
           BETWEEN $1::date AND $2::date
         AND LOWER(COALESCE(o.status,'')) NOT IN ('voided','cancelled')
-        AND ${hasNoPopulatedPaymentMirror('o')}
+        AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
         AND LOWER(COALESCE(${item}->>'station','')) <> 'shisha'
         AND COALESCE(${item}->>'voidProcessed','false') <> 'true'
         AND UPPER(COALESCE(${item}->>'status','')) <> 'VOIDED'
