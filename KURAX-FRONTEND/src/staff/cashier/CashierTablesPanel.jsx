@@ -3,6 +3,7 @@ import { AlertCircle, BookOpen, CheckCircle2, Clock3, Crown, RefreshCw, Search, 
 import API_URL from "../../config/api";
 import { cashierAuthHeaders } from "./cashierApi";
 import { getOrderItemPaidAmount, getOrderItemPayableAmount } from "../../utils/orderItemAmounts";
+import Pagination from "../components/Pagination";
 
 const TABLE_FILTERS = ["All", "Open", "Closed", "Credits", "Voided"];
 
@@ -220,6 +221,8 @@ export default function CashierTablesPanel() {
   const [data, setData] = useState({ tables: [], orders: [], credits: [] });
   const [filter, setFilter] = useState("All");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -312,6 +315,8 @@ export default function CashierTablesPanel() {
         || table.staffNames.some(name => name.toLowerCase().includes(query)));
     });
   }, [filter, search, tableCards]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredTables.length / pageSize)));
+  const paginatedTables = filteredTables.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const counts = useMemo(() => ({
     All: tableCards.length,
@@ -354,7 +359,10 @@ export default function CashierTablesPanel() {
             <button
               type="button"
               key={tab}
-              onClick={() => setFilter(tab)}
+              onClick={() => {
+                setFilter(tab);
+                setPage(1);
+              }}
               className={`flex min-h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 text-[10px] font-black uppercase transition-all ${
                 filter === tab ? "bg-yellow-500 text-black shadow-sm" : "bg-white text-gray-700 border border-gray-200"
               }`}
@@ -376,7 +384,10 @@ export default function CashierTablesPanel() {
           <input
             type="search"
             value={search}
-            onChange={event => setSearch(event.target.value)}
+            onChange={event => {
+              setSearch(event.target.value);
+              setPage(1);
+            }}
             placeholder="Search table or staff member"
             className="w-full rounded-xl border border-gray-200 bg-white py-2 pl-8 pr-3 text-[13px] font-medium outline-none transition-all focus:border-yellow-500"
           />
@@ -388,9 +399,21 @@ export default function CashierTablesPanel() {
           <RefreshCw size={16} className="animate-spin" /> Loading latest table data…
         </div>
       ) : filteredTables.length ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {filteredTables.map(table => <TableCard key={table.id} table={table} />)}
-        </div>
+        <>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {paginatedTables.map(table => <TableCard key={table.id} table={table} />)}
+          </div>
+          <Pagination
+            page={currentPage}
+            pageSize={pageSize}
+            totalRecords={filteredTables.length}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        </>
       ) : (
         <div className="rounded-2xl border border-dashed border-gray-300 bg-white py-16 text-center">
           {filter === "Voided" ? <XCircle size={28} className="mx-auto text-red-400" /> : filter === "Open" ? <Clock3 size={28} className="mx-auto text-amber-500" /> : <CheckCircle2 size={28} className="mx-auto text-zinc-400" />}

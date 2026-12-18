@@ -23,6 +23,7 @@ import {
 } from "../../../utils/paymentStatus";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
 import OrderBillPreview from "../../components/OrderBillPreview";
+import Pagination from "../../components/Pagination";
 import {
   expandOrderItemUnits,
   getOrderItemPayableAmount,
@@ -898,6 +899,8 @@ export default function OrderHistory({ onAddItems }) {
 
   const [activeTab,    setActiveTab]    = useState("Live");
   const [searchQuery,  setSearchQuery]  = useState("");
+  const [managerTablesPage, setManagerTablesPage] = useState(1);
+  const [managerTablesPageSize, setManagerTablesPageSize] = useState(10);
   const [payTarget,    setPayTarget]    = useState(null);
   const [voidTarget,   setVoidTarget]   = useState(null);
   const [creditsData,  setCreditsData]  = useState([]);
@@ -1220,6 +1223,14 @@ export default function OrderHistory({ onAddItems }) {
     }),
     [enrichedGroups, searchQuery, activeTab]
   );
+  const currentManagerTablesPage = Math.min(
+    managerTablesPage,
+    Math.max(1, Math.ceil(filteredOrders.length / managerTablesPageSize)),
+  );
+  const paginatedOrders = filteredOrders.slice(
+    (currentManagerTablesPage - 1) * managerTablesPageSize,
+    currentManagerTablesPage * managerTablesPageSize,
+  );
 
   const totalPaidItemsCount = useMemo(() => {
     return getPaidOrderItems(managerPaidOrders).length;
@@ -1273,7 +1284,10 @@ export default function OrderHistory({ onAddItems }) {
                 ? "bg-white/20 text-current"
                 : theme === "dark" ? "bg-white/10 text-zinc-400" : "bg-black/5 text-zinc-500";
               return (
-                <button key={tab} onClick={() => setActiveTab(tab)}
+                <button key={tab} onClick={() => {
+                  setActiveTab(tab);
+                  setManagerTablesPage(1);
+                }}
                   className={`px-3 sm:px-5 py-2 rounded-lg sm:rounded-xl text-[9px] sm:text-[11px] font-black uppercase tracking-widest transition-all flex items-center gap-1.5 sm:gap-2
                     ${isActive ? `${activeStyles} shadow-lg scale-[1.02]` : "text-zinc-500 hover:text-zinc-300"}`}>
                   {tab}
@@ -1284,7 +1298,10 @@ export default function OrderHistory({ onAddItems }) {
           </div>
           <div className="relative flex-1">
             <Search className="absolute left-3 sm:left-4 top-1/2 -translate-y-1/2 text-zinc-500" size={14} />
-            <input type="text" placeholder="Search table name..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+            <input type="text" placeholder="Search table name..." value={searchQuery} onChange={e => {
+              setSearchQuery(e.target.value);
+              setManagerTablesPage(1);
+            }}
               className="w-full bg-white/5 border border-white/10 rounded-xl sm:rounded-2xl py-2 sm:py-3 pl-9 sm:pl-12 pr-3 sm:pr-4 text-xs sm:text-sm outline-none focus:border-yellow-500/50 transition-all text-white placeholder-zinc-500" />
           </div>
         </div>
@@ -1296,65 +1313,79 @@ export default function OrderHistory({ onAddItems }) {
         ) : activeTab === "Paid" ? (
           <RecentlyPaidItemsPanel orders={managerPaidOrders} theme={theme} onComplimentaryUpdated={refreshData} />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
-            {filteredOrders.map(order => (
-              <OrderCard
-                key={order.tableName}
-                order={order}
-                theme={theme}
-                tablePaymentPending={order.tablePaymentPending}
-                isPaying={isPaying}
-                onServeItem={handleServeItem}
-                onPayItem={(item, ord) => {
-                  if (isPaying) return;
-                  const lsKey = pendingItemKey(ord?.tableName ?? order.tableName, item?.name, item?._unitIndex);
-                  if (pendingPayments[lsKey]) {
-                    alert("Warning: A payment request for this item is already pending with the cashier.");
-                    return;
-                  }
-                  setIsPaying(true);
-                  setPayTarget({
-                    type:     "item",
-                    item,
-                    tableName: ord?.tableName ?? order.tableName,
-                    total:    getOrderItemPayableAmount(item || {}),
-                    orderId:  item?._orderId ?? null,
-                    orderIds: item?._orderId ? [item._orderId] : [],
-                  });
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
+              {paginatedOrders.map(order => (
+                <OrderCard
+                  key={order.tableName}
+                  order={order}
+                  theme={theme}
+                  tablePaymentPending={order.tablePaymentPending}
+                  isPaying={isPaying}
+                  onServeItem={handleServeItem}
+                  onPayItem={(item, ord) => {
+                    if (isPaying) return;
+                    const lsKey = pendingItemKey(ord?.tableName ?? order.tableName, item?.name, item?._unitIndex);
+                    if (pendingPayments[lsKey]) {
+                      alert("Warning: A payment request for this item is already pending with the cashier.");
+                      return;
+                    }
+                    setIsPaying(true);
+                    setPayTarget({
+                      type:     "item",
+                      item,
+                      tableName: ord?.tableName ?? order.tableName,
+                      total:    getOrderItemPayableAmount(item || {}),
+                      orderId:  item?._orderId ?? null,
+                      orderIds: item?._orderId ? [item._orderId] : [],
+                    });
+                  }}
+                  onPayTable={(o) => {
+                    if (isPaying) return;
+                    const lsKey = pendingTableKey(o.tableName);
+                    if (pendingPayments[lsKey]) {
+                      alert("Warning: A payment request for this table is already pending with the cashier.");
+                      return;
+                    }
+                    setIsPaying(true);
+                    const payableItems = (o.items || []).filter(item =>
+                      !item._rowPaid && !item.creditRequested && item.status !== "VOIDED" &&
+                      !item.voidProcessed && !item.paymentRequested && !item.complimentaryRequestPending &&
+                      (getOrderItemPayableAmount(item) > 0 || isMeasuredPour(item))
+                    );
+                    const payableTotal = payableItems.reduce((sum, item) =>
+                      sum + getOrderItemPayableAmount(item), 0);
+                    setPayTarget({
+                      type:         "table",
+                      tableName:    o.tableName,
+                      total:        payableTotal,
+                      payableTotal,
+                      items:        payableItems,
+                      orderIds:     o.orderIds,
+                      orderId:      null,
+                    });
+                  }}
+                  onVoidItem={(item, ord) => setVoidTarget({ item, order: ord })}
+                />
+              ))}
+              {filteredOrders.length === 0 && (
+                <div className="col-span-full py-20 sm:py-32 text-center opacity-30">
+                  <div className="flex justify-center mb-3 sm:mb-4"><Utensils size={36} className="sm:w-12 sm:h-12" /></div>
+                  <p className="font-black uppercase tracking-[0.3em] text-[10px] sm:text-xs">No {activeTab} Orders Found</p>
+                </div>
+              )}
+            </div>
+            {filteredOrders.length > 0 && (
+              <Pagination
+                page={currentManagerTablesPage}
+                pageSize={managerTablesPageSize}
+                totalRecords={filteredOrders.length}
+                onPageChange={setManagerTablesPage}
+                onPageSizeChange={(size) => {
+                  setManagerTablesPageSize(size);
+                  setManagerTablesPage(1);
                 }}
-                onPayTable={(o) => {
-                  if (isPaying) return;
-                  const lsKey = pendingTableKey(o.tableName);
-                  if (pendingPayments[lsKey]) {
-                    alert("Warning: A payment request for this table is already pending with the cashier.");
-                    return;
-                  }
-                  setIsPaying(true);
-                  const payableItems = (o.items || []).filter(item =>
-                    !item._rowPaid && !item.creditRequested && item.status !== "VOIDED" &&
-                    !item.voidProcessed && !item.paymentRequested && !item.complimentaryRequestPending &&
-                    (getOrderItemPayableAmount(item) > 0 || isMeasuredPour(item))
-                  );
-                  const payableTotal = payableItems.reduce((sum, item) =>
-                    sum + getOrderItemPayableAmount(item), 0);
-                  setPayTarget({
-                    type:         "table",
-                    tableName:    o.tableName,
-                    total:        payableTotal,
-                    payableTotal,
-                    items:        payableItems,
-                    orderIds:     o.orderIds,
-                    orderId:      null,
-                  });
-                }}
-                onVoidItem={(item, ord) => setVoidTarget({ item, order: ord })}
               />
-            ))}
-            {filteredOrders.length === 0 && (
-              <div className="col-span-full py-20 sm:py-32 text-center opacity-30">
-                <div className="flex justify-center mb-3 sm:mb-4"><Utensils size={36} className="sm:w-12 sm:h-12" /></div>
-                <p className="font-black uppercase tracking-[0.3em] text-[10px] sm:text-xs">No {activeTab} Orders Found</p>
-              </div>
             )}
           </div>
         )}
