@@ -3,6 +3,7 @@ import { FileText, FileSpreadsheet, PlusCircle, Package, Calendar, Loader2, Tren
 import * as XLSX from "xlsx";
 import API_URL from "../../config/api";
 import { downloadReportPdf } from "../reportExport";
+import Pagination from "../components/Pagination";
 import ComplimentaryItemsReport from "./ComplimentaryItemsReport";
 import DiscountAuditReport from "./DiscountAuditReport";
 
@@ -180,6 +181,8 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
   const [menuProfitability, setMenuProfitability] = useState(null);
   const [menuProfitabilityLoading, setMenuProfitabilityLoading] = useState(false);
   const [menuProfitabilityError, setMenuProfitabilityError] = useState("");
+  const [menuProfitabilityPage, setMenuProfitabilityPage] = useState(1);
+  const [menuProfitabilityPageSize, setMenuProfitabilityPageSize] = useState(10);
   const [menuFilters, setMenuFilters] = useState({
     start: dateRange.start,
     end: dateRange.end,
@@ -195,6 +198,16 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
     'Drinks & Cocktails',
     ...(menuProfitability?.categories || []),
   ].filter(Boolean))].sort();
+  const menuProfitabilityRows = menuProfitability?.rows || [];
+  const menuProfitabilityTotalPages = Math.max(
+    1,
+    Math.ceil(menuProfitabilityRows.length / menuProfitabilityPageSize),
+  );
+  const currentMenuProfitabilityPage = Math.min(menuProfitabilityPage, menuProfitabilityTotalPages);
+  const paginatedMenuProfitabilityRows = menuProfitabilityRows.slice(
+    (currentMenuProfitabilityPage - 1) * menuProfitabilityPageSize,
+    currentMenuProfitabilityPage * menuProfitabilityPageSize,
+  );
 
   useEffect(() => {
     if (initialDateRange?.start && initialDateRange?.end) setDateRange(initialDateRange);
@@ -332,6 +345,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       setMenuProfitability(data);
+      setMenuProfitabilityPage(1);
     } catch (err) {
       setMenuProfitabilityError(err.message || 'Unable to generate the menu profitability report.');
     } finally {
@@ -824,7 +838,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                     </tr>
                   </thead>
                   <tbody>
-                    {(menuProfitability.rows || []).map((row) => (
+                    {paginatedMenuProfitabilityRows.map((row) => (
                       <tr key={`${row.menu_name}-${row.category}`} className="border-b border-gray-100 align-top">
                         <td className="px-2 py-2 font-semibold">{row.menu_name}</td>
                         <td className="px-2 py-2">{row.category}</td>
@@ -851,6 +865,18 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                   </tbody>
                 </table>
               </div>
+              {menuProfitabilityRows.length > 0 && (
+                <Pagination
+                  page={currentMenuProfitabilityPage}
+                  pageSize={menuProfitabilityPageSize}
+                  totalRecords={menuProfitabilityRows.length}
+                  onPageChange={setMenuProfitabilityPage}
+                  onPageSizeChange={(size) => {
+                    setMenuProfitabilityPageSize(size);
+                    setMenuProfitabilityPage(1);
+                  }}
+                />
+              )}
             </>
           )}
         </div>

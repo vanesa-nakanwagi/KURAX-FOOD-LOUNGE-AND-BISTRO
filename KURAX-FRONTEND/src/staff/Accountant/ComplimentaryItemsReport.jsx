@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import API_URL from "../../config/api";
+import Pagination from "../components/Pagination";
 
 function kampalaDate(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(date);
@@ -58,6 +59,10 @@ export default function ComplimentaryItemsReport() {
   const [range, setRange] = useState(() => dateRangeFor("today", today));
   const [report, setReport] = useState(null);
   const [corrections, setCorrections] = useState([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [correctionsPage, setCorrectionsPage] = useState(1);
+  const [correctionsPageSize, setCorrectionsPageSize] = useState(10);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -72,6 +77,8 @@ export default function ComplimentaryItemsReport() {
       ]);
       setReport(reportData);
       setCorrections(pendingCorrections);
+      setPage(1);
+      setCorrectionsPage(1);
     } catch (loadError) {
       setError(loadError.message || "Unable to load complimentary item reporting.");
     } finally {
@@ -89,6 +96,17 @@ export default function ComplimentaryItemsReport() {
   };
 
   const totals = report?.totals || {};
+  const rows = report?.rows || [];
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
+  const paginatedRows = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const currentCorrectionsPage = Math.min(
+    correctionsPage,
+    Math.max(1, Math.ceil(corrections.length / correctionsPageSize)),
+  );
+  const paginatedCorrections = corrections.slice(
+    (currentCorrectionsPage - 1) * correctionsPageSize,
+    currentCorrectionsPage * correctionsPageSize,
+  );
   const periodChoices = [
     ["today", "Today"],
     ["yesterday", "Yesterday"],
@@ -178,7 +196,7 @@ export default function ComplimentaryItemsReport() {
             </tr>
           </thead>
           <tbody>
-            {(report?.rows || []).map((row, index) => (
+            {paginatedRows.map((row, index) => (
               <tr key={`${row.order_id}-${row.item_index}-${index}`} className="border-t border-zinc-200 dark:border-white/10">
                 <td className="px-3 py-3 font-bold">{row.order_reference}</td>
                 <td className="px-3 py-3">{row.table_name}</td>
@@ -209,11 +227,23 @@ export default function ComplimentaryItemsReport() {
           </tbody>
         </table>
       </div>
+      {rows.length > 0 && (
+        <Pagination
+          page={currentPage}
+          pageSize={pageSize}
+          totalRecords={rows.length}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
+      )}
 
       {corrections.length > 0 && (
         <section className="space-y-3">
           <h3 className="text-lg font-black uppercase">Awaiting cashier</h3>
-          {corrections.map((request) => (
+          {paginatedCorrections.map((request) => (
             <article key={request.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
               <div>
                 <p className="font-bold">Order #{request.order_id} · {request.table_name || "WALK-IN"} · {request.item?.name || "Order item"}</p>
@@ -224,6 +254,16 @@ export default function ComplimentaryItemsReport() {
               <span className="rounded-full bg-amber-100 px-3 py-1 text-[9px] font-black uppercase text-amber-800">Cashier decision required</span>
             </article>
           ))}
+          <Pagination
+            page={currentCorrectionsPage}
+            pageSize={correctionsPageSize}
+            totalRecords={corrections.length}
+            onPageChange={setCorrectionsPage}
+            onPageSizeChange={(size) => {
+              setCorrectionsPageSize(size);
+              setCorrectionsPage(1);
+            }}
+          />
         </section>
       )}
     </section>

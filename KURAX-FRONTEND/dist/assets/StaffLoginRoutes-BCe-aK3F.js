@@ -1,1 +1,0 @@
-import{j as t,d as o,e as s}from"./index-DzNMcXsT.js";import{S as e}from"./StaffLogin-DuB1dciL.js";import"./logo-BmmL1z8V.js";import"./cashierApi-73d9z99Q.js";const i=()=>t.jsx(o,{children:t.jsx(s,{path:"/",element:t.jsx(e,{})})});export{i as default};
