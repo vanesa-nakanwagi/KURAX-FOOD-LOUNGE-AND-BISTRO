@@ -39,6 +39,13 @@ function fmtUGX(n) {
   return `UGX ${Number(n || 0).toLocaleString()}`;
 }
 
+function isReportableOrder(order) {
+  const status = String(order?.status || "").toLowerCase();
+  return (!Array.isArray(order?.original_order_ids) || order.original_order_ids.length === 0)
+    && status !== "cancelled"
+    && status !== "voided";
+}
+
 function fmtLargeNumber(n) {
   const num = Number(n || 0);
   if (num >= 1_000_000) return `UGX ${(num / 1_000_000).toFixed(1)}M`;
@@ -316,6 +323,7 @@ export default function PerformanceDashboard({ theme = "light" }) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const allOrders = await res.json();
       setOrders(allOrders.filter(order => {
+        if (!isReportableOrder(order)) return false;
         if (!isViewingHistoricalDate && (order.shift_cleared || order.day_cleared || order.is_archived)) return false;
         const matchName = order.staff_name?.trim().toUpperCase() === currentStaffName?.trim().toUpperCase();
         const matchId = Number(order.staff_id) === Number(currentStaffId);

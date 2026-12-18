@@ -723,7 +723,7 @@ router.get('/monthly-profit', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 8. STAFF MONTHLY INCOME (unchanged, already correct)
+// 8. STAFF MONTHLY INCOME
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/staff-monthly-income', async (req, res) => {
   const { staffId, staffName, month } = req.query;
@@ -743,18 +743,16 @@ router.get('/staff-monthly-income', async (req, res) => {
     if (staffId) {
       const queuePayments = await pool.query(`
         SELECT
-          COALESCE(SUM(o.total), 0) AS total,
+          COALESCE(SUM(cq.amount), 0) AS total,
           COUNT(*) AS transaction_count,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.payment_method, '')) = 'cash' THEN o.total ELSE 0 END), 0) AS cash_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.payment_method, '')) IN ('card', 'visa', 'pos') THEN o.total ELSE 0 END), 0) AS card_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.payment_method, '')) IN ('mtn', 'momo-mtn', 'momo') THEN o.total ELSE 0 END), 0) AS mtn_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.payment_method, '')) IN ('airtel', 'momo-airtel') THEN o.total ELSE 0 END), 0) AS airtel_amount
-        FROM orders o
-        WHERE COALESCE(o.is_archived, false) = false
-          AND o.staff_id = $1
-          AND o.payment_confirmed = true
-          AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')
-          AND TO_CHAR(COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Nairobi')::date)::timestamp, 'YYYY-MM') = $2
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) = 'cash' THEN cq.amount ELSE 0 END), 0) AS cash_amount,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('card', 'visa', 'pos') THEN cq.amount ELSE 0 END), 0) AS card_amount,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('mtn', 'momo-mtn', 'momo') THEN cq.amount ELSE 0 END), 0) AS mtn_amount,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('airtel', 'momo-airtel') THEN cq.amount ELSE 0 END), 0) AS airtel_amount
+        FROM cashier_queue cq
+        WHERE cq.status = 'Confirmed'
+          AND cq.staff_id = $1
+          AND TO_CHAR(COALESCE(cq.business_date, (COALESCE(cq.confirmed_at, cq.created_at) AT TIME ZONE 'Africa/Nairobi')::date)::timestamp, 'YYYY-MM') = $2
       `, [staffId, targetMonth]);
 
       queueTotal     = Number(queuePayments.rows[0].total);
@@ -800,18 +798,20 @@ router.get('/staff-monthly-income', async (req, res) => {
     } else if (staffName) {
       const queuePayments = await pool.query(`
         SELECT
-          COALESCE(SUM(o.total), 0) AS total,
+          COALESCE(SUM(cq.amount), 0) AS total,
           COUNT(*) AS transaction_count,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.payment_method, '')) = 'cash' THEN o.total ELSE 0 END), 0) AS cash_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.payment_method, '')) IN ('card', 'visa', 'pos') THEN o.total ELSE 0 END), 0) AS card_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.payment_method, '')) IN ('mtn', 'momo-mtn', 'momo') THEN o.total ELSE 0 END), 0) AS mtn_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.payment_method, '')) IN ('airtel', 'momo-airtel') THEN o.total ELSE 0 END), 0) AS airtel_amount
-        FROM orders o
-        WHERE COALESCE(o.is_archived, false) = false
-          AND UPPER(COALESCE(o.staff_name, '')) = UPPER($1)
-          AND o.payment_confirmed = true
-          AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')
-          AND TO_CHAR(COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Nairobi')::date)::timestamp, 'YYYY-MM') = $2
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) = 'cash' THEN cq.amount ELSE 0 END), 0) AS cash_amount,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('card', 'visa', 'pos') THEN cq.amount ELSE 0 END), 0) AS card_amount,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('mtn', 'momo-mtn', 'momo') THEN cq.amount ELSE 0 END), 0) AS mtn_amount,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('airtel', 'momo-airtel') THEN cq.amount ELSE 0 END), 0) AS airtel_amount
+        FROM cashier_queue cq
+        LEFT JOIN staff s ON s.id = cq.staff_id
+        WHERE cq.status = 'Confirmed'
+          AND (
+            UPPER(COALESCE(s.name, '')) = UPPER($1)
+            OR UPPER(COALESCE(cq.requested_by, '')) = UPPER($1)
+          )
+          AND TO_CHAR(COALESCE(cq.business_date, (COALESCE(cq.confirmed_at, cq.created_at) AT TIME ZONE 'Africa/Nairobi')::date)::timestamp, 'YYYY-MM') = $2
       `, [staffName, targetMonth]);
 
       queueTotal     = Number(queuePayments.rows[0].total);

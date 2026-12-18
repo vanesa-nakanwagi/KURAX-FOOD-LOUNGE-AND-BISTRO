@@ -41,6 +41,13 @@ function fmtUGX(n) {
   return `UGX ${Number(n || 0).toLocaleString()}`;
 }
 
+function isReportableOrder(order) {
+  const status = String(order?.status || "").toLowerCase();
+  return (!Array.isArray(order?.original_order_ids) || order.original_order_ids.length === 0)
+    && status !== "cancelled"
+    && status !== "voided";
+}
+
 function getItemCount(items) {
   if (!items) return 0;
   if (Array.isArray(items)) {
@@ -289,6 +296,7 @@ export default function PerformanceDashboard({ theme = "light" }) {
         const result = await response.json();
         if (mounted) {
           setDailyOrders(Array.isArray(result) ? result.filter(order =>
+            isReportableOrder(order) &&
             (isViewingHistoricalDate || (!order.shift_cleared && !order.day_cleared && !order.is_archived)) &&
             getItemCount(order.items) > 0
           ) : []);
