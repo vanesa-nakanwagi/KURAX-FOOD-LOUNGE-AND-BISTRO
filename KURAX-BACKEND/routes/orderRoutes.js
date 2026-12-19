@@ -33,7 +33,7 @@ import {
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
-import logActivity from '../utils/logsActivity.js';
+import logActivity, { broadcastActivityEvent } from '../utils/logsActivity.js';
 import { getOrderItemsTotal, snapshotMenuPromotions } from '../helpers/menuPromotions.js';
 import { snapshotConfiguredDrinkServing } from '../helpers/drinkServing.js';
 import { getMenuInventoryMatchFields } from '../helpers/menuInventoryMatch.js';
@@ -753,7 +753,7 @@ router.post('/', async (req, res) => {
       );
     }
 
-    await logActivity(pool, {
+    const orderCreatedEvent = {
       type:    'ORDER_CREATED',
       actor:   `Staff ID: ${staffId}`,
       role:    staffRole,
@@ -763,7 +763,11 @@ router.post('/', async (req, res) => {
         total: newOrder.total,
         stations: stationNotifications.map(({ station }) => station),
       },
-    });
+    };
+    const activityLog = await logActivity(pool, orderCreatedEvent);
+    if (!activityLog && stationNotifications.length > 0) {
+      broadcastActivityEvent(orderCreatedEvent);
+    }
 
     if (sendToStations === true) {
       for (const notification of stationNotifications) {
