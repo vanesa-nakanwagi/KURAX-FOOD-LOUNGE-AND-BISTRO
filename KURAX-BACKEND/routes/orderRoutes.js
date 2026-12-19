@@ -606,13 +606,38 @@ router.post('/', async (req, res) => {
       return stationNotifications;
     };
 
+    const buildOrderCreatedEvent = (order, stationNotifications) => ({
+      type: 'ORDER_CREATED',
+      actor: `Staff ID: ${actor.id}`,
+      role: actorRole,
+      message: `New order created for ${order.table_name || tableName}`,
+      meta: {
+        order_id: order.id,
+        total: order.total,
+        stations: stationNotifications.map(({ station }) => station),
+      },
+    });
+
+    const sendStationPushNotifications = (stationNotifications) => {
+      for (const notification of stationNotifications) {
+        void notificationService.sendToRoles(notification.roles, notification.event)
+          .catch((error) => {
+            console.error(`Could not send ${notification.station} order notification:`, error.message);
+          });
+      }
+    };
+
     const respondWithExistingSubmission = async (existingOrder) => {
       if (!existingOrder) return false;
       if (Number(existingOrder.staff_id) !== Number(actor.id)) {
         res.status(409).json({ error: 'This order submission key is already in use.' });
         return true;
       }
-      await syncStationTicketsForOrder(existingOrder);
+      const stationNotifications = await syncStationTicketsForOrder(existingOrder);
+      if (stationNotifications.length > 0) {
+        broadcastActivityEvent(buildOrderCreatedEvent(existingOrder, stationNotifications));
+        sendStationPushNotifications(stationNotifications);
+      }
       res.status(200).json({
         ...existingOrder,
         items: parseOrderItems(existingOrder.items),
@@ -753,29 +778,14 @@ router.post('/', async (req, res) => {
       );
     }
 
-    const orderCreatedEvent = {
-      type:    'ORDER_CREATED',
-      actor:   `Staff ID: ${staffId}`,
-      role:    staffRole,
-      message: `New order created for ${tableName}`,
-      meta:    {
-        order_id: newOrder.id,
-        total: newOrder.total,
-        stations: stationNotifications.map(({ station }) => station),
-      },
-    };
+    const orderCreatedEvent = buildOrderCreatedEvent(newOrder, stationNotifications);
     const activityLog = await logActivity(pool, orderCreatedEvent);
     if (!activityLog && stationNotifications.length > 0) {
       broadcastActivityEvent(orderCreatedEvent);
     }
 
     if (sendToStations === true) {
-      for (const notification of stationNotifications) {
-        void notificationService.sendToRoles(notification.roles, notification.event)
-          .catch((error) => {
-            console.error(`Could not send ${notification.station} order notification:`, error.message);
-          });
-      }
+      sendStationPushNotifications(stationNotifications);
     }
 
     res.status(201).json({
