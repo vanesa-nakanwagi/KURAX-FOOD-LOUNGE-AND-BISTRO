@@ -54,7 +54,7 @@ try {
         icon: '/icons/icon-192x192.png',
         tag: `${data.type || 'staff'}-${data.referenceId || data.createdAt || Date.now()}`,
         data: { link: data.link || payload.fcmOptions?.link || '/' },
-        ...(isStationOrder ? { silent: true, requireInteraction: true } : {}),
+        ...(isStationOrder ? { silent: false, requireInteraction: true } : {}),
       });
     });
   }
