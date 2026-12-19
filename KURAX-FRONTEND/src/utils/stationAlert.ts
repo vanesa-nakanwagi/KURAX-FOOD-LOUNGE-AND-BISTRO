@@ -134,9 +134,8 @@ export function playSynthBang({ repeat = 1, gain = 1.7 }: BangOptions = {}) {
   };
 
   if (context.state !== 'running') {
-    const requestedAt = Date.now();
     context.resume().then(() => {
-      if (context.state === 'running' && Date.now() - requestedAt <= 1000) schedule();
+      if (context.state === 'running') schedule();
     }).catch(error => console.error('Could not start station alert audio:', error));
     return false;
   }
@@ -155,15 +154,22 @@ export function notifyStationOrder({ ticketId, station, title, body }: StationAl
   playSynthBang({ repeat: 2, gain: 2.2 });
 
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-    try {
-      new Notification(title, {
-        body,
-        tag: `station-${ticketKey}`,
-        silent: true,
-        requireInteraction: true,
-      });
-    } catch (error) {
-      console.error('Could not display station order notification:', error);
+    const options = {
+      body,
+      tag: `station-${ticketKey}`,
+      silent: true,
+      requireInteraction: true,
+    };
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker.ready
+        .then(registration => registration.showNotification(title, options))
+        .catch(error => console.error('Could not display station order notification:', error));
+    } else {
+      try {
+        new Notification(title, options);
+      } catch (error) {
+        console.error('Could not display station order notification:', error);
+      }
     }
   }
   return true;
