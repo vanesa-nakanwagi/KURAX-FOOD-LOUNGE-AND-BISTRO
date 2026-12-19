@@ -164,6 +164,27 @@ export default function StaffNotificationControl({ isShisha = false }) {
   }, [isShisha]);
 
   useEffect(() => {
+    let unlocking = false;
+    const unlockOnInteraction = () => {
+      if (unlocking) return;
+      unlocking = true;
+      unlockStationAudio().then(unlocked => {
+        unlocking = false;
+        if (!unlocked) return;
+        document.removeEventListener('pointerdown', unlockOnInteraction);
+        document.removeEventListener('keydown', unlockOnInteraction);
+      });
+    };
+
+    document.addEventListener('pointerdown', unlockOnInteraction);
+    document.addEventListener('keydown', unlockOnInteraction);
+    return () => {
+      document.removeEventListener('pointerdown', unlockOnInteraction);
+      document.removeEventListener('keydown', unlockOnInteraction);
+    };
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     setChecking(true);
     if (!session?.token || !session?.id) {
