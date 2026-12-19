@@ -15,8 +15,6 @@ import {
   getPaidOrderItems,
   hasOutstandingCreditItems,
   hasReadyForServiceItems,
-  isManagerCreatedOrder,
-  isOrderOwnedByStaff,
   isItemFullyPaid,
   isItemReadyForService,
 } from "../../../utils/paymentStatus";
@@ -443,7 +441,7 @@ function RecentlyPaidItemsPanel({ orders, theme, onComplimentaryUpdated, readOnl
 
 // ─── MAIN COMPONENT ──────────────────────────────────────────────────────────
 export default function SupervisorDashboard({ onAddItems }) {
-  const { orders = [], allOrders = [], refreshData, currentUser, businessDate, businessDateMode } = useData() || {};
+  const { refreshData, currentUser, businessDate, businessDateMode } = useData() || {};
   const { theme } = useTheme();
   const isDark = theme === "dark";
   const savedUser = useMemo(() => {
@@ -457,7 +455,6 @@ export default function SupervisorDashboard({ onAddItems }) {
   const currentStaffName = staffUser?.name || "Supervisor";
   const selectedBusinessDate = businessDate || getTodayLocal();
   const isReadOnlyDate = businessDateMode === "HISTORICAL";
-  const sourceOrders = isReadOnlyDate ? allOrders : orders;
 
   const [activeTab, setActiveTab] = useState("Live");
   const [searchQuery, setSearchQuery] = useState("");
@@ -465,6 +462,7 @@ export default function SupervisorDashboard({ onAddItems }) {
   const [pendingCredits, setPendingCredits] = useState([]);
   const [creditsData, setCreditsData] = useState([]);
   const [paidOrders, setPaidOrders] = useState([]);
+  const [ownedOrders, setOwnedOrders] = useState([]);
   const [loading, setLoading] = useState(false);
 
   // ── Fetch pending approvals ──
@@ -517,9 +515,10 @@ export default function SupervisorDashboard({ onAddItems }) {
     fetchCredits();
   }, [fetchCredits, refreshData]);
 
-  const fetchPaidOrders = useCallback(async () => {
+  const fetchOwnedOrders = useCallback(async () => {
     const token = staffUser?.token || savedUser?.token;
     if (!token || !currentStaffId) {
+      setOwnedOrders([]);
       setPaidOrders([]);
       return;
     }
@@ -533,18 +532,19 @@ export default function SupervisorDashboard({ onAddItems }) {
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const result = await response.json();
-      setPaidOrders((Array.isArray(result) ? result : []).filter(order =>
-        !isManagerCreatedOrder(order) && isOrderOwnedByStaff(order, currentStaffId, currentStaffName)
-      ));
+      const ordersForSupervisor = Array.isArray(result) ? result : [];
+      setOwnedOrders(ordersForSupervisor);
+      setPaidOrders(ordersForSupervisor);
     } catch (error) {
+      setOwnedOrders([]);
       setPaidOrders([]);
-      console.error("Failed to fetch supervisor-owned orders:", error);
+      console.error("Failed to fetch orders for the logged-in supervisor:", error);
     }
-  }, [staffUser?.token, savedUser?.token, currentStaffId, currentStaffName, selectedBusinessDate]);
+  }, [staffUser?.token, savedUser?.token, currentStaffId, selectedBusinessDate]);
 
   useEffect(() => {
-    fetchPaidOrders();
-  }, [fetchPaidOrders, refreshData]);
+    fetchOwnedOrders();
+  }, [fetchOwnedOrders, refreshData]);
 
   // ── Approval handlers ──
   const handleApprove = async (type, id) => {
@@ -608,13 +608,11 @@ export default function SupervisorDashboard({ onAddItems }) {
     }
   };
 
-  const staffOrders = useMemo(() => (sourceOrders || []).filter(order => {
+  const staffOrders = useMemo(() => ownedOrders.filter(order => {
     const isSelectedDate = getBusinessDate(order.business_date || order.timestamp || order.created_at) === selectedBusinessDate;
     if (!isSelectedDate) return false;
-    return !isManagerCreatedOrder(order) &&
-      isOrderOwnedByStaff(order, currentStaffId, currentStaffName) &&
-      (!order.sent_to_cashier || hasOutstandingCreditItems(order) || isSelectedDate || hasReadyForServiceItems(order));
-  }), [sourceOrders, currentStaffId, currentStaffName, selectedBusinessDate]);
+    return !order.sent_to_cashier || hasOutstandingCreditItems(order) || isSelectedDate || hasReadyForServiceItems(order);
+  }), [ownedOrders, selectedBusinessDate]);
 
   // ── Group this supervisor's orders by table ──
   const groupedTableOrders = useMemo(() => {
