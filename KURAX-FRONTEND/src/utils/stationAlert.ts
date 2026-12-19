@@ -49,18 +49,30 @@ export async function unlockStationAudio() {
 }
 
 function scheduleBang(context: AudioContext, startAt: number, gain: number) {
+  const compressor = context.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-12, startAt);
+  compressor.knee.setValueAtTime(3, startAt);
+  compressor.ratio.setValueAtTime(12, startAt);
+  compressor.attack.setValueAtTime(0.003, startAt);
+  compressor.release.setValueAtTime(0.18, startAt);
+  compressor.connect(context.destination);
+
+  const output = context.createGain();
+  output.gain.setValueAtTime(Math.min(3, gain * 1.6), startAt);
+  output.connect(compressor);
+
   const impact = context.createGain();
   impact.gain.setValueAtTime(gain, startAt);
   impact.gain.setValueAtTime(gain, startAt + 1.4);
   impact.gain.exponentialRampToValueAtTime(0.001, startAt + 1.55);
-  impact.connect(context.destination);
+  impact.connect(output);
 
   const body = context.createOscillator();
   const bodyGain = context.createGain();
-  body.type = 'triangle';
-  body.frequency.setValueAtTime(105, startAt);
-  body.frequency.exponentialRampToValueAtTime(42, startAt + 0.18);
-  bodyGain.gain.setValueAtTime(0.95, startAt);
+  body.type = 'sawtooth';
+  body.frequency.setValueAtTime(145, startAt);
+  body.frequency.exponentialRampToValueAtTime(48, startAt + 0.2);
+  bodyGain.gain.setValueAtTime(1.2, startAt);
   bodyGain.gain.exponentialRampToValueAtTime(0.001, startAt + 0.3);
   body.connect(bodyGain);
   bodyGain.connect(impact);
@@ -108,12 +120,12 @@ function scheduleBang(context: AudioContext, startAt: number, gain: number) {
 }
 
 // Keep this as the single sound backend so synthesis can later be replaced by a WAV.
-export function playSynthBang({ repeat = 1, gain = 1.4 }: BangOptions = {}) {
+export function playSynthBang({ repeat = 1, gain = 1.7 }: BangOptions = {}) {
   const context = getAudioContext();
   if (!context) return false;
 
   const count = Math.max(1, Math.min(5, Math.floor(repeat)));
-  const boostedGain = Math.max(0.1, Math.min(2, gain));
+  const boostedGain = Math.max(0.1, Math.min(2.5, gain));
   const schedule = () => {
     const startAt = context.currentTime + 0.015;
     for (let index = 0; index < count; index += 1) {
@@ -140,7 +152,7 @@ export function notifyStationOrder({ ticketId, station, title, body }: StationAl
   if (notifiedTickets.has(ticketKey)) return false;
   notifiedTickets.add(ticketKey);
 
-  playSynthBang({ repeat: 2, gain: 1.7 });
+  playSynthBang({ repeat: 2, gain: 2.2 });
 
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {
