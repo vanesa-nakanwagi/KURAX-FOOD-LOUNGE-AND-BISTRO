@@ -9,8 +9,8 @@ import {
   Search, RotateCcw, Trophy, AlertCircle,
   ChefHat, Power
 } from "lucide-react";
-
 import API_URL from "../../config/api";
+import { notifyStationOrder, playSynthBang, unlockStationAudio } from "../../utils/stationAlert";
 
 function formatMoney(value) {
   return `UGX ${Number(value || 0).toLocaleString()}`;
@@ -209,10 +209,11 @@ export default function KitchenDisplay() {
   const [ticketOrderIds, setTicketOrderIds] = useState([]);
 
   const ticketMapRef = useRef({});
+  const seenTicketOrderIdsRef = useRef(new Set());
+  const hasLoadedTicketSnapshotRef = useRef(false);
 
   // ── Load today's tickets on mount ─────────────────────────────────────────
   useEffect(() => {
-    if (isProductionWorker) return undefined;
     let mounted = true;
     const loadTickets = async (orderId = null) => {
       try {
@@ -222,21 +223,47 @@ export default function KitchenDisplay() {
         if (!res.ok) return;
         const rows = await res.json();
         if (!mounted) return;
+        rows.forEach(ticket => {
+          const ticketOrderId = String(ticket.order_id);
+          if (hasLoadedTicketSnapshotRef.current && !seenTicketOrderIdsRef.current.has(ticketOrderId)) {
+            notifyStationOrder({
+              ticketId: ticket.order_id,
+              station: 'kitchen',
+              title: 'New Kitchen Order',
+              body: `Order #${ticket.order_id} requires preparation.`,
+            });
+          }
+          seenTicketOrderIdsRef.current.add(ticketOrderId);
+        });
+        hasLoadedTicketSnapshotRef.current = true;
         ticketMapRef.current = Object.fromEntries(rows.map(ticket => [ticket.order_id, ticket.id]));
         setTicketOrderIds(rows.map(ticket => Number(ticket.order_id)));
       } catch (e) { console.error("Load existing tickets:", e); }
     };
     const handleStationOrder = event => {
       if (!event.detail?.stations?.includes('kitchen')) return;
+      const orderId = event.detail.order_id;
+      if (orderId !== null && orderId !== undefined) {
+        notifyStationOrder({
+          ticketId: event.detail.ticket_id ?? orderId,
+          station: 'kitchen',
+          title: 'New Kitchen Order',
+          body: `Order #${orderId} requires preparation.`,
+        });
+      }
+      if (isProductionWorker) return;
       loadTickets(event.detail.order_id);
       refreshData?.();
     };
     window.addEventListener('kurax:station-order-created', handleStationOrder);
-    loadTickets();
-    const timer = setInterval(loadTickets, 10000);
+    let timer;
+    if (!isProductionWorker) {
+      loadTickets();
+      timer = setInterval(loadTickets, 10000);
+    }
     return () => {
       mounted = false;
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       window.removeEventListener('kurax:station-order-created', handleStationOrder);
     };
   }, [isProductionWorker, refreshData]);
@@ -305,21 +332,6 @@ export default function KitchenDisplay() {
         return (p[a.status] ?? 3) - (p[b.status] ?? 3);
       }),
   [orders, searchQuery, ticketOrderIds, isVisibleKitchenItem, isProductionWorker, claimedWorkByOrder]);
-
-  // ── Audio: ding on new kitchen order ─────────────────────────────────────
-  const prevLen = useRef(orders.length);
-  const playDing = () => {
-    new Audio("https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3")
-      .play().catch(() => setAudioEnabled(false));
-  };
-  useEffect(() => {
-    if (orders.length > prevLen.current) {
-      const latest = orders[orders.length - 1];
-      const hasFood = (latest?.items || []).some(i => !["Barman", "Barista"].includes(i.station));
-      if (latest?.status === "Pending" && hasFood && audioEnabled) playDing();
-    }
-    prevLen.current = orders.length;
-  }, [orders, audioEnabled]);
 
   // ── Update status ─────────────────────────────────────────────────────────
   const updateStatus = useCallback(async (orderId, ticketId, newStatus) => {
@@ -398,7 +410,11 @@ export default function KitchenDisplay() {
               <h2 className="text-2xl font-black uppercase tracking-tight text-zinc-900">Kitchen Station</h2>
               <p className="text-zinc-500 text-xs font-bold uppercase tracking-widest mt-1">Kurax Lounge &amp; Bistro</p>
             </div>
-            <button onClick={() => { setAudioEnabled(true); playDing(); }}
+            <button onClick={async () => {
+              const unlocked = await unlockStationAudio();
+              if (unlocked) playSynthBang({ repeat: 1, gain: 1.4 });
+              setAudioEnabled(true);
+            }}
               className="bg-amber-400 text-zinc-950 px-8 py-4 rounded-lg font-black uppercase hover:bg-amber-300 transition-colors flex items-center gap-3 mx-auto shadow-sm active:scale-95">
               <Play fill="currentColor" size={20}/> Open Kitchen Station
             </button>

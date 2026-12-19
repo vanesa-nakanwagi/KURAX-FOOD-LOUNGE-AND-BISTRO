@@ -5,6 +5,7 @@ import LogoutConfirmDialog from "../components/LogoutConfirmDialog";
 import ProductionPanel from "../components/ProductionPanel";
 import useClaimedProduction from "../components/useClaimedProduction";
 import { getDrinkStationLabel } from "../../utils/menuStation.js";
+import { notifyStationOrder, playSynthBang, unlockStationAudio } from "../../utils/stationAlert";
 import {
   Clock, CheckCircle, Coffee, Play,
   AlertCircle, Search, RotateCcw, Trophy, Bean,
@@ -227,13 +228,14 @@ export default function BaristaDisplay() {
 
   // ── Ticket map: orderId → barista_tickets.id (ref — no render needed) ──────
   const ticketMapRef = useRef({});
+  const seenTicketOrderIdsRef = useRef(new Set());
+  const hasLoadedTicketSnapshotRef = useRef(false);
 
   // ── Seen order IDs — stored as plain number[] so React diffs it correctly ───
   const [seenOrderIds, setSeenOrderIds] = useState([]);
 
   // ── On mount: load today's barista tickets from DB ────────────────────────
   useEffect(() => {
-    if (isProductionWorker) return undefined;
     let mounted = true;
     const loadTickets = async (orderId = null) => {
       try {
@@ -243,6 +245,19 @@ export default function BaristaDisplay() {
         if (res.ok) {
           const rows = await res.json();
           if (!mounted) return;
+          rows.forEach(ticket => {
+            const ticketOrderId = String(ticket.order_id);
+            if (hasLoadedTicketSnapshotRef.current && !seenTicketOrderIdsRef.current.has(ticketOrderId)) {
+              notifyStationOrder({
+                ticketId: ticket.order_id,
+                station: 'barista',
+                title: 'New Barista Order',
+                body: `Order #${ticket.order_id} requires preparation.`,
+              });
+            }
+            seenTicketOrderIdsRef.current.add(ticketOrderId);
+          });
+          hasLoadedTicketSnapshotRef.current = true;
           ticketMapRef.current = Object.fromEntries(rows.map(ticket => [ticket.order_id, ticket.id]));
           setSeenOrderIds(rows.map(ticket => Number(ticket.order_id)));
         }
@@ -250,15 +265,28 @@ export default function BaristaDisplay() {
     };
     const handleStationOrder = event => {
       if (!event.detail?.stations?.includes('barista')) return;
+      const orderId = event.detail.order_id;
+      if (orderId !== null && orderId !== undefined) {
+        notifyStationOrder({
+          ticketId: event.detail.ticket_id ?? orderId,
+          station: 'barista',
+          title: 'New Barista Order',
+          body: `Order #${orderId} requires preparation.`,
+        });
+      }
+      if (isProductionWorker) return;
       loadTickets(event.detail.order_id);
       refreshData?.();
     };
     window.addEventListener('kurax:station-order-created', handleStationOrder);
-    loadTickets();
-    const timer = setInterval(loadTickets, 10000);
+    let timer;
+    if (!isProductionWorker) {
+      loadTickets();
+      timer = setInterval(loadTickets, 10000);
+    }
     return () => {
       mounted = false;
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       window.removeEventListener('kurax:station-order-created', handleStationOrder);
     };
   }, [isProductionWorker, refreshData]);
@@ -323,21 +351,6 @@ export default function BaristaDisplay() {
         return new Date(b.timestamp || b.created_at) - new Date(a.timestamp || a.created_at);
       });
   }, [orders, searchQuery, seenOrderIds, isVisibleBaristaItem, isProductionWorker, claimedWorkByOrder]);
-
-  // ── Audio ─────────────────────────────────────────────────────────────────
-  const prevLen = useRef(orders.length);
-  const playChime = () => {
-    new Audio("https://assets.mixkit.co/active_storage/sfx/1062/1062-preview.mp3")
-      .play().catch(() => setAudioEnabled(false));
-  };
-  useEffect(() => {
-    if (orders.length > prevLen.current) {
-      const latest = orders[orders.length - 1];
-      const hasCoffee = (latest?.items || []).some(isBaristaItem);
-      if (latest?.status === "Pending" && hasCoffee && audioEnabled) playChime();
-    }
-    prevLen.current = orders.length;
-  }, [orders, audioEnabled]);
 
   // ── Update status ─────────────────────────────────────────────────────────
   const updateStatus = useCallback(async (orderId, ticketId, newStatus) => {
@@ -414,7 +427,11 @@ export default function BaristaDisplay() {
               <h2 className="text-2xl font-black uppercase italic tracking-tighter text-white">Barista Station</h2>
               <p className="text-zinc-500 text-xs font-bold uppercase tracking-widest mt-1">Kurax Lounge &amp; Bistro</p>
             </div>
-            <button onClick={() => { setAudioEnabled(true); playChime(); }}
+            <button onClick={async () => {
+              const unlocked = await unlockStationAudio();
+              if (unlocked) playSynthBang({ repeat: 1, gain: 1.4 });
+              setAudioEnabled(true);
+            }}
               className="bg-amber-400 text-zinc-950 px-8 py-4 rounded-lg font-black uppercase hover:bg-amber-300 transition-colors flex items-center gap-3 mx-auto shadow-sm active:scale-95">
               <Play fill="currentColor" size={20}/> Open Barista Station
             </button>

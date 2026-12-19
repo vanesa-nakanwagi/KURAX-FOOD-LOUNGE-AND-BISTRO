@@ -9,11 +9,18 @@ try {
     firebase.messaging().onBackgroundMessage((payload) => {
       const data = payload.data || {};
       const notification = payload.notification || {};
+      const isStationOrder = [
+        'KITCHEN_ORDER',
+        'BAR_ORDER',
+        'BARISTA_ORDER',
+        'SHISHA_ORDER',
+      ].includes(data.type);
       return self.registration.showNotification(data.title || notification.title || 'Kurax staff alert', {
         body: data.body || notification.body || 'A staff update needs your attention.',
         icon: '/icons/icon-192x192.png',
         tag: `${data.type || 'staff'}-${data.referenceId || data.createdAt || Date.now()}`,
         data: { link: data.link || payload.fcmOptions?.link || '/' },
+        ...(isStationOrder ? { silent: true, requireInteraction: true } : {}),
       });
     });
   }

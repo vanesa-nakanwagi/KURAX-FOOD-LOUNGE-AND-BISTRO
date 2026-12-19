@@ -10,6 +10,7 @@ import {
   Power, Wine
 } from "lucide-react";
 import API_URL from "../../config/api";
+import { notifyStationOrder, playSynthBang, unlockStationAudio } from "../../utils/stationAlert";
 import { getOrderItemUnitPrice } from "../../utils/orderItemAmounts";
 
 function formatMoney(value) {
@@ -251,10 +252,11 @@ export default function BarmanDisplay() {
   const [shiftStats,    setShiftStats]    = useState({ totalOrders: 0, totalDrinks: 0, barmen: [] });
 
   const ticketMapRef = useRef({});
+  const seenTicketOrderIdsRef = useRef(new Set());
+  const hasLoadedTicketSnapshotRef = useRef(false);
   const [seenOrderIds, setSeenOrderIds] = useState([]);
 
   useEffect(() => {
-    if (isProductionWorker) return undefined;
     let mounted = true;
     const loadTickets = async (orderId = null) => {
       try {
@@ -264,6 +266,19 @@ export default function BarmanDisplay() {
         if (res.ok) {
           const rows = await res.json();
           if (!mounted) return;
+          rows.forEach(ticket => {
+            const ticketOrderId = String(ticket.order_id);
+            if (hasLoadedTicketSnapshotRef.current && !seenTicketOrderIdsRef.current.has(ticketOrderId)) {
+              notifyStationOrder({
+                ticketId: ticket.order_id,
+                station: 'bar',
+                title: 'New Bar Order',
+                body: `Order #${ticket.order_id} requires preparation.`,
+              });
+            }
+            seenTicketOrderIdsRef.current.add(ticketOrderId);
+          });
+          hasLoadedTicketSnapshotRef.current = true;
           ticketMapRef.current = Object.fromEntries(rows.map(ticket => [ticket.order_id, ticket.id]));
           setSeenOrderIds(rows.map(ticket => Number(ticket.order_id)));
         }
@@ -271,15 +286,28 @@ export default function BarmanDisplay() {
     };
     const handleStationOrder = event => {
       if (!event.detail?.stations?.includes('bar')) return;
+      const orderId = event.detail.order_id;
+      if (orderId !== null && orderId !== undefined) {
+        notifyStationOrder({
+          ticketId: event.detail.ticket_id ?? orderId,
+          station: 'bar',
+          title: 'New Bar Order',
+          body: `Order #${orderId} requires preparation.`,
+        });
+      }
+      if (isProductionWorker) return;
       loadTickets(event.detail.order_id);
       refreshData?.();
     };
     window.addEventListener('kurax:station-order-created', handleStationOrder);
-    loadTickets();
-    const timer = setInterval(loadTickets, 10000);
+    let timer;
+    if (!isProductionWorker) {
+      loadTickets();
+      timer = setInterval(loadTickets, 10000);
+    }
     return () => {
       mounted = false;
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       window.removeEventListener('kurax:station-order-created', handleStationOrder);
     };
   }, [isProductionWorker, refreshData]);
@@ -340,20 +368,6 @@ export default function BarmanDisplay() {
         return new Date(b.timestamp || b.created_at) - new Date(a.timestamp || a.created_at);
       });
   }, [orders, searchQuery, seenOrderIds, isVisibleBarmanItem, isProductionWorker, claimedWorkByOrder]);
-
-  const prevLen = useRef(orders.length);
-  const playChime = () => {
-    new Audio("https://assets.mixkit.co/active_storage/sfx/1062/1062-preview.mp3")
-      .play().catch(() => setAudioEnabled(false));
-  };
-  useEffect(() => {
-    if (orders.length > prevLen.current) {
-      const latest = orders[orders.length - 1];
-      const hasBarDrinks = (latest?.items || []).some(isBarmanItem);
-      if (latest?.status === "Pending" && hasBarDrinks && audioEnabled) playChime();
-    }
-    prevLen.current = orders.length;
-  }, [orders, audioEnabled]);
 
   const updateStatus = useCallback(async (orderId, ticketId, newStatus) => {
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, barman_ticket_status: newStatus } : o));
@@ -427,7 +441,11 @@ export default function BarmanDisplay() {
               <h2 className="text-2xl font-black uppercase italic tracking-tighter text-white">Bar Station</h2>
               <p className="text-zinc-500 text-xs font-bold uppercase tracking-widest mt-1">Kurax Lounge &amp; Bistro</p>
             </div>
-            <button onClick={() => { setAudioEnabled(true); playChime(); }}
+            <button onClick={async () => {
+              const unlocked = await unlockStationAudio();
+              if (unlocked) playSynthBang({ repeat: 1, gain: 1.4 });
+              setAudioEnabled(true);
+            }}
               className="bg-amber-400 text-zinc-950 px-8 py-4 rounded-lg font-black uppercase hover:bg-amber-300 transition-colors flex items-center gap-3 mx-auto shadow-sm active:scale-95">
               <Play fill="currentColor" size={20}/> Open Bar Station
             </button>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import {
@@ -13,6 +13,7 @@ import { EyeOpen, EyeClosed, EnvelopeIcon, LockIcon, ImageCarousel, UnderlineInp
 import { partitionShishaOrders } from './shishaOrderFilters.js';
 import { getShishaHomeUrl, getShishaTabFromPath, getShishaTabUrl } from './shishaNavigation.js';
 import { useData } from '../../customer/components/context/DataContext';
+import { notifyStationOrder } from '../../utils/stationAlert';
 
 const METHODS = [
   ['MTN_MOBILE_MONEY', 'MTN Mobile Money'],
@@ -148,6 +149,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [selectedPackageImage, setSelectedPackageImage] = useState(null);
   const [orders, setOrders] = useState([]);
+  const seenShishaOrderIds = useRef(null);
   const [tableSearch, setTableSearch] = useState('');
   const [staff, setStaff] = useState([]);
   const [paymentRequests, setPaymentRequests] = useState([]);
@@ -280,7 +282,27 @@ export default function ShishaDepartment({ requiredRole = null }) {
       request('/packages', session.token).then(data => setPackages(readList(data, 'packages', 'Shisha packages')))
     );
     if (isHod || isWaiter) {
-      requests.push(request('/orders', session.token).then(setOrders));
+      requests.push(request('/orders', session.token).then(orderRows => {
+        if (!Array.isArray(orderRows)) throw new Error('Shisha order response was invalid.');
+        if (isHod) {
+          const knownIds = seenShishaOrderIds.current;
+          orderRows.forEach(order => {
+            if (knownIds && order.id != null && !knownIds.has(String(order.id))) {
+              notifyStationOrder({
+                ticketId: order.id,
+                station: 'shisha',
+                title: 'New Shisha Order',
+                body: `Shisha order ${order.reference || order.id} requires attention.`,
+              });
+            }
+          });
+          seenShishaOrderIds.current = new Set([
+            ...(knownIds || []),
+            ...orderRows.filter(order => order.id != null).map(order => String(order.id)),
+          ]);
+        }
+        setOrders(orderRows);
+      }));
     }
     if (isHod) {
       requests.push(

@@ -14,35 +14,70 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   const [profitData, setProfitData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [summaryAvailable, setSummaryAvailable] = useState(false);
+  const [physicalAvailable, setPhysicalAvailable] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(false);
     try {
-      const [summaryRes, physicalRes, creditsRes, pettyRes, voidsRes, profitRes] = await Promise.all([
-        fetch(`${API_URL}/api/accountant/today?t=${Date.now()}`),
-        fetch(`${API_URL}/api/accountant/physical-count?t=${Date.now()}`),
-        fetch(`${API_URL}/api/cashier-ops/credits?t=${Date.now()}`),
-        fetch(`${API_URL}/api/accountant/petty-cash?date=${kampalaDate()}`),
-        fetch(`${API_URL}/api/orders/void-requests`),
-        fetch(`${API_URL}/api/summaries/monthly-profit?month=${selectedMonth}`),
+      const results = await Promise.allSettled([
+        fetch(`${API_URL}/api/accountant/today?t=${Date.now()}`).then(response => {
+          if (!response.ok) throw new Error(`Daily summary request failed: ${response.status}`);
+          return response.json();
+        }),
+        fetch(`${API_URL}/api/accountant/physical-count?t=${Date.now()}`).then(response => {
+          if (!response.ok) throw new Error(`Physical count request failed: ${response.status}`);
+          return response.json();
+        }),
+        fetch(`${API_URL}/api/cashier-ops/credits?t=${Date.now()}`).then(response => {
+          if (!response.ok) throw new Error(`Credits request failed: ${response.status}`);
+          return response.json();
+        }),
+        fetch(`${API_URL}/api/accountant/petty-cash?date=${kampalaDate()}`).then(response => {
+          if (!response.ok) throw new Error(`Petty cash request failed: ${response.status}`);
+          return response.json();
+        }),
+        fetch(`${API_URL}/api/orders/void-requests`).then(response => {
+          if (!response.ok) throw new Error(`Void requests failed: ${response.status}`);
+          return response.json();
+        }),
+        fetch(`${API_URL}/api/summaries/monthly-profit?month=${selectedMonth}`).then(response => {
+          if (!response.ok) throw new Error(`Monthly profit request failed: ${response.status}`);
+          return response.json();
+        }),
       ]);
+      const [summaryResult, physicalResult, creditsResult, pettyResult, voidsResult, profitResult] = results;
+      const failures = results.filter(result => result.status === "rejected");
+      failures.forEach(result => console.error("Reconciliation viewer request failed:", result.reason));
+      setError(failures.length > 0);
 
-      if (summaryRes.ok) setSummary(await summaryRes.json());
-      if (physicalRes.ok) setPhysical(await physicalRes.json());
-      if (creditsRes.ok) {
-        const rows = await creditsRes.json();
+      if (summaryResult.status === "fulfilled") {
+        setSummary(summaryResult.value);
+        setSummaryAvailable(true);
+      } else {
+        setSummary(null);
+        setSummaryAvailable(false);
+      }
+      if (physicalResult.status === "fulfilled") {
+        setPhysical(physicalResult.value);
+        setPhysicalAvailable(true);
+      } else {
+        setPhysical(null);
+        setPhysicalAvailable(false);
+      }
+      if (creditsResult.status === "fulfilled") {
+        const rows = creditsResult.value;
         const now = new Date();
         setCredits(rows.filter(credit => {
           const created = new Date(credit.created_at);
           return created.getMonth() === now.getMonth() && created.getFullYear() === now.getFullYear();
         }));
       }
-      if (pettyRes.ok) setPettyCash(await pettyRes.json());
-      if (voidsRes.ok) setVoidRequests(await voidsRes.json());
-      if (profitRes.ok) setProfitData(await profitRes.json());
-      setError([summaryRes, physicalRes, creditsRes, pettyRes, voidsRes, profitRes].some(response => !response.ok));
+      if (pettyResult.status === "fulfilled") setPettyCash(pettyResult.value);
+      if (voidsResult.status === "fulfilled") setVoidRequests(voidsResult.value);
+      if (profitResult.status === "fulfilled") setProfitData(profitResult.value);
     } catch (requestError) {
       console.error("Reconciliation viewer load failed:", requestError);
       setError(true);
@@ -76,6 +111,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   const pettyExpenses = Number(pettyCash?.total_out) || 0;
   const systemCash = Number(summary?.cash_on_counter ?? (sys.cash - pettyExpenses));
   const varCash = physCash - systemCash;
+  const hasSummary = summaryAvailable || (!summary && Boolean(todaySummary));
 
   if (onlyReconciliation) {
     return (
@@ -89,8 +125,8 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
         varMTN={physMomoMTN - sys.mtn}
         varAirtel={physMomoAirtel - sys.airtel}
         varCard={physCard - sys.card}
-        summaryAvailable={Boolean(summary || todaySummary) && !error}
-        physicalAvailable={Boolean(physical) && !loading}
+        summaryAvailable={hasSummary}
+        physicalAvailable={physicalAvailable}
         credits={credits}
         creditsAvailable={Array.isArray(credits)}
       />
@@ -111,7 +147,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
       varAirtel={physMomoAirtel - sys.airtel}
       varCard={physCard - sys.card}
       varTotal={varCash + (physMomoMTN - sys.mtn) + (physMomoAirtel - sys.airtel) + (physCard - sys.card)}
-      hasPhysicalCount={Boolean(physical) && !loading}
+      hasPhysicalCount={physicalAvailable}
       creditsLedger={credits}
       creditsLoading={loading}
       voidRequests={voidRequests || []}
@@ -121,7 +157,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
       selectedMonth={selectedMonth}
       setSelectedMonth={setSelectedMonth}
       userName={userName}
-      summaryAvailable={Boolean(summary || todaySummary) && !error}
+      summaryAvailable={hasSummary}
       refreshDashboard={async () => { await load(); await refreshData?.(); }}
       setActiveSection={() => {}}
       handleDayClosure={() => {}}

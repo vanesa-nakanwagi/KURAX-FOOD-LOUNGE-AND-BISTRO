@@ -8,6 +8,7 @@ import {
   getKuraxFirebaseApp,
   isFirebasePushConfigured,
 } from '../../config/firebase';
+import { notifyStationOrder, unlockStationAudio } from '../../utils/stationAlert';
 
 function readSession(isShisha) {
   try {
@@ -41,6 +42,24 @@ function openInternalLink(link) {
   if (typeof link === 'string' && link.startsWith('/') && !link.startsWith('//')) {
     window.location.assign(link);
   }
+}
+
+function stationForOrderNotification(type, role, isShisha) {
+  const normalizedRole = String(role || '').toUpperCase();
+  const stationByNotification = {
+    KITCHEN_ORDER: { station: 'kitchen', roles: ['CHEF', 'KITCHEN_HOD'] },
+    BAR_ORDER: { station: 'bar', roles: ['BARMAN', 'BAR_HOD'] },
+    BARISTA_ORDER: { station: 'barista', roles: ['BARISTA', 'BARISTA_HOD'] },
+  };
+  const notification = stationByNotification[type];
+  if (notification && notification.roles.includes(normalizedRole)) {
+    return notification.station;
+  }
+  if (isShisha && type === 'SHISHA_ORDER') {
+    if (normalizedRole === 'SHISHA_HOD') return 'shisha';
+    if (normalizedRole === 'SHISHA_CHEF') return 'mixer';
+  }
+  return null;
 }
 
 function withTimeout(promise, timeoutMs, message) {
@@ -222,6 +241,20 @@ export default function StaffNotificationControl({ isShisha = false }) {
         const title = data.title || payload.notification?.title;
         const body = data.body || payload.notification?.body || '';
         if (Notification.permission !== 'granted' || !title) return;
+        const station = stationForOrderNotification(data.type, session?.role, isShisha);
+        if (station) {
+          if (!data.referenceId) {
+            console.error('Station order push did not include a ticket reference:', data);
+            return;
+          }
+          notifyStationOrder({
+            ticketId: data.referenceId,
+            station,
+            title,
+            body,
+          });
+          return;
+        }
         navigator.serviceWorker.ready
           .then((registration) => registration.showNotification(title, {
             body,
@@ -236,7 +269,7 @@ export default function StaffNotificationControl({ isShisha = false }) {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [enabled]);
+  }, [enabled, isShisha, session?.role]);
 
   const handleEnable = async () => {
     if (!session?.token) return setMessage('Sign in again to enable staff notifications.');
@@ -246,13 +279,22 @@ export default function StaffNotificationControl({ isShisha = false }) {
     setLoading(true);
     setMessage('');
     try {
-      if (!await isSupported()) throw new Error('This browser does not support Firebase web push.');
-      const permission = await Notification.requestPermission();
+      const audioUnlockPromise = unlockStationAudio();
+      const permissionPromise = Notification.requestPermission();
+      const supportPromise = isSupported();
+      const [audioUnlocked, permission, pushSupported] = await Promise.all([
+        audioUnlockPromise,
+        permissionPromise,
+        supportPromise,
+      ]);
+      if (!pushSupported) throw new Error('This browser does not support Firebase web push.');
       if (permission !== 'granted') throw new Error('Notification permission was not granted.');
       const result = await registerCurrentDevice(session, false, setMessage);
       if (!result?.device) throw new Error('Firebase did not confirm that this device was registered with the server.');
       setEnabled(true);
-      setMessage('');
+      setMessage(audioUnlocked
+        ? ''
+        : 'Notifications are enabled, but audio could not be unlocked. Tap the station’s audio prompt to enable the bang.');
     } catch (error) {
       setMessage(error.message || 'Could not enable notifications.');
     } finally {

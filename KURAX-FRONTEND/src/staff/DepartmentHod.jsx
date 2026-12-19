@@ -9,6 +9,7 @@ import { downloadReportPdf } from './reportExport';
 import DepartmentInventory from './DepartmentInventory';
 import { useData } from '../customer/components/context/DataContext';
 import { isCompletedTicket, isCompletedTodayTicket } from '../utils/departmentTicketStatus.js';
+import { notifyStationOrder } from '../utils/stationAlert';
 
 const DEPARTMENTS = {
   kitchen: { label: 'Kitchen', title: 'Kitchen station', role: 'KITCHEN_HOD', station: 'kitchen', productionStation: 'kitchen', workerRole: 'CHEF', icon: ChefHat },
@@ -170,6 +171,15 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
     load();
     const handleStationOrder = event => {
       if (isManagement || !event.detail?.stations?.includes(config?.productionStation)) return;
+      const orderId = event.detail.order_id;
+      if (orderId !== null && orderId !== undefined) {
+        notifyStationOrder({
+          ticketId: event.detail.ticket_id ?? orderId,
+          station: config.productionStation,
+          title: `New ${config.label} Order`,
+          body: `Order #${orderId} requires preparation.`,
+        });
+      }
       load(event.detail.order_id);
     };
     window.addEventListener('kurax:station-order-created', handleStationOrder);
