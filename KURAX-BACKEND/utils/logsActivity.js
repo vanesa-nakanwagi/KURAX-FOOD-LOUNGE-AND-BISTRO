@@ -10,6 +10,10 @@ function broadcast(event) {
   });
 }
 
+export function broadcastActivityEvent(event) {
+  broadcast(event);
+}
+
 export default async function logActivity(pool, activity, legacyMessage, legacyMeta = {}) {
   const event = typeof activity === 'string'
     ? {

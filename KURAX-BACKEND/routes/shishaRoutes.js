@@ -14,6 +14,7 @@ import {
 } from '../helpers/shishaPinEncryption.js';
 import { assertPinIsAvailable } from '../helpers/pinUniqueness.js';
 import { sendAccountPinEmail } from '../helpers/smtp.js';
+import { broadcastActivityEvent } from '../utils/logsActivity.js';
 
 const router = express.Router();
 const scrypt = promisify(scryptCallback);
@@ -680,6 +681,13 @@ router.post('/orders', requireRoles('SHISHA_WAITER'), async (req, res) => {
     await syncShishaProductionWork(client);
     await recordHistory(client, order, 'PENDING', 'ORDER_CREATED', req.actor, order.notes);
     await client.query('COMMIT');
+    broadcastActivityEvent({
+      type: 'ORDER_CREATED',
+      actor: req.actor.name,
+      role: req.actor.role,
+      message: `New Shisha order ${orderReference(order.id)} sent to station.`,
+      meta: { order_id: order.id, stations: ['shisha', 'mixer'] },
+    });
     void notificationService.sendToRoles(['SHISHA_HOD', 'SHISHA_CHEF'], {
       type: 'SHISHA_ORDER',
       title: 'New Shisha Order',

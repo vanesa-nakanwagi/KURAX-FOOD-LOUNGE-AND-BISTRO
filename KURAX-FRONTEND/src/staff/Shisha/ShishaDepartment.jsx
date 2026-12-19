@@ -332,6 +332,25 @@ export default function ShishaDepartment({ requiredRole = null }) {
     return () => window.clearInterval(timer);
   }, [session?.token, role, reportFrom, reportTo, tab, productionFrom, productionTo]);
 
+  useEffect(() => {
+    if (!session?.token || (!isHod && !isChef)) return undefined;
+    const station = isHod ? 'shisha' : 'mixer';
+    const handleStationOrder = event => {
+      if (!event.detail?.stations?.includes(station)) return;
+      const orderId = event.detail.order_id;
+      if (orderId === null || orderId === undefined) return;
+
+      notifyStationOrder({
+        ticketId: event.detail.ticket_id ?? orderId,
+        station,
+        title: `New ${station === 'mixer' ? 'Mixer' : 'Shisha'} Order`,
+        body: `Order #${orderId} requires attention.`,
+      });
+    };
+    window.addEventListener('kurax:station-order-created', handleStationOrder);
+    return () => window.removeEventListener('kurax:station-order-created', handleStationOrder);
+  }, [session?.token, isHod, isChef]);
+
   async function runAction(action, success) {
     setBusy(true);
     setError('');
