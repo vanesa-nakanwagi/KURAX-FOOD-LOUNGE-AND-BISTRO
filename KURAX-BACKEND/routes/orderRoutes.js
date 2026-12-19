@@ -1200,7 +1200,17 @@ router.patch('/:id/items/:itemIndex/serve', async (req, res) => {
     const itemIsOnTicket = Array.isArray(ticketItems) && ticketItems.some(ticketItem =>
       String(ticketItem.name || '').trim().toLowerCase() === String(item.name || '').trim().toLowerCase()
     );
-    if (!ticket || ticket.status !== 'Ready' || !itemIsOnTicket) {
+    const productionResult = await client.query(
+      `SELECT status FROM public.restaurant_production_work
+       WHERE order_id = $1 AND item_index = $2
+       LIMIT 1`,
+      [orderId, itemIndex]
+    );
+    const workStatus = productionResult.rows[0]?.status;
+    const workIsTerminal = ['Cancelled', 'Voided'].includes(workStatus);
+    const itemIsReady = workStatus === 'Completed'
+      || (ticket?.status === 'Ready' && !workIsTerminal);
+    if (!ticket || !itemIsOnTicket || !itemIsReady) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This item is not ready to serve yet.' });
     }

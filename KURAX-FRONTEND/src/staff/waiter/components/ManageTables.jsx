@@ -78,7 +78,7 @@ function savePendingToLS(map) {
 }
 
 // ─── PAY MODAL ────────────────────────────────────────────────────────────────
-function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
+export function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
   const [sending,     setSending]     = useState(false);
 
   const isItem   = target?.type === "item";

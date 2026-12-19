@@ -317,20 +317,24 @@ export default function PerformanceDashboard({ theme = "light" }) {
   }, [currentStaffId, currentStaffName, selectedBusinessDate]);
 
   const fetchOrders = useCallback(async () => {
+    if (!currentStaffId) {
+      setOrders([]);
+      return;
+    }
     try {
-      const url = `${API_URL}/api/orders?date=${encodeURIComponent(selectedBusinessDate)}`;
-      const res = await fetch(url);
+      const query = new URLSearchParams({
+        staff_id: String(currentStaffId),
+        date: selectedBusinessDate,
+      });
+      const res = await fetch(`${API_URL}/api/orders?${query}`, {
+        headers: { Authorization: `Bearer ${currentUser?.token || savedUser?.token || ""}` },
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const allOrders = await res.json();
-      setOrders(allOrders.filter(order => {
-        if (!isReportableOrder(order)) return false;
-        const matchName = order.staff_name?.trim().toUpperCase() === currentStaffName?.trim().toUpperCase();
-        const matchId = Number(order.staff_id) === Number(currentStaffId);
-        return matchName || matchId;
-      }));
+      const staffOrders = await res.json();
+      setOrders(Array.isArray(staffOrders) ? staffOrders.filter(isReportableOrder) : []);
       setFetchError(null);
     } catch (err) { setFetchError(err.message); }
-  }, [currentStaffId, currentStaffName, selectedBusinessDate, isViewingHistoricalDate]);
+  }, [currentStaffId, currentUser?.token, savedUser?.token, selectedBusinessDate]);
 
   const fetchConfirmedQueue = useCallback(async () => {
     try {

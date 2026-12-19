@@ -1,10 +1,10 @@
 import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { useData } from "../../../customer/components/context/DataContext";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
-import { CreditedItemsPanel } from "../../waiter/components/ManageTables";
+import { CreditedItemsPanel, PayModal } from "../../waiter/components/ManageTables";
 import {
   Utensils, Plus, ChevronUp, ChevronDown, CheckCircle,
-  AlertTriangle, Clock, Receipt, Banknote,
+  AlertTriangle, Clock, Receipt, Banknote, Send,
   User, BookOpen, ClipboardList, Search, Hourglass,
   CheckCircle2, XCircle, CircleDollarSign
 } from "lucide-react";
@@ -45,6 +45,36 @@ function isMeasuredPour(item) {
   return Number(item?.serving_volume_ml ?? item?.drink_serving?.volume_ml) > 0;
 }
 
+const PENDING_LS_KEY = "supervisor_pending_payments_v1";
+const PENDING_TTL_MS = 4 * 60 * 60 * 1000;
+
+function pendingTableKey(tableName) {
+  return `pending_table_${String(tableName).trim().toUpperCase()}`;
+}
+
+function loadPendingFromLS() {
+  try {
+    const raw = localStorage.getItem(PENDING_LS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+    return Object.fromEntries(
+      Object.entries(parsed).filter(([, timestamp]) => now - timestamp < PENDING_TTL_MS)
+    );
+  } catch {
+    console.warn("Could not read pending supervisor payments from local storage.");
+    return {};
+  }
+}
+
+function savePendingToLS(map) {
+  try {
+    localStorage.setItem(PENDING_LS_KEY, JSON.stringify(map));
+  } catch (error) {
+    console.warn("Could not persist pending supervisor payments:", error);
+  }
+}
+
 // ─── CREDIT STATUS HELPER ────────────────────────────────────────────────────
 function getCreditStatusDisplay(credit) {
   const status = credit.status;
@@ -64,7 +94,10 @@ function getCreditStatusDisplay(credit) {
 }
 
 // ─── SUPERVISOR ORDER CARD (read‑only) ─────────────────────────────────────
-function SupervisorOrderCard({ order, theme, onServeItem, onAddItems, onComplimentaryUpdated, readOnlyDate }) {
+function SupervisorOrderCard({
+  order, theme, onServeItem, onPayTable, tablePaymentPending, isPaying,
+  onAddItems, onComplimentaryUpdated, readOnlyDate,
+}) {
   const [expanded, setExpanded] = useState(false);
   const isDark = theme === "dark";
 
@@ -87,6 +120,13 @@ function SupervisorOrderCard({ order, theme, onServeItem, onAddItems, onComplime
   const hasReadyItems = nonVoidedItems.some(item => item.readyForService && !item.served);
   const hasPendingVoid = allNonVoidedItems.some(item => item.voidRequested === true && item.voidProcessed !== true);
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
+  const hasPendingCompRequests = allNonVoidedItems.some(item => item.complimentaryRequestPending === true);
+  const payableItems = nonVoidedItems.filter(item =>
+    !item._rowPaid && !item.creditRequested && !item.paymentRequested
+    && !item.complimentaryRequestPending
+    && (getOrderItemPayableAmount(item) > 0 || isMeasuredPour(item))
+  );
+  const isAwaitingCashier = tablePaymentPending || hasPendingPayment;
 
   // Status display
   let displayStatus = order.status;
@@ -235,6 +275,24 @@ function SupervisorOrderCard({ order, theme, onServeItem, onAddItems, onComplime
                   {item.voidReason && <p className="text-[6px] sm:text-[7px] text-zinc-500 mt-1 break-words">Reason: {item.voidReason}</p>}
                 </div>
               ))}
+            </div>
+          )}
+          {!readOnlyDate && allItemsServed && payableItems.length > 0
+            && !isAwaitingCashier && !hasPendingVoid && !hasPendingCompRequests && !isPaying && (
+            <div className="pt-2">
+              <button
+                onClick={() => onPayTable?.(order, payableItems)}
+                className="w-full rounded-lg sm:rounded-xl bg-yellow-500 py-2 text-[8px] font-black uppercase tracking-widest text-black shadow-lg shadow-yellow-500/20 transition-all hover:bg-yellow-400 active:scale-[0.98] sm:py-2.5 sm:text-[10px]"
+              >
+                <Send size={11} className="mr-1 inline" /> Pay Full Table
+              </button>
+            </div>
+          )}
+          {allItemsServed && isAwaitingCashier && !allItemsPaid && (
+            <div className="pt-2">
+              <div className="flex w-full items-center justify-center gap-1.5 rounded-lg sm:rounded-xl border border-yellow-500/30 bg-yellow-500/20 py-2 text-[8px] font-black uppercase tracking-widest text-yellow-700 sm:py-2.5 sm:text-[10px]">
+                <Hourglass size={11} className="animate-pulse" /> Sent to Cashier — Awaiting Confirmation
+              </div>
             </div>
           )}
         </div>
@@ -463,7 +521,52 @@ export default function SupervisorDashboard({ onAddItems }) {
   const [creditsData, setCreditsData] = useState([]);
   const [paidOrders, setPaidOrders] = useState([]);
   const [ownedOrders, setOwnedOrders] = useState([]);
+  const [payTarget, setPayTarget] = useState(null);
+  const [isPaying, setIsPaying] = useState(false);
+  const [pendingPayments, setPendingPayments] = useState(() => loadPendingFromLS());
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    savePendingToLS(pendingPayments);
+  }, [pendingPayments]);
+
+  const markPending = useCallback((key) => {
+    setPendingPayments(previous => {
+      const next = { ...previous, [key]: Date.now() };
+      savePendingToLS(next);
+      return next;
+    });
+  }, []);
+
+  const clearPending = useCallback((key) => {
+    setPendingPayments(previous => {
+      if (!previous[key]) return previous;
+      const next = { ...previous };
+      delete next[key];
+      savePendingToLS(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!ownedOrders.length) return;
+    setPendingPayments(previous => {
+      let changed = false;
+      const next = { ...previous };
+      ownedOrders.forEach(order => {
+        if (!(order.status === "Paid" || order.is_paid || order.isPaid)) return;
+        const tableName = String(order.table_name || order.tableName || "WALK-IN").trim().toUpperCase();
+        const key = pendingTableKey(tableName);
+        if (next[key]) {
+          delete next[key];
+          changed = true;
+        }
+      });
+      if (!changed) return previous;
+      savePendingToLS(next);
+      return next;
+    });
+  }, [ownedOrders]);
 
   // ── Fetch pending approvals ──
   const fetchPending = useCallback(async () => {
@@ -608,6 +711,52 @@ export default function SupervisorDashboard({ onAddItems }) {
     }
   };
 
+  const handleSend = useCallback(async (payload) => {
+    const tableName = String(payload.tableName || "").trim().toUpperCase();
+    const lsKey = pendingTableKey(tableName);
+    if (pendingPayments[lsKey]) {
+      alert("Warning: A payment request for this table is already pending with the cashier.");
+      return;
+    }
+
+    markPending(lsKey);
+    try {
+      const token = staffUser?.token || savedUser?.token || "";
+      const response = await fetch(`${API_URL}/api/cashier-ops/send-to-cashier`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          order_ids: payload.orderIds,
+          table_name: payload.tableName,
+          label: payload.label,
+          amount: payload.amount,
+          is_item: false,
+          requested_by: currentStaffName,
+          staff_id: currentStaffId,
+        }),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || "Failed to send payment to cashier.");
+      }
+      alert("Success: Payment request sent to cashier!");
+      refreshData?.();
+      fetchOwnedOrders();
+      fetchCredits();
+    } catch (error) {
+      clearPending(lsKey);
+      alert(`Could not send payment: ${error.message}`);
+    } finally {
+      setIsPaying(false);
+    }
+  }, [
+    pendingPayments, markPending, staffUser?.token, savedUser?.token,
+    currentStaffName, currentStaffId, refreshData, fetchOwnedOrders, fetchCredits, clearPending,
+  ]);
+
   const staffOrders = useMemo(() => ownedOrders.filter(order => {
     const isSelectedDate = getBusinessDate(order.business_date || order.timestamp || order.created_at) === selectedBusinessDate;
     if (!isSelectedDate) return false;
@@ -627,11 +776,13 @@ export default function SupervisorDashboard({ onAddItems }) {
           items: [],
           status: order.status || "Pending",
           orderIds: [],
+          tablePaymentPending: false,
           _rows: [],
         };
       }
       const g = groups[key];
       g.total += Number(order.total) || 0;
+      g.tablePaymentPending = g.tablePaymentPending || order.sent_to_cashier === true;
       g.orderIds.push(order.id);
       g._rows.push({ id: order.id, paid: order.status === "Paid" || order.is_paid });
       (order.items || []).forEach((item, orderItemIndex) => {
@@ -820,7 +971,31 @@ export default function SupervisorDashboard({ onAddItems }) {
                     key={order.tableName}
                     order={order}
                     theme={theme}
+                    tablePaymentPending={Boolean(
+                      pendingPayments[pendingTableKey(order.tableName)] || order.tablePaymentPending
+                    )}
+                    isPaying={isPaying}
                     onServeItem={handleServeItem}
+                    onPayTable={(tableOrder, payableItems) => {
+                      if (isPaying || isReadOnlyDate) return;
+                      const lsKey = pendingTableKey(tableOrder.tableName);
+                      if (pendingPayments[lsKey]) {
+                        alert("Warning: A payment request for this table is already pending with the cashier.");
+                        return;
+                      }
+                      const payableTotal = payableItems.reduce((sum, item) =>
+                        sum + getOrderItemPayableAmount(item), 0);
+                      setIsPaying(true);
+                      setPayTarget({
+                        type: "table",
+                        tableName: tableOrder.tableName,
+                        total: payableTotal,
+                        payableTotal,
+                        items: payableItems,
+                        orderIds: tableOrder.orderIds,
+                        orderId: null,
+                      });
+                    }}
                     onAddItems={onAddItems}
                     onComplimentaryUpdated={refreshData}
                     readOnlyDate={isReadOnlyDate}
@@ -837,6 +1012,21 @@ export default function SupervisorDashboard({ onAddItems }) {
           </>
         )}
       </div>
+      {payTarget && (
+        <PayModal
+          target={payTarget}
+          onClose={() => {
+            setPayTarget(null);
+            setIsPaying(false);
+          }}
+          onSend={handleSend}
+          onComplimentaryUpdated={() => {
+            setPayTarget(null);
+            setIsPaying(false);
+            refreshData?.();
+          }}
+        />
+      )}
     </div>
   );
 }
