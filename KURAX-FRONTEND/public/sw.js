@@ -1,4 +1,32 @@
 const CACHE_NAME = 'kurax-v8';
+
+async function relayStationOrderToOpenPage(data) {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (!clients.length) return false;
+
+  const handled = await Promise.all(clients.map(client => new Promise(resolve => {
+    const channel = new MessageChannel();
+    const timeoutId = setTimeout(() => {
+      channel.port1.close();
+      resolve(false);
+    }, 1000);
+    channel.port1.onmessage = event => {
+      clearTimeout(timeoutId);
+      channel.port1.close();
+      resolve(event.data?.handled === true);
+    };
+    try {
+      client.postMessage({ type: 'KURAX_STATION_ORDER_ALERT', data }, [channel.port2]);
+    } catch (error) {
+      clearTimeout(timeoutId);
+      channel.port1.close();
+      console.error('Could not relay station alert to an open page:', error);
+      resolve(false);
+    }
+  })));
+  return handled.some(Boolean);
+}
+
 try {
   importScripts('/firebase-config.js');
   const config = self.KURAX_FIREBASE_CONFIG;
@@ -6,7 +34,7 @@ try {
     importScripts('https://www.gstatic.com/firebasejs/12.19.0/firebase-app-compat.js');
     importScripts('https://www.gstatic.com/firebasejs/12.19.0/firebase-messaging-compat.js');
     firebase.initializeApp(config);
-    firebase.messaging().onBackgroundMessage((payload) => {
+    firebase.messaging().onBackgroundMessage(async (payload) => {
       const data = payload.data || {};
       const notification = payload.notification || {};
       const isStationOrder = [
@@ -15,6 +43,12 @@ try {
         'BARISTA_ORDER',
         'SHISHA_ORDER',
       ].includes(data.type);
+      if (isStationOrder && await relayStationOrderToOpenPage({
+        ...data,
+        title: data.title || notification.title,
+        body: data.body || notification.body,
+      })) return;
+
       return self.registration.showNotification(data.title || notification.title || 'Kurax staff alert', {
         body: data.body || notification.body || 'A staff update needs your attention.',
         icon: '/icons/icon-192x192.png',

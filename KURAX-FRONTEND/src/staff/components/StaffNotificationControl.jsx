@@ -232,9 +232,35 @@ export default function StaffNotificationControl({ isShisha = false }) {
   useEffect(() => {
     if (!enabled || !isFirebasePushConfigured) return undefined;
     let unsubscribe;
+    let handleServiceWorkerMessage;
     let cancelled = false;
     isSupported().then((supported) => {
       if (!supported || cancelled) return;
+      handleServiceWorkerMessage = event => {
+        if (event.data?.type !== 'KURAX_STATION_ORDER_ALERT') return;
+        const data = event.data.data || {};
+        const station = stationForOrderNotification(data.type, session?.role, isShisha);
+        const title = data.title || '';
+        const handled = Boolean(
+          station
+          && data.referenceId
+          && title
+          && Notification.permission === 'granted'
+        );
+        if (handled) {
+          notifyStationOrder({
+            ticketId: data.referenceId,
+            station,
+            title,
+            body: data.body || '',
+          });
+        }
+        event.ports?.[0]?.postMessage({ handled });
+        event.ports?.[0]?.close();
+      };
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
+      }
       const messaging = getMessaging(getKuraxFirebaseApp());
       unsubscribe = onMessage(messaging, (payload) => {
         const data = payload.data || {};
@@ -268,6 +294,9 @@ export default function StaffNotificationControl({ isShisha = false }) {
     return () => {
       cancelled = true;
       unsubscribe?.();
+      if (handleServiceWorkerMessage && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
+      }
     };
   }, [enabled, isShisha, session?.role]);
 
