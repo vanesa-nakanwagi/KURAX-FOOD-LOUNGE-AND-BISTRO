@@ -461,6 +461,7 @@ CREATE TABLE IF NOT EXISTS public_payment_requests (
   rejected_by TEXT,
   rejected_at TIMESTAMPTZ,
   reject_reason TEXT,
+  business_date DATE NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -469,6 +470,8 @@ CREATE INDEX IF NOT EXISTS public_payment_requests_transaction_id_lookup_idx
   ON public_payment_requests (LOWER(transaction_id)) WHERE transaction_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS public_payment_requests_status_idx
   ON public_payment_requests (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS public_payment_requests_business_date_idx
+  ON public_payment_requests (business_date, status);
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- 6. CREDITS
@@ -676,6 +679,7 @@ CREATE TABLE IF NOT EXISTS day_closings (
   airtel       NUMERIC     DEFAULT 0,
   card         NUMERIC     DEFAULT 0,
   credit       NUMERIC     DEFAULT 0,
+  cash_on_counter NUMERIC  DEFAULT 0,
   order_count  INTEGER     DEFAULT 0,
   closed_at    TIMESTAMPTZ DEFAULT NOW()
 );

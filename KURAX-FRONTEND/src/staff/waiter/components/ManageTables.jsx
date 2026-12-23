@@ -20,12 +20,15 @@ import {
 } from "../../../utils/orderItemAmounts";
 import {
   getActiveOrderItems,
+  getOrderBusinessDate,
   getPaidOrderItems,
-  hasOutstandingCreditItems,
-  hasReadyForServiceItems,
+  getOrderItemsWithPaymentState,
+  getOrderServiceState,
+  getReadyOrderItemLines,
+  getServiceTabItems,
   isManagerCreatedOrder,
   isOrderOwnedByStaff,
-  isItemReadyForService,
+  isOrderItemServed,
 } from "../../../utils/paymentStatus";
 
 // ─── HELPERS ─────────────────────────────────────────────────────────────────
@@ -547,12 +550,13 @@ function OrderCard({
   order, 
   theme, 
   onServeItem,
-  onMarkAllServed,
+  onServeAllItems,
   onPayTable,
   onPayItem,
   onVoidItem,
   tablePaymentPending,
   isPaying,
+  isServing,
 }) {
   const [expanded, setExpanded] = useState(false);
   const navigate = useNavigate();
@@ -562,6 +566,7 @@ function OrderCard({
 
   const allNonVoidedItems = (order.items || []).filter(i => i.status !== "VOIDED" && !i.voidProcessed);
   const nonVoidedItems = getActiveOrderItems(order.items || []);
+  const readyItems = getReadyOrderItemLines(nonVoidedItems);
   const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemPayableAmount(item), 0);
   const hasUnpricedMeasuredPour = nonVoidedItems.some(item => (
     !item._rowPaid && isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
@@ -591,9 +596,9 @@ function OrderCard({
       item.complimentaryRequestPending === true || item.status === "VOIDED" || item.voidProcessed === true
     );
 
-  const hasReadyItems = nonVoidedItems.some(item => item.readyForService === true && item.served !== true && !item._rowPaid);
-  const isServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item => item.served === true || item._rowPaid === true);
-  const canMarkAllServed = !isServed && nonVoidedItems.some(item => item.readyForService === true || item.served === true);
+  const hasReadyItems = readyItems.length > 0;
+  const isServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item => isOrderItemServed(item) || item._rowPaid === true);
+  const hasServedItems = order.hasServedItems === true || nonVoidedItems.some(isOrderItemServed);
   const allItemsPaid      = allNonVoidedItems.length > 0 && allNonVoidedItems.every(item => item._rowPaid === true);
   const hasAnyPaidItems   = allNonVoidedItems.some(item => item._rowPaid === true);
   const hasAnyCreditItems = allNonVoidedItems.some(item => item.creditRequested === true);
@@ -642,16 +647,16 @@ function OrderCard({
     displayBg = "bg-blue-500/10 border-blue-500/20"; displayDot = "bg-blue-400";
     statusIcon = <Banknote size={10} />;
   } else if (hasAnyPendingItems) {
-    if (hasReadyItems) {
+    if (hasServedItems) {
+      displayStatus = "Partially Served"; displayColor = "text-blue-400";
+      displayBg = "bg-blue-500/10 border-blue-500/20"; displayDot = "bg-blue-400";
+      statusIcon = <Utensils size={10} />;
+    } else if (hasReadyItems) {
       displayStatus = nonVoidedItems.every(item => item.readyForService === true || item.served === true || item._rowPaid)
         ? "Ready" : "Partially Ready";
       displayColor = "text-yellow-900";
       displayBg = "bg-yellow-400/10 border-yellow-400/30"; displayDot = "bg-yellow-400";
       statusIcon = <Bell size={10} />;
-    } else if (isServed) {
-      displayStatus = "Served"; displayColor = "text-blue-400";
-      displayBg = "bg-blue-500/10 border-blue-500/20"; displayDot = "bg-blue-400";
-      statusIcon = <Utensils size={10} />;
     }
   }
 
@@ -702,6 +707,15 @@ function OrderCard({
             ${isDark ? "bg-white/5 text-zinc-400" : "bg-zinc-50 text-yellow-900"}`}>
           <Utensils size={10} /> {expanded ? "Hide Items" : "View Items"} {expanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
         </button>
+        {readyItems.length > 1 && (
+          <button
+            onClick={() => onServeAllItems?.(readyItems)}
+            disabled={isServing}
+            className="mt-2 w-full rounded-lg bg-emerald-500/10 py-2 text-[8px] font-black uppercase tracking-widest text-emerald-600 transition-all hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:text-[9px]"
+          >
+            {isServing ? "Serving..." : `Serve all (${readyItems.length})`}
+          </button>
+        )}
       </div>
 
       {expanded && (
@@ -714,7 +728,7 @@ function OrderCard({
           </div>
           {nonVoidedItems.map((item, i) => {
             const isPaid = item._rowPaid === true;
-            const isItemServed = item.served === true;
+            const isItemServed = isOrderItemServed(item);
             const isPendingPayment = item.paymentRequested === true && !isPaid;
             const isPendingComp = item.complimentaryRequestPending === true;
             const isCreditRejected = item.creditRejected === true;
@@ -759,7 +773,7 @@ function OrderCard({
                       </button>
                     )}
                     {item.readyForService === true && !isItemServed && !isPaid && !isVoidRequested &&
-                     !isPendingPayment && !isCreditRequested && (
+                     !isPendingPayment && !isCreditRequested && !isPendingComp && !isServing && (
                       <button onClick={() => onServeItem && onServeItem(item)}
                         className="px-2 py-1 bg-emerald-500/10 text-emerald-600 rounded-lg hover:bg-emerald-500/20 text-[8px] font-black uppercase"
                         title="Serve this ready item">
@@ -801,12 +815,6 @@ function OrderCard({
               <Plus size={12} strokeWidth={3} /> Add Items
             </button>
             <OrderBillPreview tableName={order.tableName} items={order.items} theme={theme} />
-            {canMarkAllServed && (
-              <button onClick={() => onMarkAllServed && onMarkAllServed(order)}
-                className="col-span-2 min-h-11 w-full py-1.5 bg-yellow-400 text-black font-black text-[8px] uppercase tracking-widest rounded-lg sm:py-2.5 sm:text-[10px] sm:rounded-xl">
-                Mark All Served
-              </button>
-            )}
           </div>
 
           {isServed && payableItems.length > 0 && !hasPendingPayment && !isAwaitingCashier && !hasPendingCompRequests && !isPaying && (
@@ -889,9 +897,9 @@ function VoidedItemsPanel({ voidedItems, theme }) {
 
 // ─── MAIN COMPONENT ───────────────────────────────────────────────────────────
 export default function OrderHistory({ onAddItems }) {
-  const { orders = [], currentUser, refreshData } = useData() || {};
+  const { orders = [], currentUser, refreshData, businessDate } = useData() || {};
   const { theme } = useTheme();
-  const today = getTodayLocal();
+  const today = businessDate || getTodayLocal();
 
   const savedUser = useMemo(() => {
     try { return JSON.parse(localStorage.getItem("kurax_user") || "{}"); }
@@ -908,6 +916,7 @@ export default function OrderHistory({ onAddItems }) {
   const [creditsData,  setCreditsData]  = useState([]);
   const [ownedStaffOrders, setOwnedStaffOrders] = useState([]);
   const [isPaying,     setIsPaying]     = useState(false);
+  const [isServing, setIsServing] = useState(false);
 
   const [pendingPayments, setPendingPayments] = useState(() => loadPendingFromLS());
 
@@ -981,27 +990,16 @@ export default function OrderHistory({ onAddItems }) {
     });
   }, [orders]);
 
-  const dailyStaffOrders = useMemo(() => {
-    if (!currentStaffId && !currentStaffName) return [];
-    return (orders || []).filter(o => {
-      const ts = o.timestamp || o.created_at;
-      const isOpenOrder = !["paid", "closed", "voided", "cancelled", "served"]
-        .includes(String(o.status || "").trim().toLowerCase());
-      return !isManagerCreatedOrder(o) &&
-        isOrderOwnedByStaff(o, currentStaffId, currentStaffName) &&
-        (!o.sent_to_cashier ||
-          hasOutstandingCreditItems(o) ||
-          isOpenOrder ||
-          (ts && toLocalDateStr(new Date(ts)) === today) ||
-          hasReadyForServiceItems(o));
-    });
-  }, [orders, currentStaffId, currentStaffName, today]);
+  const dailyStaffOrders = useMemo(() => ownedStaffOrders.filter(order =>
+    getOrderBusinessDate(order) === today
+  ), [ownedStaffOrders, today]);
 
   const groupedTableOrders = useMemo(() => {
     const groups = {};
     dailyStaffOrders.forEach(order => {
       const key      = (order.table_name || order.tableName || "WALK-IN").trim().toUpperCase();
-      const rowPaid  = order.status === "Paid" || order.is_paid || order.isPaid;
+      const orderItems = getOrderItemsWithPaymentState(order);
+      const rowPaid = orderItems.length > 0 && orderItems.every(item => item._rowPaid === true);
       if (!groups[key]) {
         groups[key] = {
           tableName: key,
@@ -1018,11 +1016,8 @@ export default function OrderHistory({ onAddItems }) {
       g.total += Number(order.total) || 0;
       g.orderIds.push(order.id);
       g._rows.push({ id: order.id, paid: rowPaid, total: Number(order.total) || 0 });
-      (order.items || []).forEach((item, orderItemIndex) => {
-        const row = {
-          ...item,
-          _rowPaid: item._rowPaid === true || Boolean(item.paid_at) || (rowPaid && item.complimentary !== true),
-        };
+      orderItems.forEach((item, orderItemIndex) => {
+        const row = item;
         expandOrderItemUnits(row, {
           _orderId: order.id,
           _orderItemIndex: item._orderItemIndex ?? orderItemIndex,
@@ -1103,7 +1098,10 @@ export default function OrderHistory({ onAddItems }) {
       return;
     }
     try {
-      const query = new URLSearchParams({ staff_id: String(currentStaffId) });
+      const query = new URLSearchParams({
+        staff_id: String(currentStaffId),
+        date: today,
+      });
       const response = await fetch(`${API_URL}/api/orders?${query}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -1116,11 +1114,26 @@ export default function OrderHistory({ onAddItems }) {
       setOwnedStaffOrders([]);
       console.error("Failed to fetch waiter-owned orders:", error);
     }
-  }, [currentUser?.token, savedUser?.token, currentStaffId, currentStaffName]);
+  }, [currentUser?.token, savedUser?.token, currentStaffId, currentStaffName, today]);
 
-  useEffect(() => { fetchOwnedStaffOrders(); }, [fetchOwnedStaffOrders, refreshData]);
+  useEffect(() => {
+    const refreshVisibleOrders = () => {
+      if (document.visibilityState === "visible") fetchOwnedStaffOrders();
+    };
+    fetchOwnedStaffOrders();
+    const interval = window.setInterval(refreshVisibleOrders, 30000);
+    window.addEventListener("focus", refreshVisibleOrders);
+    document.addEventListener("visibilitychange", refreshVisibleOrders);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshVisibleOrders);
+      document.removeEventListener("visibilitychange", refreshVisibleOrders);
+    };
+  }, [fetchOwnedStaffOrders]);
 
   const handleServeItem = useCallback(async (item) => {
+    if (isServing) return;
+    setIsServing(true);
     try {
       const response = await fetch(`${API_URL}/api/orders/${item._orderId}/items/${item._orderItemIndex}/serve`, {
         method: "PATCH",
@@ -1132,28 +1145,49 @@ export default function OrderHistory({ onAddItems }) {
         alert(result.error || "Could not serve this item.");
         return;
       }
-      refreshData?.();
-    } catch (err) { console.error("Serve item failed:", err); }
-  }, [refreshData]);
+      await Promise.all([refreshData?.(), fetchOwnedStaffOrders()]);
+    } catch (err) {
+      alert(`Could not serve item: ${err.message}`);
+    } finally {
+      setIsServing(false);
+    }
+  }, [isServing, refreshData, fetchOwnedStaffOrders]);
 
-  const handleMarkAllServed = useCallback(async (order) => {
+  const handleServeAllItems = useCallback(async (items) => {
+    if (isServing) return;
+    setIsServing(true);
+    let servedCount = 0;
+    const failures = [];
     try {
-      const responses = await Promise.all((order.orderIds || []).map(id =>
-        fetch(`${API_URL}/api/orders/${id}/status`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "Served" }),
-        })
-      ));
-      const failedResponse = responses.find(response => !response.ok);
-      if (failedResponse) {
-        const result = await failedResponse.json().catch(() => ({}));
-        alert(result.error || "Could not mark the table served.");
-        return;
+      for (const item of items) {
+        try {
+          const response = await fetch(`${API_URL}/api/orders/${item._orderId}/items/${item._orderItemIndex}/serve`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (!response.ok) {
+            const result = await response.json().catch(() => ({}));
+            failures.push(`${item.name}: ${result.error || "Could not serve item."}`);
+          } else {
+            servedCount += 1;
+          }
+        } catch (err) {
+          failures.push(`${item.name}: ${err.message}`);
+        }
       }
-      refreshData?.();
-    } catch (err) { console.error("Mark all served failed:", err); }
-  }, [refreshData]);
+      if (servedCount > 0) {
+        await Promise.all([refreshData?.(), fetchOwnedStaffOrders()]);
+      }
+      if (failures.length > 0) {
+        alert(`Served ${servedCount} of ${items.length} items. ${failures.slice(0, 3).join(" ")}`);
+      }
+    } catch (err) {
+      alert(`Could not refresh served items: ${err.message}`);
+    } finally {
+      setIsServing(false);
+    }
+  }, [isServing, refreshData, fetchOwnedStaffOrders]);
 
   const handleSend = useCallback(async (payload) => {
     const tableName = String(payload.tableName || "").trim().toUpperCase();
@@ -1180,8 +1214,7 @@ export default function OrderHistory({ onAddItems }) {
       });
       if (res.ok) {
         alert("Success: Payment request sent to cashier!");
-        refreshData?.();
-        fetchCredits();
+        await Promise.all([refreshData?.(), fetchOwnedStaffOrders(), fetchCredits()]);
       } else {
         const error = await res.json().catch(() => ({}));
         alert(`Error: Failed to send payment - ${error.error || "Unknown error"}`);
@@ -1194,7 +1227,7 @@ export default function OrderHistory({ onAddItems }) {
     } finally {
       setIsPaying(false);
     }
-  }, [currentStaffName, currentStaffId, refreshData, fetchCredits, markPending, clearPending]);
+  }, [currentStaffName, currentStaffId, refreshData, fetchOwnedStaffOrders, fetchCredits, markPending, clearPending]);
 
   const handleVoidConfirm = useCallback(async (item, reason) => {
     const orderId = item?._orderId;
@@ -1226,10 +1259,7 @@ export default function OrderHistory({ onAddItems }) {
   const filteredOrders = useMemo(() =>
     enrichedGroups.filter(g => {
       const matchSearch = g.tableName.toLowerCase().includes(searchQuery.toLowerCase());
-      const activeItems = getActiveOrderItems(g.items || []);
-      const hasReadyItems = activeItems.some(isItemReadyForService);
-      const isServed = g.status === "Served" && activeItems.length > 0 && !hasReadyItems;
-      const isLive = hasReadyItems || (activeItems.length > 0 && !isServed);
+      const { isLive, isServed } = getOrderServiceState(g.items || []);
       let matchTab = false;
       switch (activeTab) {
         case "Live":   matchTab = isLive; break;
@@ -1237,7 +1267,11 @@ export default function OrderHistory({ onAddItems }) {
         default:       matchTab = false;
       }
       return matchSearch && matchTab;
-    }),
+    }).map(g => ({
+      ...g,
+      hasServedItems: getOrderServiceState(g.items || []).hasServedItems,
+      items: getServiceTabItems(g.items || [], activeTab),
+    })),
     [enrichedGroups, searchQuery, activeTab]
   );
 
@@ -1248,10 +1282,7 @@ export default function OrderHistory({ onAddItems }) {
   const counts = useMemo(() => {
     const acc = { Live: 0, Served: 0, Paid: totalPaidItemsCount, Credits: creditsData.length, Voided: voidedItemsList.length };
     enrichedGroups.forEach(g => {
-      const activeItems = getActiveOrderItems(g.items || []);
-      const hasReadyItems = activeItems.some(isItemReadyForService);
-      const isServed = g.status === "Served" && activeItems.length > 0 && !hasReadyItems;
-      const isLive = hasReadyItems || (activeItems.length > 0 && !isServed);
+      const { isLive, isServed } = getOrderServiceState(g.items || []);
       if (isLive) acc.Live++;
       if (isServed) acc.Served++;
     });
@@ -1322,8 +1353,9 @@ export default function OrderHistory({ onAddItems }) {
                 theme={theme}
                 tablePaymentPending={order.tablePaymentPending}
                 isPaying={isPaying}
+                isServing={isServing}
                 onServeItem={handleServeItem}
-                onMarkAllServed={handleMarkAllServed}
+                onServeAllItems={handleServeAllItems}
                 onPayItem={(item, ord) => {
                   if (isPaying) return;
                   const lsKey = pendingItemKey(ord?.tableName ?? order.tableName, item?.name, item?._unitIndex);

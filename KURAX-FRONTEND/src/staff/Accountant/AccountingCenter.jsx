@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   BookOpen,
   CalendarDays,
@@ -17,6 +18,7 @@ import { downloadReportPdf } from "../reportExport";
 import ReportsPanel from "./ReportsPanel";
 import Cashbook from "./Cashbook";
 import Pagination from "../components/Pagination";
+import { useData } from "../../customer/components/context/DataContext";
 
 const VIEWS = [
   { key: "accounts", label: "Chart of Accounts", icon: BookOpen },
@@ -33,8 +35,13 @@ const VIEWS = [
   { key: "statements", label: "Financial Statements", icon: FileSpreadsheet },
 ];
 
-const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date());
-const monthStart = `${today.slice(0, 7)}-01`;
+function getBusinessDate() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date());
+}
+
+function monthDateRange(date) {
+  return { start: `${date.slice(0, 7)}-01`, end: date };
+}
 
 async function requestJSON(url, options) {
   let token = '';
@@ -63,6 +70,10 @@ function getAccountantName() {
 function formatUGX(value) {
   const amount = Number(value || 0);
   return `UGX ${amount.toLocaleString()}`;
+}
+
+function isCurrencyCell(value, view, columnIndex) {
+  return typeof value === "number" && !(view === "audit" && columnIndex === 2);
 }
 
 function formatSourceReference(source) {
@@ -233,7 +244,7 @@ function getTableModel(view, data) {
 
   if (view === "audit") {
     return {
-      columns: ["Date", "Entity", "Entity ID", "Action", "Actor", "Details"],
+      columns: ["Date", "Entity", "Record ID", "Action", "Actor", "Details"],
       rows: (data.entries || []).map((entry) => [entry.created_at?.toString().slice(0, 19), entry.entity_type, entry.entity_id, entry.action, entry.actor, formatAuditDetails(entry.details)]),
     };
   }
@@ -258,8 +269,11 @@ function getTableModel(view, data) {
 }
 
 export default function AccountingCenter({ initialDateRange, timeRange, onDateRangeChange }) {
+  const { businessDate } = useData();
+  const activeBusinessDate = businessDate || getBusinessDate();
+  const defaultRangeRef = useRef(monthDateRange(activeBusinessDate));
   const [view, setView] = useState("accounts");
-  const [dateRange, setDateRange] = useState(initialDateRange || { start: monthStart, end: today });
+  const [dateRange, setDateRange] = useState(initialDateRange || monthDateRange(activeBusinessDate));
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -268,7 +282,11 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [entryType, setEntryType] = useState("all");
-  const [periodForm, setPeriodForm] = useState({ period_name: today.slice(0, 7), start_date: monthStart, end_date: today });
+  const [periodForm, setPeriodForm] = useState({
+    period_name: activeBusinessDate.slice(0, 7),
+    start_date: monthDateRange(activeBusinessDate).start,
+    end_date: monthDateRange(activeBusinessDate).end,
+  });
   const [savingPeriod, setSavingPeriod] = useState(false);
   const [reversalForm, setReversalForm] = useState(null);
   const [savingReversal, setSavingReversal] = useState(false);
@@ -286,6 +304,33 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
     setPage(1);
     onDateRangeChange?.(nextRange);
   };
+
+  useEffect(() => {
+    const previousDefault = defaultRangeRef.current;
+    const nextDefault = monthDateRange(activeBusinessDate);
+    defaultRangeRef.current = nextDefault;
+
+    if (initialDateRange?.start && initialDateRange?.end) {
+      setDateRange(initialDateRange);
+    } else {
+      setDateRange(current => (
+        current.start === previousDefault.start && current.end === previousDefault.end
+          ? nextDefault
+          : current
+      ));
+    }
+
+    setPeriodForm(current => (
+      current.start_date === previousDefault.start && current.end_date === previousDefault.end
+        ? {
+          ...current,
+          period_name: activeBusinessDate.slice(0, 7),
+          start_date: nextDefault.start,
+          end_date: nextDefault.end,
+        }
+        : current
+    ));
+  }, [activeBusinessDate, initialDateRange?.start, initialDateRange?.end]);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -399,7 +444,9 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
         sections: [{
           title: viewLabel,
           columns: exportTable.columns,
-          rows: exportTable.rows.map((row) => row.map((value) => typeof value === "number" ? formatUGX(value) : value ?? "")),
+          rows: exportTable.rows.map((row) => row.map((value, columnIndex) => (
+            isCurrencyCell(value, view, columnIndex) ? formatUGX(value) : value ?? ""
+          ))),
         }],
       });
     } catch (exportError) {
@@ -571,7 +618,8 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
           )}
 
           {reversalForm && view === "journals" && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            createPortal(
+              <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 p-4">
               <section role="dialog" aria-modal="true" aria-labelledby="reverse-journal-title" className="w-full max-w-lg border border-gray-200 bg-white p-5 shadow-xl">
                 <h3 id="reverse-journal-title" className="text-lg font-bold text-gray-900">Reverse {reversalForm.entry.reference}</h3>
                 <p className="mt-2 text-sm text-gray-600">A new posted entry will swap the original debits and credits. The original will remain in the ledger.</p>
@@ -579,7 +627,7 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
                 <form onSubmit={submitReversal} className="mt-4 space-y-3">
                   <label className="block text-[10px] font-bold uppercase text-gray-500">
                     Reversal date
-                    <input required type="date" value={reversalForm.reversalDate} onChange={(event) => setReversalForm((current) => ({ ...current, reversalDate: event.target.value }))} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900" />
+                    <input required type="date" min={String(reversalForm.entry.entry_date || "").slice(0, 10)} value={reversalForm.reversalDate} onChange={(event) => setReversalForm((current) => ({ ...current, reversalDate: event.target.value }))} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900" />
                   </label>
                   <label className="block text-[10px] font-bold uppercase text-gray-500">
                     Reason
@@ -593,7 +641,9 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
                   </div>
                 </form>
               </section>
-            </div>
+              </div>,
+              document.body
+            )
           )}
 
           <div className="overflow-x-auto border-b border-gray-200">
@@ -602,11 +652,19 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
                 <thead><tr className="border-b border-gray-300">{table.columns.map((column) => <th key={column} className="whitespace-nowrap px-3 py-3 text-xs font-bold text-gray-600">{column}</th>)}{view === "journals" && <th className="px-3 py-3 text-xs font-bold text-gray-600">Actions</th>}</tr></thead>
                 <tbody>{table.rows.map((row, rowIndex) => (
                   <tr key={`${view}-${rowIndex}`} className="border-b border-gray-100 hover:bg-gray-50">
-                    {row.map((value, columnIndex) => <td key={`${view}-${rowIndex}-${columnIndex}`} className={`max-w-[320px] px-3 py-3 text-gray-800 ${view === "audit" && columnIndex === 5 ? "min-w-[320px] whitespace-pre-wrap break-words" : ""}`}>{typeof value === "number" ? formatUGX(value) : value || "-"}</td>)}
+                    {row.map((value, columnIndex) => <td key={`${view}-${rowIndex}-${columnIndex}`} className={`max-w-[320px] px-3 py-3 text-gray-800 ${view === "audit" && columnIndex === 5 ? "min-w-[320px] whitespace-pre-wrap break-words" : ""}`}>{isCurrencyCell(value, view, columnIndex) ? formatUGX(value) : value || "-"}</td>)}
                     {view === "journals" && (
                       <td className="px-3 py-3">
                         {data.entries[rowIndex]?.status === "Posted" && !data.entries[rowIndex]?.reversal_of && (
-                          <button type="button" onClick={() => setReversalForm({ entry: data.entries[rowIndex], reversalDate: today, reason: "" })} className="inline-flex items-center gap-1 text-xs font-bold text-red-700 hover:text-red-900">
+                          <button type="button" onClick={() => {
+                            const entry = data.entries[rowIndex];
+                            const entryDate = String(entry.entry_date || "").slice(0, 10);
+                            setReversalForm({
+                              entry,
+                              reversalDate: activeBusinessDate < entryDate ? entryDate : activeBusinessDate,
+                              reason: "",
+                            });
+                          }} className="inline-flex items-center gap-1 text-xs font-bold text-red-700 hover:text-red-900">
                             <RotateCcw size={13} /> Reverse
                           </button>
                         )}

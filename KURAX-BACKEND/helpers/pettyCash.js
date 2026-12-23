@@ -1,3 +1,139 @@
+async function getCashInventoryPurchases(db, date) {
+  const result = await db.query(
+    `SELECT COALESCE(SUM(pr.total_amount), 0) AS total
+     FROM public.purchase_receipts pr
+     JOIN LATERAL (
+       SELECT je.id, je.status
+       FROM public.journal_entries je
+       WHERE je.source_transaction = 'PUR-' || pr.id::text
+         AND je.reversal_of IS NULL
+       ORDER BY je.id DESC
+       LIMIT 1
+     ) purchase_entry ON true
+     WHERE pr.business_date = $1
+       AND pr.purchase_type = 'INVENTORY'
+       AND purchase_entry.status = 'Posted'
+       AND EXISTS (
+         SELECT 1
+         FROM public.general_ledger purchase_line
+         WHERE purchase_line.journal_entry_id = purchase_entry.id
+           AND purchase_line.account_code = '1001'
+           AND purchase_line.credit > 0
+       )`,
+    [date]
+  );
+  return Number(result.rows[0]?.total) || 0;
+}
+
+export async function getAvailablePaymentBalances(db, date) {
+  const result = await db.query(
+    `SELECT
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE gl.account_code = '1002'), 0) AS bank_card,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE gl.account_code = '1006'), 0) AS mtn,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE gl.account_code = '1007'), 0) AS airtel
+     FROM public.general_ledger gl
+     JOIN public.journal_entries je ON je.id = gl.journal_entry_id
+     WHERE gl.account_code IN ('1002', '1006', '1007')
+       AND gl.entry_date <= $1::date
+       AND je.system_type = 'MAIN'
+       AND je.status = 'Posted'
+       AND je.reversal_of IS NULL`,
+    [date]
+  );
+  return {
+    bankCardAvailableBalance: Number(result.rows[0]?.bank_card) || 0,
+    mtnAvailableBalance: Number(result.rows[0]?.mtn) || 0,
+    airtelAvailableBalance: Number(result.rows[0]?.airtel) || 0,
+  };
+}
+
+export async function getCashAndBankBalance(db, date) {
+  const result = await db.query(
+    `SELECT
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE LOWER(BTRIM(coa.account_type)) = 'cash'
+           AND je.id IS NOT NULL
+       ), 0) AS cash_balance,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE LOWER(BTRIM(coa.account_type)) IN ('bank', 'bank account')
+           AND je.id IS NOT NULL
+       ), 0) AS bank_balance
+     FROM public.chart_of_accounts coa
+     LEFT JOIN public.general_ledger gl
+       ON gl.account_code = coa.code
+       AND gl.entry_date <= $1::date
+     LEFT JOIN public.journal_entries je
+       ON je.id = gl.journal_entry_id
+       AND je.system_type = 'MAIN'
+       AND je.status = 'Posted'
+       AND je.reversal_of IS NULL
+     WHERE coa.is_active = true
+       AND LOWER(BTRIM(coa.account_type)) IN ('cash', 'bank', 'bank account')`,
+    [date]
+  );
+  const cash = Number(result.rows[0]?.cash_balance) || 0;
+  const bank = Number(result.rows[0]?.bank_balance) || 0;
+  return { cash, bank, total: cash + bank };
+}
+
+export async function getMonthlyCashAndBankBalances(db, month) {
+  const result = await db.query(
+    `WITH cash_bank_accounts AS (
+      SELECT code, LOWER(BTRIM(account_type)) AS account_type
+       FROM public.chart_of_accounts
+       WHERE is_active = true
+         AND LOWER(BTRIM(account_type)) IN ('cash', 'bank', 'bank account')
+     ),
+     opening_balance AS (
+      SELECT
+        COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE coa.account_type = 'cash'), 0) AS cash_balance,
+        COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE coa.account_type IN ('bank', 'bank account')), 0) AS bank_balance
+       FROM public.general_ledger gl
+       JOIN public.journal_entries je ON je.id = gl.journal_entry_id
+       JOIN cash_bank_accounts coa ON coa.code = gl.account_code
+       WHERE gl.entry_date < ($1 || '-01')::date
+         AND je.system_type = 'MAIN'
+         AND je.status = 'Posted'
+         AND je.reversal_of IS NULL
+     ),
+     daily_movements AS (
+       SELECT
+         gl.entry_date::date AS movement_date,
+         COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE coa.account_type = 'cash'), 0) AS cash_change,
+         COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE coa.account_type IN ('bank', 'bank account')), 0) AS bank_change
+       FROM public.general_ledger gl
+       JOIN public.journal_entries je ON je.id = gl.journal_entry_id
+       JOIN cash_bank_accounts coa ON coa.code = gl.account_code
+       WHERE gl.entry_date >= ($1 || '-01')::date
+         AND gl.entry_date < (($1 || '-01')::date + INTERVAL '1 month')
+         AND je.system_type = 'MAIN'
+         AND je.status = 'Posted'
+         AND je.reversal_of IS NULL
+       GROUP BY gl.entry_date::date
+     ),
+     calendar AS (
+       SELECT generate_series(
+         ($1 || '-01')::date,
+         (($1 || '-01')::date + INTERVAL '1 month' - INTERVAL '1 day')::date,
+         INTERVAL '1 day'
+       )::date AS balance_date
+     )
+     SELECT EXTRACT(DAY FROM calendar.balance_date)::int AS day,
+       opening_balance.cash_balance
+         + SUM(COALESCE(daily_movements.cash_change, 0)) OVER (ORDER BY calendar.balance_date)
+         AS cash_balance,
+       opening_balance.bank_balance
+         + SUM(COALESCE(daily_movements.bank_change, 0)) OVER (ORDER BY calendar.balance_date)
+         AS bank_balance
+     FROM calendar
+     CROSS JOIN opening_balance
+     LEFT JOIN daily_movements ON daily_movements.movement_date = calendar.balance_date
+     ORDER BY calendar.balance_date`,
+    [month]
+  );
+  return result.rows;
+}
+
 export async function getCounterCash(db, date) {
   const result = await db.query(
     `SELECT
@@ -14,7 +150,40 @@ export async function getCounterCash(db, date) {
   );
   const cashSales = Number(result.rows[0].cash_sales) || 0;
   const pettyExpenses = Number(result.rows[0].petty_expenses) || 0;
-  return { cashSales, pettyExpenses, cashOnCounter: cashSales - pettyExpenses };
+  const inventoryCashPurchases = await getCashInventoryPurchases(db, date);
+  const cashLedgerResult = await db.query(
+    `SELECT
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE je.status = 'Posted' AND je.reversal_of IS NULL
+       ), 0) AS balance,
+       COUNT(*) AS entry_count,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE je.status = 'Posted'
+           AND je.reversal_of IS NULL
+           AND gl.entry_date = $1::date
+       ), 0) AS daily_balance,
+       COUNT(*) FILTER (WHERE gl.entry_date = $1::date) AS daily_entry_count
+     FROM public.general_ledger gl
+     JOIN public.journal_entries je ON je.id = gl.journal_entry_id
+     WHERE gl.account_code = '1001'
+       AND gl.entry_date <= $1::date
+       AND je.system_type = 'MAIN'
+       AND je.status IN ('Posted', 'Reversed')`,
+    [date]
+  );
+  const hasCashLedgerEntries = Number(cashLedgerResult.rows[0]?.entry_count) > 0;
+  const hasDailyCashLedgerEntries = Number(cashLedgerResult.rows[0]?.daily_entry_count) > 0;
+  return {
+    cashSales,
+    pettyExpenses,
+    inventoryCashPurchases,
+    cashOnCounter: hasCashLedgerEntries
+      ? Number(cashLedgerResult.rows[0].balance) || 0
+      : cashSales - pettyExpenses - inventoryCashPurchases,
+    cashOnCounterToday: hasDailyCashLedgerEntries
+      ? Number(cashLedgerResult.rows[0].daily_balance) || 0
+      : cashSales - pettyExpenses - inventoryCashPurchases,
+  };
 }
 
 export async function createPettyExpense(db, entry) {
@@ -41,7 +210,10 @@ export async function createPettyExpense(db, entry) {
        FROM petty_cash WHERE entry_date = $1 AND direction = 'OUT'`,
       [entry.entry_date]
     );
-    const cashBefore = (Number(summary.rows[0].total_cash) || 0) - (Number(expenses.rows[0].total) || 0);
+    const inventoryCashPurchases = await getCashInventoryPurchases(client, entry.entry_date);
+    const cashBefore = (Number(summary.rows[0].total_cash) || 0)
+      - (Number(expenses.rows[0].total) || 0)
+      - inventoryCashPurchases;
     if (entry.amount > cashBefore) {
       const error = new Error('Petty expense exceeds the available counter cash');
       error.status = 400;
@@ -104,7 +276,10 @@ export async function updatePettyExpense(db, id, entry) {
        FROM petty_cash WHERE entry_date = $1 AND direction = 'OUT' AND id <> $2`,
       [date, id]
     );
-    const cashBefore = (Number(summary.rows[0].total_cash) || 0) - (Number(expenses.rows[0].total) || 0);
+    const inventoryCashPurchases = await getCashInventoryPurchases(client, date);
+    const cashBefore = (Number(summary.rows[0].total_cash) || 0)
+      - (Number(expenses.rows[0].total) || 0)
+      - inventoryCashPurchases;
     if (entry.amount > cashBefore) {
       const error = new Error('Petty expense exceeds the available counter cash');
       error.status = 400;

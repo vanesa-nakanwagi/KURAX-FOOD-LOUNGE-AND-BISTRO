@@ -56,6 +56,9 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
     total_gross: 0, total_cash: 0, total_card: 0,
     total_mtn: 0, total_airtel: 0, total_credit: 0,
     total_mixed: 0, order_count: 0,
+    bank_card_available_balance: 0,
+    mtn_available_balance: 0,
+    airtel_available_balance: 0,
   });
   const [weeklyRevenue, setWeeklyRevenue] = useState([]);
   const [monthlySummary, setMonthlySummary] = useState({ totals: {}, daily: [] });
@@ -370,10 +373,11 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
     }
 
     const data = await res.json();
-    await refreshBusinessDate();
-    setDayClosed(true);
+    const dateContext = await refreshBusinessDate();
+    const activeDateIsClosed = dateContext.businessDate === data.closing_date;
+    setDayClosed(activeDateIsClosed);
     setLastClosedDate(data.closing_date || kampalaDateStr());
-    setDayClosureInfo(data);
+    setDayClosureInfo(activeDateIsClosed ? data : null);
     await resetDayData();
     return data;
   }, [refreshBusinessDate, resetDayData]);
@@ -381,19 +385,22 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
   // ─── POLL DAY STATUS (fallback for SSE) ──────────────────────────────────
   const checkDayClosure = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/api/day-closure/day-status`);
+      const res = await fetch(`${API_URL}/api/day-closure/day-status?date=${encodeURIComponent(businessDate)}`);
       if (!res.ok) return;
       const data = await res.json();
-      if (data.is_closed && lastClosedDateRef.current !== data.date) {
-        console.log(`Day ${data.date} was closed by ${data.closed_by}`);
+      if (data.is_closed) {
+        const newlyClosed = lastClosedDateRef.current !== data.date;
+        if (newlyClosed) console.log(`Day ${data.date} was closed by ${data.closed_by}`);
         setDayClosed(true);
         setLastClosedDate(data.date);
         setDayClosureInfo(data);
-        await resetDayData();
-        const div = document.createElement('div');
-        div.innerHTML = `<div style="position:fixed;bottom:20px;right:20px;z-index:9999;background:#10B981;color:white;padding:16px 24px;border-radius:16px;font-weight:bold;box-shadow:0 4px 6px rgba(0,0,0,0.1);animation:slideIn 0.3s;">✅ Day closed! Totals reset.</div>`;
-        document.body.appendChild(div);
-        setTimeout(() => div.remove(), 5000);
+        if (newlyClosed) {
+          await resetDayData();
+          const div = document.createElement('div');
+          div.innerHTML = `<div style="position:fixed;bottom:20px;right:20px;z-index:9999;background:#10B981;color:white;padding:16px 24px;border-radius:16px;font-weight:bold;box-shadow:0 4px 6px rgba(0,0,0,0.1);animation:slideIn 0.3s;">✅ Day closed! Totals reset.</div>`;
+          document.body.appendChild(div);
+          setTimeout(() => div.remove(), 5000);
+        }
       } else if (!data.is_closed && dayClosedRef.current) {
         setDayClosed(false);
         setDayClosureInfo(null);
@@ -401,7 +408,7 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
     } catch (e) {
       console.error("checkDayClosure error:", e);
     }
-  }, [resetDayData]);
+  }, [businessDate, resetDayData]);
 
   // ─── SSE SETUP (real‑time events) ─────────────────────────────────────────
   const setupSSE = useCallback(() => {
@@ -421,9 +428,12 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
             }));
           }
           if (data.type === 'DAY_CLOSED') {
-            setDayClosed(true);
             setLastClosedDate(data.date || kampalaDateStr());
-            setDayClosureInfo(data);
+            setDayClosed(false);
+            setDayClosureInfo(null);
+            refreshBusinessDate().catch((error) => {
+              console.error('Business-date refresh after closure failed:', error);
+            });
             resetDayData();
           }
           if (['ORDER_CONFIRMED', 'PAYMENT_CONFIRMED', 'SUMMARY_UPDATE',
@@ -448,7 +458,7 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
     } catch (e) {
       console.error("Failed to establish SSE connection:", e);
     }
-  }, [fetchTodaySummary, fetchWeeklyRevenue, refreshAllData, resetDayData]);
+  }, [fetchTodaySummary, fetchWeeklyRevenue, refreshAllData, refreshBusinessDate, resetDayData]);
 
   // ─── STAFF STATS (helper) ─────────────────────────────────────────────────
   const getStaffStats = useCallback((staffId, targetDate) => {

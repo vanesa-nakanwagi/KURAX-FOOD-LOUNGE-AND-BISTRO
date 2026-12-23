@@ -8,6 +8,12 @@ import { sendAccountPinEmail } from '../helpers/smtp.js';
 
 const router = express.Router();
 const ORDERING_ROLES = new Set(['MANAGER', 'SUPERVISOR']);
+const orderBusinessDateSql = "COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)";
+
+function currentBusinessDate(req) {
+  return req.businessDate
+    || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+}
 
 async function authenticateStaff(req, res, next) {
   const token = req.headers.authorization?.startsWith('Bearer ')
@@ -339,18 +345,18 @@ router.get("/performance-with-actuals", async (req, res) => {
     
     // Build date condition based on period
     if (period === "monthly" && month) {
-      dateCondition = "TO_CHAR(o.timestamp, 'YYYY-MM') = $1";
+      dateCondition = `TO_CHAR(${orderBusinessDateSql}::timestamp, 'YYYY-MM') = $1`;
       params = [month];
     } else if (period === "daily" && startDate) {
-      dateCondition = "DATE(o.timestamp) = $1";
+      dateCondition = `${orderBusinessDateSql} = $1::date`;
       params = [startDate];
     } else if (period === "weekly" && startDate && endDate) {
-      dateCondition = "DATE(o.timestamp) BETWEEN $1 AND $2";
+      dateCondition = `${orderBusinessDateSql} BETWEEN $1::date AND $2::date`;
       params = [startDate, endDate];
     } else {
       // Default to current month
-      const currentMonth = new Date().toISOString().substring(0, 7);
-      dateCondition = "TO_CHAR(o.timestamp, 'YYYY-MM') = $1";
+      const currentMonth = currentBusinessDate(req).slice(0, 7);
+      dateCondition = `TO_CHAR(${orderBusinessDateSql}::timestamp, 'YYYY-MM') = $1`;
       params = [currentMonth];
     }
     
@@ -461,8 +467,9 @@ router.patch("/update-targets", async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // 9. GET STAFF DETAILS BY ID
 // ─────────────────────────────────────────────────────────────────────────────
-router.get('/:id', async (req, res) => {
+router.get('/:id', async (req, res, next) => {
   const { id } = req.params;
+  if (!/^\d+$/.test(id)) return next();
   try {
     const result = await pool.query(
       `SELECT id, name, email, role, is_permitted, is_requesting, 
@@ -606,15 +613,15 @@ router.get('/performance-summary', async (req, res) => {
     let params = [];
     
     if (period === "daily" && date) {
-      dateCondition = "DATE(o.timestamp) = $1";
+      dateCondition = `${orderBusinessDateSql} = $1::date`;
       params = [date];
     } else if (period === "monthly" && date) {
-      dateCondition = "TO_CHAR(o.timestamp, 'YYYY-MM') = $1";
+      dateCondition = `TO_CHAR(${orderBusinessDateSql}::timestamp, 'YYYY-MM') = $1`;
       params = [date];
     } else {
       // Default to current month
-      const currentMonth = new Date().toISOString().substring(0, 7);
-      dateCondition = "TO_CHAR(o.timestamp, 'YYYY-MM') = $1";
+      const currentMonth = currentBusinessDate(req).slice(0, 7);
+      dateCondition = `TO_CHAR(${orderBusinessDateSql}::timestamp, 'YYYY-MM') = $1`;
       params = [currentMonth];
     }
     

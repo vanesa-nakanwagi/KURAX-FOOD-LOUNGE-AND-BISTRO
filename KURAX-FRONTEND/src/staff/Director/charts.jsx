@@ -60,7 +60,7 @@ export function RevenueChart() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonth());
-  const [totals, setTotals] = useState({ grossSales: 0, creditSettlements: 0, expenses: 0, currentCash: 0 });
+  const [totals, setTotals] = useState({ grossSales: 0, creditSettlements: 0, expenses: 0, cashBalance: 0, bankBalance: 0 });
 
   const fetchMonthlyRevenue = useCallback(async (month) => {
     try {
@@ -92,7 +92,8 @@ export function RevenueChart() {
             momo: Number(day.momo || 0),
             credit_settled: Number(day.credit_settled || 0),
             expenses: Number(day.expenses || day.petty || 0),
-            cash_after_petty_expenses: Number(day.cash_after_petty_expenses || 0),
+            cash_balance: Number(day.cash_balance || 0),
+            bank_balance: Number(day.bank_balance || 0),
           });
         });
       }
@@ -104,7 +105,7 @@ export function RevenueChart() {
       // Build data for ALL days in the month
       const processedData = [];
       for (let day = 1; day <= daysInMonth; day++) {
-      const dayData = dataMap.get(day) || { gross_sales: 0, cash: 0, card: 0, momo: 0, credit_settled: 0, expenses: 0, cash_after_petty_expenses: 0 };
+      const dayData = dataMap.get(day) || { gross_sales: 0, cash: 0, card: 0, momo: 0, credit_settled: 0, expenses: 0, cash_balance: 0, bank_balance: 0 };
       const grossSales = dayData.gross_sales;
         
         processedData.push({
@@ -113,7 +114,8 @@ export function RevenueChart() {
           grossSales,
           creditSettlements: dayData.credit_settled,
           expenses: dayData.expenses,
-          cashAfterPettyExpenses: dayData.cash_after_petty_expenses,
+          cashBalance: dayData.cash_balance,
+          bankBalance: dayData.bank_balance,
         });
       }
       
@@ -121,7 +123,8 @@ export function RevenueChart() {
         grossSales: Number(monthlyFinancials.grossSales) || 0,
         creditSettlements: Number(monthlyFinancials.creditSettlements) || 0,
         expenses: Number(monthlyFinancials.expenses) || 0,
-        currentCash: Number(monthlyFinancials.currentCash) || 0,
+        cashBalance: Number(monthlyFinancials.cashBalance) || 0,
+        bankBalance: Number(monthlyFinancials.bankBalance) || 0,
       });
       
       setData(processedData);
@@ -239,7 +242,7 @@ export function RevenueChart() {
       </div>
       
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
         <div className={`p-2 rounded-lg text-center ${dark ? "bg-yellow-500/10" : "bg-yellow-50"}`}>
           <p className="text-[8px] font-black uppercase text-yellow-500">Gross Sales</p>
           <p className="text-sm font-black text-yellow-500">{fmtK(totals.grossSales)}</p>
@@ -256,9 +259,14 @@ export function RevenueChart() {
           <p className="text-[7px] text-zinc-500">Petty + fixed</p>
         </div>
         <div className={`p-2 rounded-lg text-center ${dark ? "bg-green-500/10" : "bg-green-50"}`}>
-          <p className="text-[8px] font-black uppercase text-green-500">Current Cash</p>
-          <p className="text-sm font-black text-green-500">{fmtK(totals.currentCash)}</p>
-          <p className="text-[7px] text-zinc-500">After expenses</p>
+          <p className="text-[8px] font-black uppercase text-green-500">Cash Balance</p>
+          <p className="text-sm font-black text-green-500">{fmtK(totals.cashBalance)}</p>
+          <p className="text-[7px] text-zinc-500">Active ledger balance</p>
+        </div>
+        <div className={`p-2 rounded-lg text-center ${dark ? "bg-blue-500/10" : "bg-blue-50"}`}>
+          <p className="text-[8px] font-black uppercase text-blue-500">Bank Balance</p>
+          <p className="text-sm font-black text-blue-500">{fmtK(totals.bankBalance)}</p>
+          <p className="text-[7px] text-zinc-500">Active ledger balance</p>
         </div>
       </div>
       
@@ -330,15 +338,24 @@ export function RevenueChart() {
             barSize={16} 
           />
 
-          {/* Daily cash flow after petty expenses; full month totals above also include fixed costs. */}
+          {/* Daily active ledger balances include posted entries and exclude reversals. */}
           <Line 
             type="monotone" 
-            dataKey="cashAfterPettyExpenses"
-            name="Cash After Petty Expenses"
+            dataKey="cashBalance"
+            name="Cash Balance"
             stroke="#10b981" 
             strokeWidth={3} 
             dot={{ r: 3, strokeWidth: 0, fill: "#10b981" }} 
             activeDot={{ r: 5, strokeWidth: 0, fill: "#10b981" }} 
+          />
+          <Line
+            type="monotone"
+            dataKey="bankBalance"
+            name="Bank Balance"
+            stroke="#3b82f6"
+            strokeWidth={3}
+            dot={{ r: 3, strokeWidth: 0, fill: "#3b82f6" }}
+            activeDot={{ r: 5, strokeWidth: 0, fill: "#3b82f6" }}
           />
         </ComposedChart>
       </ResponsiveContainer>

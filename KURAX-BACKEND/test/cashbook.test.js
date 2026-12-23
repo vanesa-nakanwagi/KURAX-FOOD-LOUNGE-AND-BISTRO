@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildDailyCashbookOpeningBalances,
   buildCashbookJournalLines,
   getCashbookActorCapabilities,
+  isCashbookCashAccount,
+  isCashbookCashOrBankAccount,
   normalizeCashbookDate,
   normalizeCashbookTransaction,
   validateCashbookCounterpart,
@@ -22,12 +25,47 @@ const receipt = {
   external_reference: 'PAY-001',
 };
 
-test('cashbook normalizes a valid mobile-money receipt and preserves unique request identity', () => {
+test('cashbook transaction validation preserves valid mobile-money purchase payments', () => {
   assert.deepEqual(normalizeCashbookTransaction(receipt), {
     ...receipt,
     amount: 15000.25,
     external_reference: 'PAY-001',
   });
+});
+
+test('cashbook shows cash and bank accounts but excludes mobile-money and clearing accounts', () => {
+  const account = (accountType) => ({
+    category: 'Asset',
+    account_type: accountType,
+    is_active: true,
+    is_postable: true,
+  });
+
+  assert.equal(isCashbookCashAccount(account('Cash')), true);
+  assert.equal(isCashbookCashAccount(account('Mobile Money')), true);
+  assert.equal(isCashbookCashOrBankAccount(account('Cash')), true);
+  assert.equal(isCashbookCashOrBankAccount(account('Bank')), true);
+  assert.equal(isCashbookCashOrBankAccount(account('Mobile Money')), false);
+  assert.equal(isCashbookCashOrBankAccount(account('Clearing')), false);
+});
+
+test('cashbook daily opening balances carry forward the prior day closing balance', () => {
+  const balances = [
+    { code: '1001', account_type: 'Cash', opening_balance: 0 },
+    { code: '1002', account_type: 'Bank', opening_balance: 0 },
+  ];
+  const movements = [
+    { transaction_date: '2026-12-22', account_code: '1001', net_change: '10000' },
+    { transaction_date: '2026-12-22', account_code: '1002', net_change: '15000' },
+  ];
+
+  assert.deepEqual(
+    buildDailyCashbookOpeningBalances(balances, movements, '2026-12-22', '2026-12-23'),
+    [
+      { date: '2026-12-22', bank: 0, cash: 0 },
+      { date: '2026-12-23', bank: 15000, cash: 10000 },
+    ]
+  );
 });
 
 test('cashbook supplier payments can identify a purchase receipt for invoice settlement', () => {
@@ -54,7 +92,7 @@ test('cashbook normalizes database Date values before journal posting', () => {
 
 test('cashbook requires the payment method to match its ledger cash account', () => {
   assert.throws(
-    () => normalizeCashbookTransaction({ ...receipt, cash_account_code: '1007' }),
+    () => normalizeCashbookTransaction({ ...receipt, cash_account_code: '1007', payment_method: 'Cash' }),
     { statusCode: 400, message: 'The payment method must match the selected cashbook account.' }
   );
 });
@@ -104,10 +142,11 @@ test('cashbook category validation rejects cash accounts as counterpart ledgers'
   );
 });
 
-test('accountants can post cashbook entries while reversals remain restricted to managers and directors', () => {
+test('cashiers can post cashbook transactions without create, edit, reversal, or reconciliation privileges', () => {
   const accountant = getCashbookActorCapabilities({ id: 4, role: 'ACCOUNTANT' }, 4);
   const manager = getCashbookActorCapabilities({ id: 5, role: 'MANAGER' }, 4);
   const director = getCashbookActorCapabilities({ id: 4, role: 'DIRECTOR' }, 4);
+  const cashier = getCashbookActorCapabilities({ id: 6, role: 'CASHIER' });
 
   assert.equal(accountant.can_create, true);
   assert.equal(accountant.can_reverse, false);
@@ -116,5 +155,9 @@ test('accountants can post cashbook entries while reversals remain restricted to
   assert.equal(manager.can_edit, true);
   assert.equal(director.can_reverse, true);
   assert.equal(director.can_edit, true);
-  assert.equal(getCashbookActorCapabilities({ id: 6, role: 'CASHIER' }).can_create, false);
+  assert.equal(cashier.can_post_cashbook, true);
+  assert.equal(cashier.can_create, false);
+  assert.equal(cashier.can_edit, false);
+  assert.equal(cashier.can_reverse, false);
+  assert.equal(cashier.can_reconcile, false);
 });

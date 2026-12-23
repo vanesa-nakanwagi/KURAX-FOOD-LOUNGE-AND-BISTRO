@@ -107,8 +107,8 @@ router.post('/payment-requests', async (req, res) => {
       `INSERT INTO public.public_payment_requests
          (cashier_queue_id, public_order_ref, request_key, status, customer_name, customer_email,
           mobile_money_number, payment_provider, delivery_type, city, location_desc,
-          items, total, created_at, updated_at)
-       VALUES ($1, $2, $3, 'Pending', $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, NOW(), NOW())`,
+          items, total, business_date, created_at, updated_at)
+       VALUES ($1, $2, $3, 'Pending', $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::date, NOW(), NOW())`,
       [
         queueId,
         reference,
@@ -122,6 +122,7 @@ router.post('/payment-requests', async (req, res) => {
         customer.locationDesc,
         JSON.stringify(items),
         total,
+        req.businessDate,
       ]
     );
     await client.query('COMMIT');
@@ -461,9 +462,9 @@ router.patch('/payment-requests/:id/reject', requireCashier, async (req, res) =>
     await client.query(
       `UPDATE public.public_payment_requests
        SET status = 'Rejected', reject_reason = $1, rejected_by = $2, rejected_by_staff_id = $3,
-           rejected_at = NOW(), updated_at = NOW()
-       WHERE cashier_queue_id = $4 AND status = 'Pending'`,
-      [reason, req.cashier.name, req.cashier.id, queueId]
+          rejected_at = NOW(), business_date = $4::date, updated_at = NOW()
+      WHERE cashier_queue_id = $5 AND status = 'Pending'`,
+      [reason, req.cashier.name, req.cashier.id, req.businessDate, queueId]
     );
     await client.query('COMMIT');
     return res.json({ success: true });

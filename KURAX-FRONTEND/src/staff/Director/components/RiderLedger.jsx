@@ -8,6 +8,7 @@ import {
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import API_URL from "../../../config/api";
+import { useData } from "../../../customer/components/context/DataContext";
 
 // ─── STATUS CONFIG ────────────────────────────────────────────────────────────
 const STATUS = {
@@ -37,25 +38,31 @@ function kampalaToday() {
 }
 
 function prevDay(d) {
-  const dt = new Date(d); dt.setDate(dt.getDate() - 1);
+  const dt = new Date(`${d}T00:00:00.000Z`); dt.setUTCDate(dt.getUTCDate() - 1);
   return dt.toISOString().split("T")[0];
 }
 
 function nextDay(d) {
-  const dt = new Date(d); dt.setDate(dt.getDate() + 1);
+  const dt = new Date(`${d}T00:00:00.000Z`); dt.setUTCDate(dt.getUTCDate() + 1);
   return dt.toISOString().split("T")[0];
 }
 
 export default function RiderLedger() {
+  const { businessDate } = useData();
+  const activeBusinessDate = businessDate || kampalaToday();
   const [period,   setPeriod]   = useState("daily");
-  const [date,     setDate]     = useState(kampalaToday());
-  const [customStart, setCustomStart] = useState(kampalaToday());
-  const [customEnd, setCustomEnd] = useState(kampalaToday());
+  const [date,     setDate]     = useState(activeBusinessDate);
+  const [customStart, setCustomStart] = useState(activeBusinessDate);
+  const [customEnd, setCustomEnd] = useState(activeBusinessDate);
   const [riderFilter, setRiderFilter] = useState("");
   const [riders, setRiders] = useState([]);
   const [data,     setData]     = useState(null);
   const [loading,  setLoading]  = useState(true);
   const [expanded, setExpanded] = useState({});
+
+  useEffect(() => {
+    if (period !== "custom") setDate(activeBusinessDate);
+  }, [activeBusinessDate, period]);
 
   const getRange = useCallback(() => {
     if (period === "custom") {
@@ -65,13 +72,13 @@ export default function RiderLedger() {
       };
     }
     if (period === "weekly") {
-      const selected = new Date(`${date}T00:00:00`);
-      const day = selected.getDay();
+      const selected = new Date(`${date}T00:00:00.000Z`);
+      const day = selected.getUTCDay();
       const mondayOffset = day === 0 ? -6 : 1 - day;
       const monday = new Date(selected);
-      monday.setDate(selected.getDate() + mondayOffset);
+      monday.setUTCDate(selected.getUTCDate() + mondayOffset);
       const sunday = new Date(monday);
-      sunday.setDate(monday.getDate() + 6);
+      sunday.setUTCDate(monday.getUTCDate() + 6);
       return {
         startDate: monday.toISOString().split("T")[0],
         endDate: sunday.toISOString().split("T")[0],
@@ -79,7 +86,7 @@ export default function RiderLedger() {
     }
     if (period === "monthly") {
       const [year, month] = date.split("-").map(Number);
-      const lastDay = new Date(year, month, 0).getDate();
+      const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
       return {
         startDate: `${year}-${String(month).padStart(2, "0")}-01`,
         endDate: `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
@@ -116,7 +123,7 @@ export default function RiderLedger() {
   }, []);
 
   const toggleRider = (id) => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
-  const isToday     = date === kampalaToday();
+  const isToday     = date === activeBusinessDate;
 
   const ledger      = data?.ledger || [];
   const totalCollected = ledger.reduce((s, r) => s + Number(r.collected || 0), 0);
@@ -236,7 +243,7 @@ export default function RiderLedger() {
               <input
                 type="date"
                 value={date}
-                max={kampalaToday()}
+                max={activeBusinessDate}
                 onChange={event => setDate(event.target.value)}
                 className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold"
               />
@@ -253,9 +260,9 @@ export default function RiderLedger() {
           )}
           {period === "custom" && (
             <div className="flex items-center gap-2">
-              <input type="date" value={customStart} max={kampalaToday()} onChange={event => setCustomStart(event.target.value)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold" />
+              <input type="date" value={customStart} max={activeBusinessDate} onChange={event => setCustomStart(event.target.value)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold" />
               <span className="text-[9px] font-black uppercase text-gray-400">to</span>
-              <input type="date" value={customEnd} max={kampalaToday()} onChange={event => setCustomEnd(event.target.value)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold" />
+              <input type="date" value={customEnd} max={activeBusinessDate} onChange={event => setCustomEnd(event.target.value)} className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold" />
             </div>
           )}
 

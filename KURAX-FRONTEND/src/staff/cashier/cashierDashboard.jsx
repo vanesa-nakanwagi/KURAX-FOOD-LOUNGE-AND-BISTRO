@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import API_URL from "../../config/api";
 import PettyCashPanel from "./PettyCashPanel";
+import Cashbook from "../Accountant/Cashbook";
 import DeliveryModal from "./DeliveryModal";
 import DeliveriesPanel from "./DeliveriesPanel";
 import CreditLedgerPanel from "./CreditLedgerPanel";
@@ -196,7 +197,7 @@ function GrossRevenueCard({ grossSales, creditSettledToday, dateLabel }) {
 }
 
 // ─── MAIN DASHBOARD ───────────────────────────────────────────────────────────
-export default function CashierDashboard() {
+export default function CashierDashboard({ onCashCounterChange }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { todaySummary, dayClosed, dayClosureInfo, refreshData, businessDate, orders: restaurantOrders = [] } = useData();
@@ -304,7 +305,11 @@ export default function CashierDashboard() {
 
   const totalMobileMoney = momoMTN + momoAirtel;
   const netCashAfterPetty = cashRevenue - pettyCashOutTotal;
-  const cashOnCounter = Math.max(0, cashCounterFromSummary ?? netCashAfterPetty);
+  const cashOnCounter = cashCounterFromSummary ?? netCashAfterPetty;
+
+  useEffect(() => {
+    onCashCounterChange?.(cashCounterFromSummary === null ? null : (dayClosed ? 0 : cashOnCounter));
+  }, [cashCounterFromSummary, cashOnCounter, dayClosed, onCashCounterChange]);
 
   const creditNeedsForwarding = useMemo(
     () => credits.filter(c => c.status === "PendingCashier").length,
@@ -417,9 +422,9 @@ export default function CashierDashboard() {
       }
     if (pettyCashData) {
       setPettyCashOutTotal(Number(pettyCashData.total_out) || 0);
-      const serverCounterCash = Number(pettyCashData.cash_on_counter);
+      const serverCounterCash = Number(pettyCashData.cash_on_counter_today);
       setCashCounterFromSummary(
-        pettyCashData.cash_on_counter === null || pettyCashData.cash_on_counter === undefined
+        pettyCashData.cash_on_counter_today === null || pettyCashData.cash_on_counter_today === undefined
           || !Number.isFinite(serverCounterCash)
           ? null
           : serverCounterCash
@@ -1192,6 +1197,7 @@ export default function CashierDashboard() {
         }}
         deliveryBadge={deliveryBadge}
         creditBadge={totalCreditsNeedingAction}
+        liveQueueBadge={normalQueue.length}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -1327,8 +1333,8 @@ export default function CashierDashboard() {
           {activeSection === "PENDING" && (
             <div className="space-y-8 animate-in fade-in slide-in-from-top-4 duration-700">
 
-              {/* ── 5 Stat Cards (using context values) ── */}
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">
+              {/* ── Collection cards ── */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
                 <StatCard
                   icon={<Banknote size={18} className="text-emerald-600" />}
                   label="Cash on Counter"
@@ -1345,11 +1351,19 @@ export default function CashierDashboard() {
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
-                  icon={<Smartphone size={18} className="text-purple-600" />}
-                  label="Mobile Money"
-                  value={dayClosed ? 0 : totalMobileMoney}
-                  color="text-purple-600"
-                  note="MTN + Airtel"
+                  icon={<Smartphone size={18} className="text-yellow-600" />}
+                  label="MTN Money Collected"
+                  value={dayClosed ? 0 : momoMTN}
+                  color="text-yellow-600"
+                  note="Today's MTN receipts"
+                  dateLabel={businessDateLabel}
+                />
+                <StatCard
+                  icon={<Smartphone size={18} className="text-rose-600" />}
+                  label="Airtel Money Collected"
+                  value={dayClosed ? 0 : momoAirtel}
+                  color="text-rose-600"
+                  note="Today's Airtel receipts"
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
@@ -1367,55 +1381,51 @@ export default function CashierDashboard() {
                 />
               </div>
 
-              <div>
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="flex items-center gap-2">
-                    <div className="w-1 h-4 bg-yellow-500 rounded-full" />
-                    <h3 className="text-[11px] font-black uppercase tracking-[0.2em] text-zinc-500">Live Payment Queue</h3>
-                  </div>
-                  {normalQueue.length > 0 && !dayClosed && (
-                    <span className="px-2 py-0.5 bg-yellow-500 text-black text-[9px] rounded-full font-black">
-                      {normalQueue.length}
-                    </span>
-                  )}
-                </div>
-                {dayClosed ? (
-                  <div className="py-16 text-center border-2 border-dashed border-black/10 rounded-[3rem] bg-zinc-50/50">
-                    <ShieldCheck size={32} className="mx-auto text-zinc-400 mb-4" />
-                    <p className="text-zinc-500 font-black uppercase text-[10px] tracking-widest italic">Day Closed – No payments can be processed</p>
-                  </div>
-                ) : qLoading ? (
-                  <div className="space-y-3">
-                    {[...Array(2)].map((_, i) => (
-                      <div key={i} className="h-28 rounded-[2.5rem] bg-zinc-100/50 animate-pulse border border-black/5" />
-                    ))}
-                  </div>
-                ) : queueError ? (
-                  <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
-                    {queueError}
-                  </div>
-                ) : normalQueue.length === 0 ? (
-                  <div className="py-16 text-center border-2 border-dashed border-black/10 rounded-[3rem] bg-zinc-50/50">
-                    <ShieldCheck size={32} className="mx-auto text-zinc-400 mb-4" />
-                    <p className="text-zinc-500 font-black uppercase text-[10px] tracking-widest italic">All Clear</p>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {normalQueue.map(order => (
-                      <LiveOrderCard
-                        key={order.id}
-                        order={order}
-                        isAnimating={animatingIds.includes(order.id)}
-                        onConfirm={() => openModal(order)}
-                        onDelivery={() => setDeliveryOrder(order)}
-                        onCreditView={() => navigateToSection("CREDITS")}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
+            </div>
+          )}
 
-              {/*  REMOVED: "Credit Ledger" button (totalCreditsNeedingAction > 0) and "Awaiting Manager Approval" section */}
+          {activeSection === "LIVE_QUEUE" && (
+            <div className="space-y-6 animate-in fade-in slide-in-from-top-4 duration-700">
+              <div>
+                <h2 className="text-2xl font-black text-black uppercase tracking-tighter">Live Payment Queue</h2>
+                <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">
+                  Orders waiting for cashier payment confirmation
+                </p>
+              </div>
+              {dayClosed ? (
+                <div className="py-16 text-center border-2 border-dashed border-black/10 rounded-[3rem] bg-zinc-50/50">
+                  <ShieldCheck size={32} className="mx-auto text-zinc-400 mb-4" />
+                  <p className="text-zinc-500 font-black uppercase text-[10px] tracking-widest italic">Day Closed – No payments can be processed</p>
+                </div>
+              ) : qLoading ? (
+                <div className="space-y-3">
+                  {[...Array(2)].map((_, i) => (
+                    <div key={i} className="h-28 rounded-[2.5rem] bg-zinc-100/50 animate-pulse border border-black/5" />
+                  ))}
+                </div>
+              ) : queueError ? (
+                <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
+                  {queueError}
+                </div>
+              ) : normalQueue.length === 0 ? (
+                <div className="py-16 text-center border-2 border-dashed border-black/10 rounded-[3rem] bg-zinc-50/50">
+                  <ShieldCheck size={32} className="mx-auto text-zinc-400 mb-4" />
+                  <p className="text-zinc-500 font-black uppercase text-[10px] tracking-widest italic">All Clear</p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {normalQueue.map(order => (
+                    <LiveOrderCard
+                      key={order.id}
+                      order={order}
+                      isAnimating={animatingIds.includes(order.id)}
+                      onConfirm={() => openModal(order)}
+                      onDelivery={() => setDeliveryOrder(order)}
+                      onCreditView={() => navigateToSection("CREDITS")}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1503,6 +1513,12 @@ export default function CashierDashboard() {
                   setPettyCashOutTotal(outTotal);
                 }}
               />
+            </div>
+          )}
+
+          {activeSection === "CASHBOOK" && (
+            <div className="space-y-6 animate-in fade-in duration-500">
+              <Cashbook cashierMode authHeaders={cashierAuthHeaders} />
             </div>
           )}
 

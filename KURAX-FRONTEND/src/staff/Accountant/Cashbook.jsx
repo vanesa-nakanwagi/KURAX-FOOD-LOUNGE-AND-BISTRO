@@ -12,6 +12,7 @@ import * as XLSX from "xlsx";
 import API_URL from "../../config/api";
 import { downloadReportPdf } from "../reportExport";
 import Pagination from "../components/Pagination";
+import { buildCashbookRegister, buildCashbookReportRows } from "./cashbookRegister";
 
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date());
 const monthStart = `${today.slice(0, 7)}-01`;
@@ -38,7 +39,7 @@ function emptyTransaction(type = "Receipt") {
   };
 }
 
-async function requestJSON(url, options = {}) {
+async function requestJSON(url, options = {}, getAuthHeaders) {
   let token = "";
   try {
     token = JSON.parse(localStorage.getItem("kurax_user") || "{}").token || "";
@@ -49,7 +50,7 @@ async function requestJSON(url, options = {}) {
     ...options,
     headers: {
       ...(options.headers || {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(getAuthHeaders ? getAuthHeaders() : token ? { Authorization: `Bearer ${token}` } : {}),
     },
   });
   const data = await response.json().catch(() => ({}));
@@ -104,23 +105,7 @@ function eligibleCounterparts(accounts, type, category) {
   });
 }
 
-function transactionColumns(entries) {
-  return entries.map((entry) => [
-    entry.transaction_date?.slice(0, 10),
-    entry.reference,
-    entry.external_reference || "",
-    entry.description,
-    entry.category,
-    `${entry.account_name} (${entry.account_code})`,
-    entry.payment_method,
-    Number(entry.debit || 0),
-    Number(entry.credit || 0),
-    Number(entry.running_balance || 0),
-    entry.status,
-  ]);
-}
-
-export default function Cashbook({ initialDateRange, onDateRangeChange }) {
+export default function Cashbook({ initialDateRange, onDateRangeChange, cashierMode = false, authHeaders }) {
   const [dateRange, setDateRange] = useState(initialDateRange || { start: monthStart, end: today });
   const [accountCode, setAccountCode] = useState("");
   const [searchInput, setSearchInput] = useState("");
@@ -146,10 +131,29 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
   const [auditSearch, setAuditSearch] = useState("");
   const [auditPage, setAuditPage] = useState(1);
   const [auditData, setAuditData] = useState(null);
+  const isFormOpen = Boolean(form);
+  const request = useCallback(
+    (url, options = {}) => requestJSON(url, options, authHeaders),
+    [authHeaders]
+  );
 
   useEffect(() => {
     if (initialDateRange?.start && initialDateRange?.end) setDateRange(initialDateRange);
   }, [initialDateRange?.start, initialDateRange?.end]);
+
+  useEffect(() => {
+    if (!isFormOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape" && !saving) setForm(null);
+    };
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isFormOpen, saving]);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -179,23 +183,23 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
         page: String(page),
         limit: String(pageSize),
       });
-      setData(await requestJSON(`${cashbookUrl}?${query}`));
+      setData(await request(`${cashbookUrl}?${query}`));
     } catch (loadError) {
       setError(loadError.message);
     } finally {
       setLoading(false);
     }
-  }, [accountCode, dateRange.end, dateRange.start, page, pageSize, search]);
+  }, [accountCode, dateRange.end, dateRange.start, page, pageSize, request, search]);
 
   const loadReconciliations = useCallback(async () => {
     try {
-      setReconciliationData(await requestJSON(
+      setReconciliationData(await request(
         `${cashbookUrl}/reconciliations?date=${encodeURIComponent(reconciliationDate)}`
       ));
     } catch (loadError) {
       setError(loadError.message);
     }
-  }, [reconciliationDate]);
+  }, [reconciliationDate, request]);
 
   const loadAudit = useCallback(async () => {
     try {
@@ -204,11 +208,11 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
         limit: "20",
         search: auditSearch,
       });
-      setAuditData(await requestJSON(`${cashbookUrl}/audit-trail?${query}`));
+      setAuditData(await request(`${cashbookUrl}/audit-trail?${query}`));
     } catch (loadError) {
       setError(loadError.message);
     }
-  }, [auditPage, auditSearch]);
+  }, [auditPage, auditSearch, request]);
 
   useEffect(() => { loadCashbook(); }, [loadCashbook]);
   useEffect(() => { loadReconciliations(); }, [loadReconciliations]);
@@ -218,6 +222,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
   const entryCashAccounts = cashAccounts.filter((account) => account.code !== "1003");
   const counterpartAccounts = data?.counterpart_accounts || [];
   const capabilities = data?.capabilities || {};
+  const canPostCashbook = capabilities.can_post_cashbook ?? capabilities.can_create;
   const transactionCategories = data?.categories?.[form?.transaction_type] || [];
   const formCashAccount = cashAccounts.find((account) => account.code === form?.cash_account_code);
   const selectableCashAccounts = form?.id && formCashAccount?.code === "1003"
@@ -324,7 +329,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
     setError("");
     setNotice("");
     try {
-      const result = await requestJSON(`${cashbookUrl}/${allocatingEntry.cashbook_id}/allocate-supplier-invoice`, {
+      const result = await request(`${cashbookUrl}/${allocatingEntry.cashbook_id}/allocate-supplier-invoice`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ purchase_receipt_id: Number(allocationReceiptId) }),
@@ -350,7 +355,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
     setNotice("");
     try {
       const { id, ...payload } = form;
-      const result = await requestJSON(id ? `${cashbookUrl}/${id}` : cashbookUrl, {
+      const result = await request(id ? `${cashbookUrl}/${id}` : cashbookUrl, {
         method: id ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -374,15 +379,17 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
     if (!id) return;
     const reason = window.prompt(`Reason for reversing ${entry.reference}:`);
     if (reason === null) return;
+    const transactionDate = String(entry.transaction_date || "").slice(0, 10);
+    const reversalDate = today < transactionDate ? transactionDate : today;
 
     setRowActionId(id);
     setError("");
     setNotice("");
     try {
-      const result = await requestJSON(`${cashbookUrl}/${id}/reverse`, {
+      const result = await request(`${cashbookUrl}/${id}/reverse`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason, reversal_date: today }),
+        body: JSON.stringify({ reason, reversal_date: reversalDate }),
       });
       const reference = result.transaction?.reference_number || entry.reference;
       setNotice(`${reference} reversed by journal entry ${result.reversal?.reference || ""}.`);
@@ -401,7 +408,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
     setError("");
     setNotice("");
     try {
-      const result = await requestJSON(`${cashbookUrl}/reconciliations`, {
+      const result = await request(`${cashbookUrl}/reconciliations`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -435,7 +442,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
         page: String(index + 1),
         limit: String(pageSize),
       });
-      return requestJSON(`${cashbookUrl}?${query}`);
+      return request(`${cashbookUrl}?${query}`);
     }));
     return pages.flatMap((result) => result.entries || []);
   };
@@ -443,10 +450,11 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
   const exportPDF = async () => {
     try {
       const entries = await getAllEntries();
-      if (!entries.length) return;
+      const register = buildCashbookRegister(entries, data?.balances || [], data?.accounts || []);
+      const rows = buildCashbookReportRows(register, data?.daily_opening_balances || [], dateRange.start);
       downloadReportPdf({
         filename: `cashbook_${dateRange.start}_${dateRange.end}.pdf`,
-        title: "Cashbook",
+        title: "CASHBOOK UGX",
         companyName: "KURAX FOOD LOUNGE AND BISTRO",
         periodText: `Period: ${dateRange.start} to ${dateRange.end}`,
         footerLabel: "Accounting Report",
@@ -454,9 +462,9 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
         to: dateRange.end,
         orientation: "landscape",
         sections: [{
-          title: "Cashbook Transaction Register",
-          columns: ["Date", "Reference", "External Ref.", "Description", "Category", "Account", "Payment Method", "Debit", "Credit", "Running Balance", "Status"],
-          rows: transactionColumns(entries).map((row) => row.map((value) => typeof value === "number" ? formatUGX(value) : value ?? "")),
+          title: "Debit and Credit Cashbook",
+          columns: ["Date", "Narration", "Bank", "Cash", "Date", "Narration", "Bank", "Cash"],
+          rows: rows.map((row) => row.map((value) => typeof value === "number" ? formatUGX(value) : value ?? "")),
         }],
       });
     } catch (exportError) {
@@ -467,16 +475,18 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
   const exportExcel = async () => {
     try {
       const entries = await getAllEntries();
-      if (!entries.length) return;
+      const register = buildCashbookRegister(entries, data?.balances || [], data?.accounts || []);
       const worksheet = XLSX.utils.aoa_to_sheet([
-        ["Cashbook Transaction Register"],
+        ["CASHBOOK UGX"],
         ["KURAX FOOD LOUNGE AND BISTRO"],
-        ["Period", `${dateRange.start} to ${dateRange.end}`],
+        ["Currency", "UGX"],
+        ["Date", `${dateRange.start} to ${dateRange.end}`],
         [],
-        ["Date", "Reference", "External Ref.", "Description", "Category", "Account", "Payment Method", "Debit (UGX)", "Credit (UGX)", "Running Balance (UGX)", "Status"],
-        ...transactionColumns(entries),
+        ["DEBIT", "", "", "", "CREDIT", "", "", ""],
+        ["DATE", "NARRATION", "BANK", "CASH", "DATE", "NARRATION", "BANK", "CASH"],
+        ...buildCashbookReportRows(register, data?.daily_opening_balances || [], dateRange.start),
       ]);
-      worksheet["!cols"] = [14, 22, 20, 36, 22, 28, 22, 18, 18, 22, 20].map((wch) => ({ wch }));
+      worksheet["!cols"] = [14, 38, 18, 18, 14, 38, 18, 18].map((wch) => ({ wch }));
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, "Cashbook");
       XLSX.writeFile(workbook, `cashbook_${dateRange.start}_${dateRange.end}.xlsx`);
@@ -487,34 +497,144 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
 
   const entries = data?.entries || [];
   const categoriesForForm = data?.categories || {};
+  const register = buildCashbookRegister(entries, data?.balances || [], cashAccounts);
+  const formatLedgerAmount = (value) => Number(value || 0).toLocaleString("en-UG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const reportDate = dateRange.start === dateRange.end
+    ? dateRange.start
+    : `${dateRange.start} - ${dateRange.end}`;
+  const renderEntrySide = (entry, side, rowIndex) => {
+    if (!entry) {
+      const noEntries = side === "debit"
+        ? register.debitEntries.length === 0
+        : register.creditEntries.length === 0;
+      return (
+        <td colSpan={4} key={`${side}-${rowIndex}-empty`} className="border border-blue-100 px-2 py-2 text-center text-xs text-gray-500">
+          {rowIndex === 0 && noEntries ? `No ${side} entries found.` : ""}
+        </td>
+      );
+    }
+
+    const isLegacyUnposted = entry.status === "Pending Approval";
+    const createdByActor = Number(entry.created_by_staff_id) === Number(capabilities.actor_id);
+    const rowBusy = rowActionId === entry.cashbook_id;
+    const canAllocateInvoice = entry.status === "Posted"
+      && entry.transaction_type === "Payment"
+      && entry.category === "Supplier Payment"
+      && !entry.purchase_receipt_id
+      && isPayableAccount(counterpartAccounts.find((account) => account.code === entry.counterpart_account_code))
+      && (capabilities.can_create || cashierMode);
+
+    return (
+      <React.Fragment key={`${side}-${entry.row_id}`}>
+        <td className="whitespace-nowrap border border-blue-100 px-2 py-2 text-xs text-gray-700">{entry.transaction_date?.slice(0, 10)}</td>
+        <td className="min-w-[220px] border border-blue-100 px-2 py-2 text-xs text-gray-800">
+          <div className="font-semibold">{entry.description}</div>
+          <div className="text-[11px] text-gray-500">
+            {entry.reference} · {entry.category} · {isLegacyUnposted ? "Unposted" : entry.status}
+            {entry.external_reference ? ` · Ref: ${entry.external_reference}` : ""}
+            {entry.purchase_reference ? ` · ${entry.purchase_reference}` : ""}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {canAllocateInvoice && (
+              <button
+                type="button"
+                disabled={rowBusy || cashierMode}
+                title={cashierMode ? "Cashier access is view-only for this action." : undefined}
+                onClick={() => {
+                  setAllocatingEntry(entry);
+                  setAllocationReceiptId("");
+                }}
+                className="font-bold text-amber-700 hover:text-amber-900 disabled:opacity-50"
+              >
+                Allocate invoice
+              </button>
+            )}
+            {isLegacyUnposted && (
+              (capabilities.can_edit && (createdByActor || capabilities.actor_role === "MANAGER" || capabilities.actor_role === "DIRECTOR"))
+              || cashierMode
+            ) && (
+              <button
+                type="button"
+                disabled={cashierMode}
+                title={cashierMode ? "Cashier access is view-only for this action." : undefined}
+                onClick={() => editTransaction(entry)}
+                className="font-bold text-gray-700 hover:text-black disabled:opacity-50"
+              >
+                Edit
+              </button>
+            )}
+            {["Posted", "Approved"].includes(entry.status) && capabilities.can_reverse && (
+              <button
+                type="button"
+                disabled={rowBusy || cashierMode}
+                title={cashierMode ? "Cashier access is view-only for this action." : undefined}
+                onClick={() => reverseTransaction(entry)}
+                className="inline-flex items-center gap-1 font-bold text-red-700 hover:text-red-900 disabled:opacity-50"
+              >
+                <RotateCcw size={11} /> Reverse
+              </button>
+            )}
+          </div>
+        </td>
+        <td className="whitespace-nowrap border border-blue-100 px-2 py-2 text-right text-xs text-gray-800">{entry.bank_amount ? formatLedgerAmount(entry.bank_amount) : ""}</td>
+        <td className="whitespace-nowrap border border-blue-100 px-2 py-2 text-right text-xs text-gray-800">{entry.cash_amount ? formatLedgerAmount(entry.cash_amount) : ""}</td>
+      </React.Fragment>
+    );
+  };
 
   return (
     <div className="space-y-5">
-      <header className="flex flex-wrap items-end justify-end gap-3">
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => startNewTransaction("Receipt")} disabled={!capabilities.can_create} className="inline-flex items-center gap-2 rounded-md bg-yellow-500 px-3 py-2 text-xs font-bold text-black hover:bg-yellow-600 disabled:opacity-50">
-            <Plus size={14} /> New receipt
-          </button>
-          <button type="button" onClick={() => startNewTransaction("Payment")} disabled={!capabilities.can_create} className="inline-flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-50">
-            <Plus size={14} /> New payment
-          </button>
+      <header className="rounded-lg border border-gray-200 bg-white p-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-[220px] flex-1">
+            <h3 className="text-sm font-bold uppercase text-blue-700">Cashbook UGX</h3>
+            <div className="mt-4 grid grid-cols-1 gap-2 border-b border-gray-200 pb-3 text-xs text-gray-700 sm:grid-cols-3">
+              <p><span className="font-bold">Office:</span> Kurax Food Lounge and Bistro</p>
+              <p><span className="font-bold">Currency:</span> UGX</p>
+              <p className="sm:text-right"><span className="font-bold">Date:</span> {reportDate}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={exportPDF} className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700">
+              <FileText size={14} /> Print Report
+            </button>
+            <button
+              type="button"
+              onClick={() => startNewTransaction("Receipt")}
+              disabled={!canPostCashbook}
+              className="inline-flex items-center gap-2 rounded-md bg-yellow-500 px-3 py-2 text-xs font-bold text-black hover:bg-yellow-600 disabled:opacity-50"
+            >
+              <Plus size={14} /> New receipt
+            </button>
+            <button
+              type="button"
+              onClick={() => startNewTransaction("Payment")}
+              disabled={!canPostCashbook}
+              className="inline-flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            >
+              <Plus size={14} /> New payment
+            </button>
+          </div>
         </div>
       </header>
 
       <section className="flex flex-wrap items-end gap-3 border-b border-gray-200 pb-4">
-        <label className="text-[10px] font-bold uppercase text-gray-500">From
+        <label className="text-xs font-bold uppercase text-gray-500">From
           <input type="date" value={dateRange.start} onChange={(event) => changeDateRange({ ...dateRange, start: event.target.value })} className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900" />
         </label>
-        <label className="text-[10px] font-bold uppercase text-gray-500">To
+        <label className="text-xs font-bold uppercase text-gray-500">To
           <input type="date" value={dateRange.end} onChange={(event) => changeDateRange({ ...dateRange, end: event.target.value })} className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900" />
         </label>
-        <label className="text-[10px] font-bold uppercase text-gray-500">Account
+        <label className="text-xs font-bold uppercase text-gray-500">Account
           <select value={accountCode} onChange={(event) => { setAccountCode(event.target.value); setPage(1); }} className="mt-1 block min-w-48 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900">
-            <option value="">All cash accounts</option>
+            <option value="">All cash and bank accounts</option>
             {cashAccounts.map((account) => <option key={account.code} value={account.code}>{account.name}</option>)}
           </select>
         </label>
-        <label className="text-[10px] font-bold uppercase text-gray-500">Search transactions
+        <label className="text-xs font-bold uppercase text-gray-500">Search transactions
           <span className="relative mt-1 block">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input type="search" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="Reference, description, category..." className="block w-64 max-w-full rounded-md border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm font-normal normal-case text-gray-900" />
@@ -533,7 +653,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
           <h4 className="font-bold text-gray-900">Allocate {formatUGX(allocatingEntry.credit)} supplier payment</h4>
           <p className="mt-1 text-xs text-gray-600">{allocatingEntry.reference} has already been posted to the General Ledger. Choose the invoice it paid to update its Accounts Payable balance.</p>
           <form onSubmit={allocateSupplierInvoice} className="mt-3 flex flex-wrap items-end gap-3">
-            <label className="min-w-[280px] flex-1 text-[10px] font-bold uppercase text-gray-500">
+            <label className="min-w-[280px] flex-1 text-xs font-bold uppercase text-gray-500">
               Open supplier invoice
               <select
                 required
@@ -558,34 +678,34 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
         </section>
       )}
 
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {[
-          ["Opening Balance", data?.summary?.opening_balance],
-          ["Total Money Received", data?.summary?.total_received],
-          ["Total Money Paid", data?.summary?.total_paid],
-          ["Closing Balance", data?.summary?.closing_balance],
-        ].map(([label, amount]) => (
-          <div key={label} className="border border-gray-200 bg-white p-4">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500">{label}</p>
-            <p className="mt-2 text-lg font-black text-gray-900">{formatUGX(amount)}</p>
-          </div>
-        ))}
-      </section>
-
       {form && (
-        <section className="border border-gray-200 bg-white p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cashbook-transaction-title"
+          aria-describedby="cashbook-transaction-description"
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            aria-label="Close transaction form"
+            disabled={saving}
+            onClick={() => setForm(null)}
+            className="absolute inset-0 bg-gray-950/60 backdrop-blur-sm disabled:cursor-wait"
+          />
+          <section className="relative z-10 max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-gray-200 bg-white p-4 shadow-2xl sm:p-6">
           <div className="mb-4 flex items-center justify-between gap-3 border-b border-gray-200 pb-3">
             <div>
-              <h4 className="font-bold text-gray-900">{form.id ? "Edit transaction" : `New cash ${form.transaction_type.toLowerCase()}`}</h4>
-              <p className="mt-1 text-xs text-gray-500">
+              <h4 id="cashbook-transaction-title" className="font-bold text-gray-900">{form.id ? "Edit transaction" : `New ${form.transaction_type.toLowerCase()}`}</h4>
+              <p id="cashbook-transaction-description" className="mt-1 text-xs text-gray-500">
                 {form.id ? "Changes are posted to the General Ledger when saved." : "This entry is posted to the General Ledger immediately."}
               </p>
             </div>
-            <button type="button" onClick={() => setForm(null)} className="rounded-md border border-gray-300 p-2 text-gray-600 hover:bg-gray-50" aria-label="Close transaction form"><X size={15} /></button>
+            <button type="button" onClick={() => setForm(null)} disabled={saving} className="rounded-md border border-gray-300 p-2 text-gray-600 hover:bg-gray-50 disabled:opacity-50" aria-label="Close transaction form"><X size={15} /></button>
           </div>
           <form onSubmit={submitTransaction} className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {!form.id && (
-              <label className="text-[10px] font-bold uppercase text-gray-500">Type
+              <label className="text-xs font-bold uppercase text-gray-500">Type
                 <select value={form.transaction_type} onChange={(event) => {
                   const type = event.target.value;
                   const category = categoriesForForm[type]?.[0] || "";
@@ -596,15 +716,15 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
                 </select>
               </label>
             )}
-            <label className="text-[10px] font-bold uppercase text-gray-500">Transaction date
+            <label className="text-xs font-bold uppercase text-gray-500">Transaction date
               <input required type="date" max={today} value={form.transaction_date} onChange={(event) => updateForm("transaction_date", event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
             </label>
-            <label className="text-[10px] font-bold uppercase text-gray-500">Category
+            <label className="text-xs font-bold uppercase text-gray-500">Category
               <select required value={form.category} onChange={(event) => setForm((current) => ({ ...current, category: event.target.value, counterpart_account_code: "", purchase_receipt_id: "" }))} className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900">
                 {transactionCategories.map((category) => <option key={category} value={category}>{category}</option>)}
               </select>
             </label>
-            <label className="text-[10px] font-bold uppercase text-gray-500">Cash account
+            <label className="text-xs font-bold uppercase text-gray-500">Cash / Bank account
               <select required value={form.cash_account_code} onChange={(event) => {
                 const account = cashAccounts.find((item) => item.code === event.target.value);
                 setForm((current) => ({
@@ -616,13 +736,13 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
                 {selectableCashAccounts.map((account) => <option key={account.code} value={account.code}>{account.name}</option>)}
               </select>
             </label>
-            <label className="text-[10px] font-bold uppercase text-gray-500">Category account
+            <label className="text-xs font-bold uppercase text-gray-500">Category account
               <select required value={form.counterpart_account_code} onChange={(event) => updateForm("counterpart_account_code", event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900">
                 {filteredCounterparts.map((account) => <option key={account.code} value={account.code}>{account.code} · {account.name}</option>)}
               </select>
             </label>
             {needsSupplierInvoice && (
-              <label className="text-[10px] font-bold uppercase text-gray-500">
+              <label className="text-xs font-bold uppercase text-gray-500">
                 Supplier invoice
                 <select
                   required
@@ -640,18 +760,18 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
                 {!data?.supplier_payables?.length && <span className="mt-1 block font-normal normal-case text-amber-700">No open supplier invoices are available to allocate.</span>}
               </label>
             )}
-            <label className="text-[10px] font-bold uppercase text-gray-500">Payment method
+            <label className="text-xs font-bold uppercase text-gray-500">Payment method
               <select required value={form.payment_method} onChange={(event) => updateForm("payment_method", event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900">
                 {paymentMethods.map((method) => <option key={method} value={method}>{method}</option>)}
               </select>
             </label>
-            <label className="text-[10px] font-bold uppercase text-gray-500">Amount (UGX)
+            <label className="text-xs font-bold uppercase text-gray-500">Amount (UGX)
               <input required type="number" min="0.01" max="9999999999.99" step="0.01" value={form.amount} onChange={(event) => updateForm("amount", event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
             </label>
-            <label className="text-[10px] font-bold uppercase text-gray-500">External reference
+            <label className="text-xs font-bold uppercase text-gray-500">External reference
               <input maxLength={100} value={form.external_reference} onChange={(event) => updateForm("external_reference", event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
             </label>
-            <label className="text-[10px] font-bold uppercase text-gray-500 sm:col-span-2">Description
+            <label className="text-xs font-bold uppercase text-gray-500 sm:col-span-2">Description
               <input required maxLength={500} value={form.description} onChange={(event) => updateForm("description", event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
             </label>
             {!filteredCounterparts.length && <p className="text-sm text-red-700 sm:col-span-2">No active Chart of Accounts entry is available for this category.</p>}
@@ -662,85 +782,108 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
               </button>
             </div>
           </form>
-        </section>
+          </section>
+        </div>
       )}
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3 border-b border-gray-200 pb-3">
           <div>
-            <h4 className="font-bold text-gray-900">Transaction Register</h4>
-            <p className="mt-1 text-xs text-gray-500">POS and Cashbook activity posted to the General Ledger.</p>
+            <h4 className="font-bold text-gray-900">Cashbook Register</h4>
+            <p className="mt-1 text-xs text-gray-500">
+              Opening balance is before the From date.
+              {!cashierMode && " Reversed entries and their reversal journals are excluded from this register; the journal audit trail is retained."}
+            </p>
           </div>
-          {!!entries.length && (
+          {data && (
             <div className="flex gap-2">
-              <button type="button" onClick={exportPDF} className="inline-flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50"><FileText size={14} /> PDF</button>
               <button type="button" onClick={exportExcel} className="inline-flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50"><FileSpreadsheet size={14} /> Excel</button>
             </div>
           )}
         </div>
-        <div className="overflow-x-auto border-b border-gray-200">
-          {loading ? <p className="py-10 text-center text-sm text-gray-500">Loading cashbook...</p> : entries.length ? (
-            <table className="w-full min-w-[1450px] border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-gray-300">
-                  {["Date", "Reference", "Description", "Category", "Account", "Payment Method", "Debit", "Credit", "Running Balance", "Status", "Actions"].map((column) => <th key={column} className="whitespace-nowrap px-3 py-3 text-xs font-bold text-gray-600">{column}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {entries.map((entry) => {
-                  const isLegacyUnposted = entry.status === "Pending Approval";
-                  const createdByActor = Number(entry.created_by_staff_id) === Number(capabilities.actor_id);
-                  const rowBusy = rowActionId === entry.cashbook_id;
-                  const canAllocateInvoice = entry.status === "Posted"
-                    && entry.transaction_type === "Payment"
-                    && entry.category === "Supplier Payment"
-                    && !entry.purchase_receipt_id
-                    && isPayableAccount(counterpartAccounts.find((account) => account.code === entry.counterpart_account_code))
-                    && capabilities.can_create;
+        <div className="overflow-x-auto rounded-lg border border-blue-100 bg-white p-2">
+          <table className="w-full min-w-[980px] border-collapse text-left text-sm">
+            <thead>
+              <tr className="bg-blue-50 text-center font-bold uppercase text-gray-700">
+                <th colSpan={4} className="border border-blue-200 px-2 py-2">Debit</th>
+                <th colSpan={4} className="border border-blue-200 px-2 py-2">Credit</th>
+              </tr>
+              <tr className="bg-blue-50/70 text-center font-semibold uppercase text-gray-600">
+                {["Date", "Narration", "Bank", "Cash", "Date", "Narration", "Bank", "Cash"].map((column, index) => (
+                  <th key={`${column}-${index}`} className="border border-blue-100 px-2 py-2">{column}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={8} className="border border-blue-100 py-8 text-center text-sm text-gray-500">Loading cashbook...</td></tr>
+              ) : (
+                register.rows.map((row) => {
+                  if (row.kind === "transaction") {
+                    return (
+                      <tr key={`transactions-${row.index}`} className="bg-white">
+                        {renderEntrySide(row.debit, "debit", row.index)}
+                        {renderEntrySide(row.credit, "credit", row.index)}
+                      </tr>
+                    );
+                  }
+                  if (row.kind === "opening") {
+                    return (
+                      <tr key={row.kind} className="bg-blue-50/70 font-semibold text-gray-700">
+                        <td className="border border-blue-100 px-2 py-2"></td>
+                        <td className="border border-blue-100 px-2 py-2 text-center">Opening Balance before {dateRange.start}</td>
+                        <td className="border border-blue-100 px-2 py-2 text-right">{formatLedgerAmount(row.debit.bank)}</td>
+                        <td className="border border-blue-100 px-2 py-2 text-right">{formatLedgerAmount(row.debit.cash)}</td>
+                        <td className="border border-blue-100 px-2 py-2"></td>
+                        <td className="border border-blue-100 px-2 py-2 text-center">{row.credit.bank || row.credit.cash ? `Opening Balance before ${dateRange.start}` : ""}</td>
+                        <td className="border border-blue-100 px-2 py-2 text-right">{formatLedgerAmount(row.credit.bank)}</td>
+                        <td className="border border-blue-100 px-2 py-2 text-right">{formatLedgerAmount(row.credit.cash)}</td>
+                      </tr>
+                    );
+                  }
+                  if (row.kind === "totals") {
+                    return (
+                      <tr key={row.kind} className="bg-blue-50/70 font-semibold text-gray-700">
+                        <td className="border border-blue-100 px-2 py-2"></td>
+                        <td className="border border-blue-100 px-2 py-2 text-center">Total</td>
+                        <td className="border border-blue-100 px-2 py-2 text-right">{formatLedgerAmount(row.debit.bank)}</td>
+                        <td className="border border-blue-100 px-2 py-2 text-right">{formatLedgerAmount(row.debit.cash)}</td>
+                        <td className="border border-blue-100 px-2 py-2"></td>
+                        <td className="border border-blue-100 px-2 py-2 text-center">Total</td>
+                        <td className="border border-blue-100 px-2 py-2 text-right">{formatLedgerAmount(row.credit.bank)}</td>
+                        <td className="border border-blue-100 px-2 py-2 text-right">{formatLedgerAmount(row.credit.cash)}</td>
+                      </tr>
+                    );
+                  }
+                  if (row.kind === "closing") {
+                    return (
+                      <tr key={row.kind} className="bg-blue-50 font-bold text-blue-900">
+                        <td colSpan={2} className="border border-blue-200 px-2 py-2"></td>
+                        <td className="border border-blue-200 px-2 py-2 text-right">{formatLedgerAmount(row.debit.bank)}</td>
+                        <td className="border border-blue-200 px-2 py-2 text-right">{formatLedgerAmount(row.debit.cash)}</td>
+                        <td className="border border-blue-200 px-2 py-2"></td>
+                        <td className="border border-blue-200 px-2 py-2 text-center uppercase">Closing Balance</td>
+                        <td className="border border-blue-200 px-2 py-2 text-right">{formatLedgerAmount(row.credit.bank)}</td>
+                        <td className="border border-blue-200 px-2 py-2 text-right">{formatLedgerAmount(row.credit.cash)}</td>
+                      </tr>
+                    );
+                  }
                   return (
-                    <tr key={entry.row_id} className="border-b border-gray-100 hover:bg-gray-50">
-                      <td className="whitespace-nowrap px-3 py-3 text-gray-800">{entry.transaction_date?.slice(0, 10)}</td>
-                      <td className="whitespace-nowrap px-3 py-3 font-semibold text-gray-800">{entry.reference}{entry.external_reference ? <span className="block text-[10px] font-normal text-gray-500">Ref: {entry.external_reference}</span> : null}</td>
-                      <td className="max-w-[280px] px-3 py-3 text-gray-800">{entry.description}</td>
-                      <td className="whitespace-nowrap px-3 py-3 text-gray-800">{entry.category}</td>
-                      <td className="whitespace-nowrap px-3 py-3 text-gray-800">{entry.account_name}</td>
-                      <td className="whitespace-nowrap px-3 py-3 text-gray-800">{entry.payment_method}</td>
-                      <td className="whitespace-nowrap px-3 py-3 text-gray-800">{Number(entry.debit) ? formatUGX(entry.debit) : "-"}</td>
-                      <td className="whitespace-nowrap px-3 py-3 text-gray-800">{Number(entry.credit) ? formatUGX(entry.credit) : "-"}</td>
-                      <td className="whitespace-nowrap px-3 py-3 font-semibold text-gray-800">{formatUGX(entry.running_balance)}</td>
-                      <td className="whitespace-nowrap px-3 py-3 text-gray-800">{isLegacyUnposted ? "Unposted" : entry.status}</td>
-                      <td className="whitespace-nowrap px-3 py-3">
-                        <div className="flex items-center gap-2">
-                          {entry.purchase_reference && <span className="text-xs text-gray-600">{entry.purchase_reference}</span>}
-                          {canAllocateInvoice && (
-                            <button
-                              type="button"
-                              disabled={rowBusy}
-                              onClick={() => {
-                                setAllocatingEntry(entry);
-                                setAllocationReceiptId("");
-                              }}
-                              className="text-xs font-bold text-amber-700 hover:text-amber-900 disabled:opacity-50"
-                            >
-                              Allocate invoice
-                            </button>
-                          )}
-                          {isLegacyUnposted && capabilities.can_edit && (createdByActor || capabilities.actor_role === "MANAGER" || capabilities.actor_role === "DIRECTOR") && (
-                            <button type="button" onClick={() => editTransaction(entry)} className="text-xs font-bold text-gray-700 hover:text-black">Edit</button>
-                          )}
-                          {["Posted", "Approved"].includes(entry.status) && capabilities.can_reverse && (
-                            <button type="button" disabled={rowBusy} onClick={() => reverseTransaction(entry)} className="inline-flex items-center gap-1 text-xs font-bold text-red-700 hover:text-red-900 disabled:opacity-50"><RotateCcw size={13} /> Reverse</button>
-                          )}
-                        </div>
-                      </td>
+                    <tr key={row.kind} className="bg-blue-100/70 font-black text-gray-800">
+                      <td className="border border-blue-200 px-2 py-2"></td>
+                      <td className="border border-blue-200 px-2 py-2 text-center uppercase">Grand Total</td>
+                      <td className="border border-blue-200 px-2 py-2 text-right">{formatLedgerAmount(row.debit.bank)}</td>
+                      <td className="border border-blue-200 px-2 py-2 text-right">{formatLedgerAmount(row.debit.cash)}</td>
+                      <td className="border border-blue-200 px-2 py-2"></td>
+                      <td className="border border-blue-200 px-2 py-2 text-center uppercase">Grand Total</td>
+                      <td className="border border-blue-200 px-2 py-2 text-right">{formatLedgerAmount(row.credit.bank)}</td>
+                      <td className="border border-blue-200 px-2 py-2 text-right">{formatLedgerAmount(row.credit.cash)}</td>
                     </tr>
                   );
-                })}
-              </tbody>
-            </table>
-          ) : !error ? (
-            <p className="py-10 text-center text-sm text-gray-500">No cashbook transactions for this selection.</p>
-          ) : null}
+                })
+              )}
+            </tbody>
+          </table>
           {data?.pagination && (
             <Pagination
               page={page}
@@ -756,33 +899,36 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
       <section className="space-y-4 border-t border-gray-200 pt-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h4 className="font-bold text-gray-900">Daily Cash Reconciliation</h4>
-            <p className="mt-1 text-xs text-gray-500">Compare the ledger balance with the physical or provider-statement balance.</p>
+            <h4 className="font-bold text-gray-900">Daily Cash / Bank Reconciliation</h4>
+            <p className="mt-1 text-xs text-gray-500">Compare the ledger balance with the physical cash or bank balance counted.</p>
           </div>
-          <label className="text-[10px] font-bold uppercase text-gray-500">Reconciliation date
+          <label className="text-xs font-bold uppercase text-gray-500">Reconciliation date
             <input type="date" max={today} value={reconciliationDate} onChange={(event) => setReconciliationDate(event.target.value)} className="mt-1 block rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
           </label>
         </div>
-        {capabilities.can_reconcile && (
-          <form onSubmit={saveReconciliation} className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            <label className="text-[10px] font-bold uppercase text-gray-500">Account
-              <select required value={reconciliationAccount} onChange={(event) => { setReconciliationAccount(event.target.value); setCountedBalance(""); }} className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900">
+        {(capabilities.can_reconcile || cashierMode) && (
+          <form
+            onSubmit={cashierMode ? (event) => event.preventDefault() : saveReconciliation}
+            className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-5"
+          >
+            <label className="text-xs font-bold uppercase text-gray-500">Account
+              <select required value={reconciliationAccount} disabled={cashierMode} onChange={(event) => { setReconciliationAccount(event.target.value); setCountedBalance(""); }} className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900 disabled:opacity-60">
                 <option value="">Select account</option>
                 {(reconciliationData?.accounts || []).map((account) => <option key={account.code} value={account.code}>{account.name}</option>)}
               </select>
             </label>
-            <div className="text-[10px] font-bold uppercase text-gray-500">Expected balance
+            <div className="text-xs font-bold uppercase text-gray-500">Expected balance
               <p className="mt-1 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm font-semibold normal-case text-gray-800">{formatUGX(selectedReconciliation?.expected_balance)}</p>
             </div>
-            <label className="text-[10px] font-bold uppercase text-gray-500">Counted balance
-              <input required type="number" min="0" max="9999999999.99" step="0.01" value={countedBalance} onChange={(event) => setCountedBalance(event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
+            <label className="text-xs font-bold uppercase text-gray-500">Counted balance
+              <input required type="number" min="0" max="9999999999.99" step="0.01" value={countedBalance} disabled={cashierMode} onChange={(event) => setCountedBalance(event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900 disabled:opacity-60" />
             </label>
-            <label className="text-[10px] font-bold uppercase text-gray-500">Note
-              <input maxLength={1000} value={reconciliationNote} onChange={(event) => setReconciliationNote(event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
+            <label className="text-xs font-bold uppercase text-gray-500">Note
+              <input maxLength={1000} value={reconciliationNote} disabled={cashierMode} onChange={(event) => setReconciliationNote(event.target.value)} className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900 disabled:opacity-60" />
             </label>
             <div className="flex flex-wrap items-center justify-between gap-2">
               {calculatedDiscrepancy !== null && <span className={`text-xs font-bold ${calculatedDiscrepancy === 0 ? "text-green-700" : "text-red-700"}`}>Difference: {formatUGX(calculatedDiscrepancy)}</span>}
-              <button type="submit" disabled={savingReconciliation || !selectedReconciliation || countedBalance === ""} className="rounded-md bg-yellow-500 px-4 py-2 text-sm font-bold text-black disabled:opacity-50">{savingReconciliation ? "Saving..." : "Save count"}</button>
+              <button type="submit" disabled={cashierMode || savingReconciliation || !selectedReconciliation || countedBalance === ""} title={cashierMode ? "Cashier access is view-only for this action." : undefined} className="rounded-md bg-yellow-500 px-4 py-2 text-sm font-bold text-black disabled:opacity-50">{savingReconciliation ? "Saving..." : "Save count"}</button>
             </div>
           </form>
         )}
@@ -811,7 +957,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange }) {
             <h4 className="font-bold text-gray-900">Cashbook Audit Trail</h4>
             <p className="mt-1 text-xs text-gray-500">Transaction creation, edits, decisions, reversals and reconciliation changes.</p>
           </div>
-          <label className="text-[10px] font-bold uppercase text-gray-500">Search audit activity
+          <label className="text-xs font-bold uppercase text-gray-500">Search audit activity
             <input type="search" value={auditSearchInput} onChange={(event) => setAuditSearchInput(event.target.value)} placeholder="Actor, action, reference..." className="mt-1 block w-64 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
           </label>
         </div>

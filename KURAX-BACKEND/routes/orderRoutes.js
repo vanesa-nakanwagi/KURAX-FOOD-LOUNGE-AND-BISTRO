@@ -528,6 +528,8 @@ router.get('/void-requests', authenticateVoidReviewer, async (req, res) => {
 // GET /api/orders/void-requests/history - Fetch resolved voids for today
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/void-requests/history', authenticateVoidReviewer, async (req, res) => {
+  const businessDate = req.businessDate
+    || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
   try {
     const result = await pool.query(
       `SELECT vr.*, 
@@ -535,9 +537,13 @@ router.get('/void-requests/history', authenticateVoidReviewer, async (req, res) 
               o.staff_name as waiter_name
        FROM void_requests vr
        LEFT JOIN orders o ON vr.order_id = o.id
-       WHERE DATE(vr.created_at AT TIME ZONE 'Africa/Nairobi') = CURRENT_DATE
+       WHERE COALESCE(
+               o.business_date,
+               (COALESCE(o.timestamp, o.created_at, vr.created_at) AT TIME ZONE 'Africa/Kampala')::date
+             ) = $1::date
          AND vr.status IN ('Approved', 'Rejected', 'Expired')
-       ORDER BY vr.resolved_at DESC`
+       ORDER BY vr.resolved_at DESC`,
+      [businessDate]
     );
     res.json(result.rows);
   } catch (err) {

@@ -23,14 +23,16 @@ test('normalizes split payments and computes a fully paid purchase', () => {
   const purchase = normalizeAccountantPurchaseInput(purchaseInput({
     payments: [
       { payment_method: 'Cash', amount: 30000 },
-      { payment_method: 'MTN Mobile Money', amount: 40000 },
-      { payment_method: 'Airtel Money', amount: 30000 },
+      { payment_method: 'MTN Mobile Money', amount: 20000 },
+      { payment_method: 'Airtel Money', amount: 20000 },
+      { payment_method: 'Bank Transfer', amount: 15000 },
+      { payment_method: 'Card', amount: 15000 },
     ],
   }));
 
   assert.equal(purchase.amount_paid_cents, 10000000);
   assert.equal(purchase.outstanding_cents, 0);
-  assert.deepEqual(purchase.payments.map((payment) => payment.cash_account_code), ['1001', '1006', '1007']);
+  assert.deepEqual(purchase.payments.map((payment) => payment.cash_account_code), ['1001', '1006', '1007', '1002', '1002']);
   assert.equal(accountantPurchasePaymentStatus(100000, 100000), 'Paid');
 });
 

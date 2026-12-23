@@ -1009,6 +1009,9 @@ export default function AccountantDashboard() {
     card:            Number(src.total_card)            || 0,
     mtn:             Number(src.total_mtn)             || 0,
     airtel:          Number(src.total_airtel)          || 0,
+    bank_card_available: Number(src.bank_card_available_balance) || 0,
+    mtn_available:   Number(src.mtn_available_balance) || 0,
+    airtel_available: Number(src.airtel_available_balance) || 0,
     gross:           Number(src.total_gross)           || 0,
     orders:          Number(src.order_count)           || 0,
     settled_credits: Number(src.total_settled_credits) || 0,
@@ -1036,7 +1039,11 @@ export default function AccountantDashboard() {
     : creditsLedger;
 
   const pettyExpenses    = Number(pettyCashToday.total_out) || 0;
-  const systemCash       = Number(src.cash_on_counter ?? (sys.cash - pettyExpenses));
+  const systemCash       = Number(
+    src.cash_on_counter_today
+      ?? pettyCashToday.cash_on_counter_today
+      ?? (sys.cash - pettyExpenses)
+  );
   const varCash          = physCash - systemCash;
   const varMTN           = physMomoMTN    - sys.mtn;
   const varAirtel        = physMomoAirtel - sys.airtel;
@@ -1296,7 +1303,10 @@ export default function AccountantDashboard() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <StatCard icon={<Banknote size={18} />} label="CASH REVENUE"  value={sys.cash}   color="text-emerald-400" gradient="from-emerald-950/40 to-emerald-900/20" />
                 <StatCard icon={<CreditCard size={18} />} label="CARD PAYMENTS" value={sys.card}   color="text-blue-400"    gradient="from-blue-950/40 to-blue-900/20" />
-                <StatCard icon={<Smartphone size={18} />} label="MOBILE MONEY" value={totalMobileMoney} color="text-yellow-400" gradient="from-yellow-950/40 to-yellow-900/20" />
+                <StatCard icon={<Smartphone size={18} />} label="MOBILE MONEY COLLECTED" value={totalMobileMoney} color="text-yellow-400" gradient="from-yellow-950/40 to-yellow-900/20" />
+                <StatCard icon={<CreditCard size={18} />} label="BANK / CARD AVAILABLE BALANCE" value={sys.bank_card_available} color="text-blue-400" gradient="from-blue-950/40 to-blue-900/20" />
+                <StatCard icon={<Smartphone size={18} />} label="MTN AVAILABLE BALANCE" value={sys.mtn_available} color="text-yellow-400" gradient="from-yellow-950/40 to-yellow-900/20" />
+                <StatCard icon={<Smartphone size={18} />} label="AIRTEL AVAILABLE BALANCE" value={sys.airtel_available} color="text-red-400" gradient="from-red-950/40 to-red-900/20" />
                 <StatCard icon={<Receipt size={18} />}    label="TOTAL ORDERS" value={sys.orders} color="text-purple-400"  gradient="from-purple-950/40 to-purple-900/20" />
               </div>
 

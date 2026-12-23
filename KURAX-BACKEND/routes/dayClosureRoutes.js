@@ -5,6 +5,7 @@ import { getCounterCash } from '../helpers/pettyCash.js';
 import logActivity from '../utils/logsActivity.js';
 import { hasValidRetrospectiveCounts } from '../helpers/dayClosureValidation.js';
 import { getLiveBusinessDate, getNextBusinessDate } from '../helpers/businessDateFormat.js';
+import { summarizePostedCashbookTransactions } from '../helpers/dayClosureAccountability.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
@@ -54,6 +55,49 @@ async function requireAccountant(req, res, next) {
   }
 }
 
+router.get('/accountability', requireAccountant, async (req, res) => {
+  const businessDate = String(req.query.date || req.businessDate || kampalaDate());
+  const parsedDate = new Date(`${businessDate}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)
+    || !Number.isFinite(parsedDate.getTime())
+    || parsedDate.toISOString().slice(0, 10) !== businessDate) {
+    return res.status(400).json({ error: 'A valid business date is required.' });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT cb.id, cb.transaction_date::text AS transaction_date,
+              cb.transaction_type, cb.category, cb.description, cb.amount,
+              cb.payment_method, cb.reference_number, cb.status,
+              coa.code AS cash_account_code, coa.name AS cash_account_name,
+              coa.account_type AS cash_account_type
+       FROM public.cashbook_transactions cb
+       JOIN public.journal_entries je ON je.id = cb.journal_entry_id
+       JOIN public.chart_of_accounts coa ON coa.code = cb.cash_account_code
+       WHERE cb.transaction_date = $1::date
+         AND cb.status IN ('Posted', 'Approved')
+         AND je.system_type = 'MAIN'
+         AND je.status = 'Posted'
+         AND je.reversal_of IS NULL
+       ORDER BY cb.transaction_date, cb.id`,
+      [businessDate]
+    );
+    const transactions = result.rows.map((transaction) => ({
+      ...transaction,
+      amount: Number(transaction.amount) || 0,
+    }));
+
+    res.json({
+      business_date: businessDate,
+      posted_cashbook_transactions: transactions,
+      cashbook_accountability: summarizePostedCashbookTransactions(transactions),
+    });
+  } catch (error) {
+    console.error('Day-close accountability fetch failed:', error.message);
+    res.status(500).json({ error: 'Could not load day-close transaction accountability.' });
+  }
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. CLOSE DAY - Archive all data and reset for fresh start
 // ─────────────────────────────────────────────────────────────────────────────
@@ -101,59 +145,32 @@ router.post('/close-day', requireAccountant, async (req, res) => {
     }
 
     const orderBusinessDate = "COALESCE(o.business_date, (o.date AT TIME ZONE 'Africa/Kampala')::date, (COALESCE(o.created_at, o.timestamp) AT TIME ZONE 'Africa/Kampala')::date)";
+    const openOrderCondition = `(
+      LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
+      OR (
+        LOWER(COALESCE(o.status, '')) <> 'closed'
+        AND EXISTS (
+          SELECT 1 FROM public.credits c
+          WHERE c.order_id = o.id AND c.status <> 'FullySettled'
+        )
+      )
+    )`;
+    const activeTableOrderCondition = `
+      LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
+      AND COALESCE(o.shift_cleared, false) = false
+      AND (o.payment_method IS NULL OR o.payment_method = '')
+    `;
     const openWorkResult = await client.query(`
       SELECT
         (
-          SELECT CASE WHEN $2::boolean THEN
-            (
-              SELECT COUNT(DISTINCT UPPER(TRIM(o.table_name)))
-              FROM public.orders o
-              WHERE ${orderBusinessDate} = $1::date
-                AND o.table_name IS NOT NULL
-                AND UPPER(TRIM(o.table_name)) <> 'WALK-IN'
-                AND COALESCE(o.day_cleared, false) = false
-                AND COALESCE(o.is_archived, false) = false
-                AND (
-                  LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
-                  OR (
-                    LOWER(COALESCE(o.status, '')) <> 'closed'
-                    AND EXISTS (
-                      SELECT 1 FROM public.credits c
-                      WHERE c.order_id = o.id AND c.status <> 'FullySettled'
-                    )
-                  )
-                )
-            )
-          ELSE
-            (
-              SELECT COUNT(*)
-              FROM public.tables t
-              WHERE LOWER(COALESCE(t.status, '')) = 'occupied'
-                AND (
-                  NOT EXISTS (
-                    SELECT 1 FROM public.orders o
-                    WHERE UPPER(o.table_name) = UPPER(t.name)
-                  )
-                  OR EXISTS (
-                  SELECT 1 FROM public.orders o
-                  WHERE UPPER(o.table_name) = UPPER(t.name)
-                    AND ${orderBusinessDate} = $1::date
-                    AND COALESCE(o.day_cleared, false) = false
-                    AND COALESCE(o.is_archived, false) = false
-                    AND (
-                      LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
-                      OR (
-                        LOWER(COALESCE(o.status, '')) <> 'closed'
-                        AND EXISTS (
-                          SELECT 1 FROM public.credits c
-                          WHERE c.order_id = o.id AND c.status <> 'FullySettled'
-                        )
-                      )
-                      )
-                    )
-                )
-            )
-          END
+          SELECT COUNT(DISTINCT UPPER(TRIM(o.table_name)))
+          FROM public.orders o
+          WHERE ${orderBusinessDate} = $1::date
+            AND o.table_name IS NOT NULL
+            AND UPPER(TRIM(o.table_name)) <> 'WALK-IN'
+            AND COALESCE(o.day_cleared, false) = false
+            AND COALESCE(o.is_archived, false) = false
+            AND ${activeTableOrderCondition}
         ) AS open_table_count,
         (
           SELECT COUNT(*)
@@ -161,37 +178,38 @@ router.post('/close-day', requireAccountant, async (req, res) => {
           WHERE ${orderBusinessDate} = $1::date
             AND COALESCE(o.day_cleared, false) = false
             AND COALESCE(o.is_archived, false) = false
-            AND (
-              LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
-              OR (
-                LOWER(COALESCE(o.status, '')) <> 'closed'
-                AND EXISTS (
-                SELECT 1
-                FROM public.credits c
-                WHERE c.order_id = o.id
-                  AND c.status <> 'FullySettled'
-                )
-              )
-            )
+            AND ${openOrderCondition}
         ) AS open_order_count,
         (
           SELECT COUNT(*)
           FROM (
-            SELECT id FROM public.kitchen_tickets
-            WHERE status IN ('Pending', 'Preparing', 'Ready')
-              AND COALESCE(cleared_by_kitchen, false) = false
-              AND cleared_at IS NULL
-              AND ticket_date = $1::date
+            SELECT t.id FROM public.kitchen_tickets t
+            JOIN public.orders o ON o.id = t.order_id
+            WHERE t.status IN ('Pending', 'Preparing', 'Ready')
+              AND COALESCE(t.cleared_by_kitchen, false) = false
+              AND t.cleared_at IS NULL
+              AND t.ticket_date = $1::date
+              AND COALESCE(o.day_cleared, false) = false
+              AND COALESCE(o.shift_cleared, false) = false
+              AND COALESCE(o.is_archived, false) = false
             UNION ALL
-            SELECT id FROM public.barman_tickets
-            WHERE status IN ('Pending', 'Preparing', 'Ready')
-              AND cleared_at IS NULL
-              AND ticket_date = $1::date
+            SELECT t.id FROM public.barman_tickets t
+            JOIN public.orders o ON o.id = t.order_id
+            WHERE t.status IN ('Pending', 'Preparing', 'Ready')
+              AND t.cleared_at IS NULL
+              AND t.ticket_date = $1::date
+              AND COALESCE(o.day_cleared, false) = false
+              AND COALESCE(o.shift_cleared, false) = false
+              AND COALESCE(o.is_archived, false) = false
             UNION ALL
-            SELECT id FROM public.barista_tickets
-            WHERE status IN ('Pending', 'Preparing', 'Ready')
-              AND cleared_at IS NULL
-              AND ticket_date = $1::date
+            SELECT t.id FROM public.barista_tickets t
+            JOIN public.orders o ON o.id = t.order_id
+            WHERE t.status IN ('Pending', 'Preparing', 'Ready')
+              AND t.cleared_at IS NULL
+              AND t.ticket_date = $1::date
+              AND COALESCE(o.day_cleared, false) = false
+              AND COALESCE(o.shift_cleared, false) = false
+              AND COALESCE(o.is_archived, false) = false
           ) AS station_tickets
         ) AS open_station_ticket_count,
         (
@@ -206,7 +224,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
               )
             )
         ) AS open_cashier_count
-    `, [closingDate, isHistoricalClose]);
+    `, [closingDate]);
     const openTableCount = Number(openWorkResult.rows[0].open_table_count) || 0;
     const openOrderCount = Number(openWorkResult.rows[0].open_order_count) || 0;
     const openStationTicketCount = Number(openWorkResult.rows[0].open_station_ticket_count) || 0;
@@ -222,27 +240,31 @@ router.post('/close-day', requireAccountant, async (req, res) => {
       });
     }
 
-    // Archive daily summary into day_closings
+    const { cashOnCounterToday } = await getCounterCash(client, closingDate);
+
+    // Archive daily summary and the day's counter cash separately.
     const archiveResult = await client.query(`
       INSERT INTO day_closings (
-        closing_date, recorded_by, gross, cash, mtn, airtel, card, credit, order_count, 
+        closing_date, recorded_by, gross, cash, cash_on_counter, mtn, airtel, card, credit, order_count,
         final_cash, final_card, final_mtn, final_airtel, final_gross, notes, closed_at
       )
       VALUES (
         $1, $2,
         COALESCE((SELECT total_gross FROM daily_summary WHERE summary_date = $1), 0),
         COALESCE((SELECT total_cash FROM daily_summary WHERE summary_date = $1), 0),
+        $3,
         COALESCE((SELECT total_mtn FROM daily_summary WHERE summary_date = $1), 0),
         COALESCE((SELECT total_airtel FROM daily_summary WHERE summary_date = $1), 0),
         COALESCE((SELECT total_card FROM daily_summary WHERE summary_date = $1), 0),
         COALESCE((SELECT total_credit FROM daily_summary WHERE summary_date = $1), 0),
         COALESCE((SELECT order_count FROM daily_summary WHERE summary_date = $1), 0),
-        $3, $4, $5, $6, $7, $8, NOW()
+        $4, $5, $6, $7, $8, $9, NOW()
       )
       ON CONFLICT (closing_date) DO UPDATE SET
         recorded_by = EXCLUDED.recorded_by,
         gross = EXCLUDED.gross,
         cash = EXCLUDED.cash,
+        cash_on_counter = EXCLUDED.cash_on_counter,
         mtn = EXCLUDED.mtn,
         airtel = EXCLUDED.airtel,
         card = EXCLUDED.card,
@@ -256,7 +278,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
         notes = EXCLUDED.notes,
         closed_at = NOW()
       RETURNING *
-    `, [closingDate, actor, final_cash ?? 0, final_card ?? 0, final_mtn ?? 0, final_airtel ?? 0, final_gross ?? 0, notes || '']);
+    `, [closingDate, actor, cashOnCounterToday, final_cash ?? 0, final_card ?? 0, final_mtn ?? 0, final_airtel ?? 0, final_gross ?? 0, notes || '']);
 
     if (isHistoricalClose) {
       await client.query(`
@@ -343,18 +365,15 @@ router.post('/close-day', requireAccountant, async (req, res) => {
       + baristaTicketsResult.rowCount
       + barmanTicketsResult.rowCount;
 
-    let clearedShishaOrdersCount = 0;
-    if (!isHistoricalClose) {
-      const shishaOrdersResult = await client.query(`
-        UPDATE public.shisha_orders
-        SET day_cleared = true,
-            updated_at = NOW()
-        WHERE day_cleared = false
-          AND DATE(created_at AT TIME ZONE 'Africa/Kampala') <= $1
-        RETURNING id
-      `, [closingDate]);
-      clearedShishaOrdersCount = shishaOrdersResult.rowCount;
-    }
+    const shishaOrdersResult = await client.query(`
+      UPDATE public.shisha_orders
+      SET day_cleared = true,
+          updated_at = NOW()
+      WHERE day_cleared = false
+        AND business_date = $1::date
+      RETURNING id
+    `, [closingDate]);
+    const clearedShishaOrdersCount = shishaOrdersResult.rowCount;
 
     // Clear cashier queue (shift cleared)
     await client.query(`
@@ -367,12 +386,27 @@ router.post('/close-day', requireAccountant, async (req, res) => {
 
     if (!isHistoricalClose) {
       await client.query(`
-        UPDATE void_requests
+        UPDATE void_requests AS vr
         SET status = 'Expired',
             resolved_by = $1,
             resolved_at = NOW()
-        WHERE status = 'Pending'
-          AND DATE(created_at AT TIME ZONE 'Africa/Kampala') <= $2
+        WHERE vr.status = 'Pending'
+          AND (
+            EXISTS (
+              SELECT 1
+              FROM public.orders o
+              WHERE o.id = vr.order_id
+                AND COALESCE(
+                  o.business_date,
+                  (o.date AT TIME ZONE 'Africa/Kampala')::date,
+                  (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date
+                ) = $2::date
+            )
+            OR (
+              NOT EXISTS (SELECT 1 FROM public.orders o WHERE o.id = vr.order_id)
+              AND (vr.created_at AT TIME ZONE 'Africa/Kampala')::date <= $2::date
+            )
+          )
       `, [actor, closingDate]);
 
       // Only a live close may reset the live table state.
@@ -490,7 +524,7 @@ router.get('/closing-history', async (req, res) => {
     let query = `
       SELECT 
         id, closing_date, recorded_by,
-        gross, cash, mtn, airtel, card, credit, order_count,
+        gross, cash, cash_on_counter, mtn, airtel, card, credit, order_count,
         final_cash, final_card, final_mtn, final_airtel, final_gross,
         notes, closed_at
       FROM day_closings
@@ -661,7 +695,8 @@ router.post('/reopen-day', async (req, res) => {
         SET day_cleared = false,
             is_archived = false,
             updated_at = NOW()
-        WHERE DATE(timestamp AT TIME ZONE 'Africa/Nairobi') = $1
+        WHERE COALESCE(business_date, (date AT TIME ZONE 'Africa/Kampala')::date,
+                       (timestamp AT TIME ZONE 'Africa/Kampala')::date) = $1::date
           AND day_cleared = true
       `, [targetDate]);
       
@@ -699,7 +734,7 @@ router.post('/reopen-day', async (req, res) => {
         UPDATE public.shisha_orders
         SET day_cleared = false,
             updated_at = NOW()
-        WHERE DATE(created_at AT TIME ZONE 'Africa/Kampala') = $1
+        WHERE business_date = $1::date
           AND day_cleared = true
       `, [targetDate]);
       
@@ -707,7 +742,7 @@ router.post('/reopen-day', async (req, res) => {
         UPDATE cashier_queue
         SET shift_cleared = false,
             updated_at = NOW()
-        WHERE DATE(created_at AT TIME ZONE 'Africa/Nairobi') = $1
+        WHERE COALESCE(business_date, (created_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date
           AND shift_cleared = true
       `, [targetDate]);
       
@@ -864,7 +899,8 @@ router.post('/start-new-day', async (req, res) => {
         SET day_cleared = false,
             is_archived = false,
             updated_at = NOW()
-        WHERE DATE(timestamp AT TIME ZONE 'Africa/Nairobi') = $1
+        WHERE COALESCE(business_date, (date AT TIME ZONE 'Africa/Kampala')::date,
+                       (timestamp AT TIME ZONE 'Africa/Kampala')::date) = $1::date
       `, [targetDate]);
       
       await client.query(`

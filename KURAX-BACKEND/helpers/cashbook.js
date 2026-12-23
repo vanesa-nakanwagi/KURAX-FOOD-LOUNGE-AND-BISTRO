@@ -26,6 +26,11 @@ export function isCashbookCashAccount(account) {
     && CASHBOOK_ACCOUNT_TYPES.has(String(account.account_type || '').trim().toLowerCase());
 }
 
+export function isCashbookCashOrBankAccount(account) {
+  return isCashbookCashAccount(account)
+    && ['cash', 'bank', 'bank account'].includes(String(account.account_type || '').trim().toLowerCase());
+}
+
 function assertValidDate(value, label) {
   const date = String(value || '').trim();
   const parsed = new Date(`${date}T00:00:00.000Z`);
@@ -176,13 +181,16 @@ function todayInKampala() {
   }).format(new Date());
 }
 
-async function validateAccounts(transaction) {
+async function validateAccounts(transaction, { cashbookOnly = false } = {}) {
   const [cashAccount, counterpartAccount] = await Promise.all([
     getAccountByCode(transaction.cash_account_code),
     getAccountByCode(transaction.counterpart_account_code),
   ]);
-  if (!isCashbookCashAccount(cashAccount)) {
-    throw Object.assign(new Error('Choose an active cash, bank, mobile money, or clearing account.'), { statusCode: 400 });
+  if (cashbookOnly ? !isCashbookCashOrBankAccount(cashAccount) : !isCashbookCashAccount(cashAccount)) {
+    const message = cashbookOnly
+      ? 'Choose an active cash or bank account.'
+      : 'Choose an active cash, bank, mobile money, or clearing account.';
+    throw Object.assign(new Error(message), { statusCode: 400 });
   }
   validateCashbookCounterpart(transaction.category, transaction.transaction_type, counterpartAccount);
   return { cashAccount, counterpartAccount };
@@ -201,7 +209,17 @@ async function applyPurchaseReceiptPayment(queryable, transaction) {
             pr.receipt_number, supplier.name AS supplier_name
      FROM public.purchase_receipts pr
      LEFT JOIN public.suppliers supplier ON supplier.id = pr.supplier_id
-     LEFT JOIN public.journal_entries purchase_entry ON purchase_entry.reference = 'INV-PUR-' || pr.id::text
+     LEFT JOIN LATERAL (
+       SELECT je.id, je.status
+       FROM public.journal_entries je
+       WHERE je.reversal_of IS NULL
+         AND (
+           (pr.purchase_type = 'ACCOUNTING' AND je.source_transaction = 'ACCOUNTANT-PUR-' || pr.id::text)
+           OR (pr.purchase_type = 'INVENTORY' AND je.source_transaction = 'PUR-' || pr.id::text)
+         )
+       ORDER BY je.id DESC
+       LIMIT 1
+     ) purchase_entry ON true
      WHERE pr.id = $1 AND pr.total_amount > 0
        AND purchase_entry.status IS DISTINCT FROM 'Reversed'
        AND (
@@ -329,14 +347,44 @@ async function writeAudit(queryable, entityType, entityId, action, actor, detail
 }
 
 function accountTypeFilter(alias = 'coa') {
-  return `LOWER(COALESCE(${alias}.account_type, '')) IN ('cash', 'bank', 'bank account', 'mobile money', 'clearing')`;
+  return `LOWER(COALESCE(${alias}.account_type, '')) IN ('cash', 'bank', 'bank account')`;
+}
+
+export function buildDailyCashbookOpeningBalances(balances, movements, startDate, endDate) {
+  const movementsByDate = new Map();
+  for (const movement of movements) {
+    const date = String(movement.transaction_date).slice(0, 10);
+    if (!movementsByDate.has(date)) movementsByDate.set(date, []);
+    movementsByDate.get(date).push(movement);
+  }
+  const runningBalances = new Map(
+    balances.map((balance) => [String(balance.code), Number(balance.opening_balance) || 0])
+  );
+  const dailyOpeningBalances = [];
+  const firstDay = new Date(`${startDate}T00:00:00.000Z`);
+  const lastDay = new Date(`${endDate}T00:00:00.000Z`);
+  for (let day = firstDay; day <= lastDay; day.setUTCDate(day.getUTCDate() + 1)) {
+    const date = day.toISOString().slice(0, 10);
+    const opening = { date, bank: 0, cash: 0 };
+    for (const account of balances) {
+      const type = String(account.account_type || '').trim().toLowerCase();
+      const side = type === 'cash' ? 'cash' : ['bank', 'bank account'].includes(type) ? 'bank' : null;
+      if (side) opening[side] += runningBalances.get(String(account.code)) || 0;
+    }
+    dailyOpeningBalances.push(opening);
+    for (const movement of movementsByDate.get(date) || []) {
+      const code = String(movement.account_code);
+      runningBalances.set(code, (runningBalances.get(code) || 0) + Number(movement.net_change || 0));
+    }
+  }
+  return dailyOpeningBalances;
 }
 
 export async function getCashbookData({ startDate, endDate, accountCode = '', search = '', page = 1, limit = 50 }) {
   const accounts = await listAccounts();
-  const cashAccounts = accounts.filter(isCashbookCashAccount);
+  const cashAccounts = accounts.filter(isCashbookCashOrBankAccount);
   if (accountCode && !cashAccounts.some((account) => account.code === accountCode)) {
-    throw Object.assign(new Error('The selected account is not an active cashbook account.'), { statusCode: 400 });
+    throw Object.assign(new Error('The selected account is not an active cash or bank account.'), { statusCode: 400 });
   }
   const normalizedSearch = String(search || '').trim().slice(0, 120);
   const searchPattern = normalizedSearch
@@ -347,24 +395,80 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
   const offset = (safePage - 1) * safeLimit;
   const accountFilter = accountCode || null;
 
-  const summaryQuery = `SELECT
-      COALESCE(SUM(CASE WHEN gl.entry_date < $1::date THEN gl.debit - gl.credit ELSE 0 END), 0) AS opening_balance,
-      COALESCE(SUM(CASE WHEN gl.entry_date BETWEEN $1::date AND $2::date THEN gl.debit ELSE 0 END), 0) AS total_received,
-      COALESCE(SUM(CASE WHEN gl.entry_date BETWEEN $1::date AND $2::date THEN gl.credit ELSE 0 END), 0) AS total_paid
-    FROM public.general_ledger gl
-    JOIN public.journal_entries je ON je.id = gl.journal_entry_id
-    JOIN public.chart_of_accounts coa ON coa.code = gl.account_code
-    WHERE je.system_type = 'MAIN'
-      AND je.status = 'Posted'
-      AND je.reversal_of IS NULL
-      AND coa.is_active = true
-      AND ${accountTypeFilter()}
-      AND ($3::text IS NULL OR gl.account_code = $3)`;
-  const summaryResult = await pool.query(summaryQuery, [startDate, endDate, accountFilter]);
-  const summary = summaryResult.rows[0];
-  const openingBalance = Number(summary.opening_balance || 0);
-  const totalReceived = Number(summary.total_received || 0);
-  const totalPaid = Number(summary.total_paid || 0);
+  const balancesResult = await pool.query(
+    `SELECT coa.code, coa.name, coa.account_type,
+       COALESCE(SUM(CASE
+         WHEN je.system_type = 'MAIN' AND je.status = 'Posted' AND je.reversal_of IS NULL
+           AND gl.entry_date < $1::date THEN gl.debit - gl.credit
+         ELSE 0
+       END), 0) AS opening_balance,
+       COALESCE(SUM(CASE
+         WHEN je.system_type = 'MAIN' AND je.status = 'Posted' AND je.reversal_of IS NULL
+           AND gl.entry_date BETWEEN $1::date AND $2::date THEN gl.debit
+         ELSE 0
+       END), 0) AS total_debits,
+       COALESCE(SUM(CASE
+         WHEN je.system_type = 'MAIN' AND je.status = 'Posted' AND je.reversal_of IS NULL
+           AND gl.entry_date BETWEEN $1::date AND $2::date THEN gl.credit
+         ELSE 0
+       END), 0) AS total_credits
+     FROM public.chart_of_accounts coa
+     LEFT JOIN public.general_ledger gl ON gl.account_code = coa.code
+     LEFT JOIN public.journal_entries je ON je.id = gl.journal_entry_id
+     WHERE coa.is_active = true
+       AND ${accountTypeFilter()}
+       AND ($3::text IS NULL OR coa.code = $3)
+     GROUP BY coa.code, coa.name, coa.account_type
+     ORDER BY coa.code`,
+    [startDate, endDate, accountFilter]
+  );
+  const balances = balancesResult.rows.map((row) => {
+    const openingBalance = Number(row.opening_balance || 0);
+    const totalDebits = Number(row.total_debits || 0);
+    const totalCredits = Number(row.total_credits || 0);
+    return {
+      ...row,
+      opening_balance: openingBalance,
+      total_debits: totalDebits,
+      total_credits: totalCredits,
+      closing_balance: openingBalance + totalDebits - totalCredits,
+    };
+  });
+  const dailyMovementsResult = await pool.query(
+    `SELECT gl.entry_date::text AS transaction_date,
+            gl.account_code,
+            SUM(gl.debit - gl.credit) AS net_change
+     FROM public.general_ledger gl
+     JOIN public.journal_entries je ON je.id = gl.journal_entry_id
+     JOIN public.chart_of_accounts coa ON coa.code = gl.account_code
+     WHERE coa.is_active = true
+       AND ${accountTypeFilter()}
+       AND ($3::text IS NULL OR coa.code = $3)
+       AND je.system_type = 'MAIN'
+       AND je.status = 'Posted'
+       AND je.reversal_of IS NULL
+       AND gl.entry_date BETWEEN $1::date AND $2::date
+     GROUP BY gl.entry_date, gl.account_code
+     ORDER BY gl.entry_date, gl.account_code`,
+    [startDate, endDate, accountFilter]
+  );
+  const dailyOpeningBalances = buildDailyCashbookOpeningBalances(
+    balances,
+    dailyMovementsResult.rows,
+    startDate,
+    endDate
+  );
+  const summary = balances.reduce((totals, balance) => ({
+    opening_balance: totals.opening_balance + balance.opening_balance,
+    total_received: totals.total_received + balance.total_debits,
+    total_paid: totals.total_paid + balance.total_credits,
+    closing_balance: totals.closing_balance + balance.closing_balance,
+  }), {
+    opening_balance: 0,
+    total_received: 0,
+    total_paid: 0,
+    closing_balance: 0,
+  });
 
   const rowCtes = `WITH cash_accounts AS (
       SELECT code, name, account_type FROM public.chart_of_accounts coa
@@ -426,7 +530,8 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
         cb.request_id,
         cb.created_by_staff_id,
         cb.created_by,
-        true AS is_posted
+        true AS is_posted,
+        false AS hide_from_cashbook
       FROM public.general_ledger gl
       JOIN public.journal_entries je ON je.id = gl.journal_entry_id
       JOIN cash_accounts ca ON ca.code = gl.account_code
@@ -439,7 +544,8 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
           ELSE NULL
         END
       WHERE je.system_type = 'MAIN'
-        AND je.status IN ('Posted', 'Reversed')
+        AND je.status = 'Posted'
+        AND je.reversal_of IS NULL
         AND gl.entry_date BETWEEN $1::date AND $2::date
     ),
     pending_rows AS (
@@ -468,7 +574,8 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
         cb.request_id,
         cb.created_by_staff_id,
         cb.created_by,
-        false AS is_posted
+        false AS is_posted,
+        false AS hide_from_cashbook
       FROM public.cashbook_transactions cb
       JOIN cash_accounts coa ON coa.code = cb.cash_account_code
       WHERE cb.journal_entry_id IS NULL
@@ -494,13 +601,14 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
     ),
     filtered_rows AS (
       SELECT * FROM balanced_rows
-      WHERE $4::text IS NULL
-        OR reference ILIKE $4 ESCAPE '!'
-        OR description ILIKE $4 ESCAPE '!'
-        OR category ILIKE $4 ESCAPE '!'
-        OR account_name ILIKE $4 ESCAPE '!'
-        OR payment_method ILIKE $4 ESCAPE '!'
-        OR external_reference ILIKE $4 ESCAPE '!'
+      WHERE NOT hide_from_cashbook
+        AND ($4::text IS NULL
+          OR reference ILIKE $4 ESCAPE '!'
+          OR description ILIKE $4 ESCAPE '!'
+          OR category ILIKE $4 ESCAPE '!'
+          OR account_name ILIKE $4 ESCAPE '!'
+          OR payment_method ILIKE $4 ESCAPE '!'
+          OR external_reference ILIKE $4 ESCAPE '!')
     )`;
   const countResult = await pool.query(
     `${rowCtes} SELECT COUNT(*) AS total_records FROM filtered_rows`,
@@ -521,7 +629,17 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
             pr.business_date
      FROM public.purchase_receipts pr
      LEFT JOIN public.suppliers s ON s.id = pr.supplier_id
-     LEFT JOIN public.journal_entries purchase_entry ON purchase_entry.reference = 'INV-PUR-' || pr.id::text
+     LEFT JOIN LATERAL (
+       SELECT je.id, je.status
+       FROM public.journal_entries je
+       WHERE je.reversal_of IS NULL
+         AND (
+           (pr.purchase_type = 'ACCOUNTING' AND je.source_transaction = 'ACCOUNTANT-PUR-' || pr.id::text)
+           OR (pr.purchase_type = 'INVENTORY' AND je.source_transaction = 'PUR-' || pr.id::text)
+         )
+       ORDER BY je.id DESC
+       LIMIT 1
+     ) purchase_entry ON true
      WHERE pr.total_amount > pr.amount_paid
        AND purchase_entry.status IS DISTINCT FROM 'Reversed'
        AND (
@@ -543,12 +661,11 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
     counterpart_accounts: accounts.filter((account) => !isEligibleInternalTransferAccount(account)),
     categories: CASHBOOK_CATEGORIES,
     entries: entriesResult.rows,
+    balances,
+    daily_opening_balances: dailyOpeningBalances,
     supplier_payables: supplierPayablesResult.rows,
     summary: {
-      opening_balance: openingBalance,
-      total_received: totalReceived,
-      total_paid: totalPaid,
-      closing_balance: openingBalance + totalReceived - totalPaid,
+      ...summary,
     },
     pagination: {
       totalRecords: Number(countResult.rows[0]?.total_records || 0),
@@ -559,12 +676,12 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
   };
 }
 
-export async function createCashbookTransaction(input, actor, queryable = null) {
+export async function createCashbookTransaction(input, actor, queryable = null, { cashbookOnly = false } = {}) {
   const transaction = normalizeCashbookTransaction(input);
   if (transaction.transaction_date > todayInKampala()) {
     throw Object.assign(new Error('A transaction cannot be dated in the future.'), { statusCode: 400 });
   }
-  const { cashAccount, counterpartAccount } = await validateAccounts(transaction);
+  const { cashAccount, counterpartAccount } = await validateAccounts(transaction, { cashbookOnly });
   if (transaction.purchase_receipt_id && !isSupplierPayableAccount(counterpartAccount)) {
     throw Object.assign(new Error('Allocate purchase receipts only to an Accounts Payable payment.'), { statusCode: 400 });
   }
@@ -657,12 +774,12 @@ export async function createCashbookTransaction(input, actor, queryable = null) 
   }
 }
 
-export async function updateCashbookTransaction(transactionId, input, actor) {
+export async function updateCashbookTransaction(transactionId, input, actor, { cashbookOnly = false } = {}) {
   const transaction = normalizeCashbookTransaction(input);
   if (transaction.transaction_date > todayInKampala()) {
     throw Object.assign(new Error('A transaction cannot be dated in the future.'), { statusCode: 400 });
   }
-  const { cashAccount, counterpartAccount } = await validateAccounts(transaction);
+  const { cashAccount, counterpartAccount } = await validateAccounts(transaction, { cashbookOnly });
   if (transaction.purchase_receipt_id && !isSupplierPayableAccount(counterpartAccount)) {
     throw Object.assign(new Error('Allocate purchase receipts only to an Accounts Payable payment.'), { statusCode: 400 });
   }
@@ -744,10 +861,11 @@ export async function updateCashbookTransaction(transactionId, input, actor) {
   }
 }
 
-export async function reverseCashbookTransaction(transactionId, reversalDate, reason, actor) {
-  const client = await pool.connect();
+export async function reverseCashbookTransaction(transactionId, reversalDate, reason, actor, queryable = null) {
+  const ownsTransaction = !queryable;
+  const client = queryable || await pool.connect();
   try {
-    await client.query('BEGIN');
+    if (ownsTransaction) await client.query('BEGIN');
     const result = await client.query(
       'SELECT * FROM public.cashbook_transactions WHERE id = $1 FOR UPDATE',
       [transactionId]
@@ -797,18 +915,18 @@ export async function reverseCashbookTransaction(transactionId, reversalDate, re
       payload: { source: 'cashbook-reverse', transactionId },
       eventKey: `cashbook-reverse:${transactionId}:${reversal.reversal.id}`,
     });
-    await client.query('COMMIT');
+    if (ownsTransaction) await client.query('COMMIT');
     return { transaction: updatedResult.rows[0], ...reversal };
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (ownsTransaction) await client.query('ROLLBACK');
     throw error;
   } finally {
-    client.release();
+    if (ownsTransaction) client.release();
   }
 }
 
 export async function getCashbookReconciliations(reconciliationDate) {
-  const accounts = (await listAccounts()).filter(isCashbookCashAccount);
+  const accounts = (await listAccounts()).filter(isCashbookCashOrBankAccount);
   const result = await pool.query(
     `SELECT coa.code, coa.name, coa.account_type,
        COALESCE(balance.expected_balance, 0) AS expected_balance,
@@ -856,8 +974,8 @@ export async function saveCashbookReconciliation(input, actor) {
       [accountCode]
     );
     const account = accountResult.rows[0];
-    if (!isCashbookCashAccount(account)) {
-      throw Object.assign(new Error('Choose an active cashbook account to reconcile.'), { statusCode: 400 });
+    if (!isCashbookCashOrBankAccount(account)) {
+      throw Object.assign(new Error('Choose an active cash or bank account to reconcile.'), { statusCode: 400 });
     }
     const expectedResult = await client.query(
       `SELECT COALESCE(SUM(gl.debit - gl.credit), 0) AS expected_balance
@@ -929,7 +1047,21 @@ export async function getCashbookAuditTrail({ page = 1, limit = 50, search = '' 
   const pattern = normalizedSearch
     ? `%${normalizedSearch.replace(/[!%_]/g, (character) => `!${character}`)}%`
     : null;
-  const conditions = `entity_type IN ('cashbook_transaction', 'cashbook_reconciliation')
+  const conditions = `(
+      (entity_type = 'cashbook_transaction' AND EXISTS (
+        SELECT 1
+        FROM public.cashbook_transactions cb
+        JOIN public.chart_of_accounts coa ON coa.code = cb.cash_account_code
+        WHERE cb.id = accounting_audit_log.entity_id
+          AND coa.is_active = true
+          AND ${accountTypeFilter('coa')}
+      ))
+      OR (entity_type = 'cashbook_reconciliation' AND details->>'account_code' IN (
+        SELECT code
+        FROM public.chart_of_accounts coa
+        WHERE coa.is_active = true AND ${accountTypeFilter('coa')}
+      ))
+    )
     AND ($1::text IS NULL OR actor ILIKE $1 ESCAPE '!' OR action ILIKE $1 ESCAPE '!' OR details::text ILIKE $1 ESCAPE '!')`;
   const [count, rows] = await Promise.all([
     pool.query(`SELECT COUNT(*) AS total_records FROM public.accounting_audit_log WHERE ${conditions}`, [pattern]),
@@ -955,12 +1087,14 @@ export async function getCashbookAuditTrail({ page = 1, limit = 50, search = '' 
 export function getCashbookActorCapabilities(actor, creatorId = null) {
   const role = String(actor?.role || '').toUpperCase();
   const canReverse = ['MANAGER', 'DIRECTOR'].includes(role);
+  const canEdit = ['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(role);
   return {
     actor_id: actor?.id,
     actor_role: role,
+    can_post_cashbook: ['ACCOUNTANT', 'MANAGER', 'DIRECTOR', 'CASHIER'].includes(role),
     can_create: ['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(role),
     can_reverse: canReverse,
     can_reconcile: ['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(role),
-    can_edit: creatorId == null || Number(creatorId) === Number(actor?.id) || canReverse,
+    can_edit: canEdit && (creatorId == null || Number(creatorId) === Number(actor?.id) || canReverse),
   };
 }

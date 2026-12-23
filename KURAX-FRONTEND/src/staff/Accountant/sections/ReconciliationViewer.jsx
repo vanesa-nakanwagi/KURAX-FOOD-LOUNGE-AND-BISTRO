@@ -6,7 +6,7 @@ import PaymentReconciliationSection from "./PaymentReconciliationSection";
 import { kampalaDate } from "../utils/helpers";
 
 export default function ReconciliationViewer({ userName = "Staff", dark = false, onlyReconciliation = false }) {
-  const { todaySummary, dayClosed, refreshData } = useData() || {};
+  const { todaySummary, dayClosed, refreshData, businessDate } = useData() || {};
   const [physical, setPhysical] = useState(null);
   const [credits, setCredits] = useState(null);
   const [pettyCash, setPettyCash] = useState(null);
@@ -16,7 +16,9 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   const [error, setError] = useState(false);
   const [summaryAvailable, setSummaryAvailable] = useState(false);
   const [physicalAvailable, setPhysicalAvailable] = useState(false);
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
+  const activeBusinessDate = businessDate || kampalaDate();
+  const [selectedMonthOverride, setSelectedMonthOverride] = useState(null);
+  const selectedMonth = selectedMonthOverride || activeBusinessDate.slice(0, 7);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -35,7 +37,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
           if (!response.ok) throw new Error(`Credits request failed: ${response.status}`);
           return response.json();
         }),
-        fetch(`${API_URL}/api/accountant/petty-cash?date=${kampalaDate()}`).then(response => {
+        fetch(`${API_URL}/api/accountant/petty-cash?date=${activeBusinessDate}`).then(response => {
           if (!response.ok) throw new Error(`Petty cash request failed: ${response.status}`);
           return response.json();
         }),
@@ -69,10 +71,13 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
       }
       if (creditsResult.status === "fulfilled") {
         const rows = creditsResult.value;
-        const now = new Date();
         setCredits(rows.filter(credit => {
-          const created = new Date(credit.created_at);
-          return created.getMonth() === now.getMonth() && created.getFullYear() === now.getFullYear();
+          const creditDate = credit.business_date
+            ? String(credit.business_date).slice(0, 10)
+            : credit.created_at
+              ? kampalaDate(credit.created_at)
+              : "";
+          return creditDate.slice(0, 7) === activeBusinessDate.slice(0, 7);
         }));
       }
       if (pettyResult.status === "fulfilled") setPettyCash(pettyResult.value);
@@ -84,7 +89,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
     } finally {
       setLoading(false);
     }
-  }, [selectedMonth]);
+  }, [activeBusinessDate, selectedMonth]);
 
   const [summary, setSummary] = useState(null);
 
@@ -109,7 +114,11 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   const physMomoAirtel = Number(physical?.airtel) || 0;
   const physCard = Number(physical?.card) || 0;
   const pettyExpenses = Number(pettyCash?.total_out) || 0;
-  const systemCash = Number(summary?.cash_on_counter ?? (sys.cash - pettyExpenses));
+  const systemCash = Number(
+    summary?.cash_on_counter_today
+      ?? pettyCash?.cash_on_counter_today
+      ?? (sys.cash - pettyExpenses)
+  );
   const varCash = physCash - systemCash;
   const hasSummary = summaryAvailable || (!summary && Boolean(todaySummary));
 
@@ -155,7 +164,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
       profitData={profitData}
       profitLoad={loading}
       selectedMonth={selectedMonth}
-      setSelectedMonth={setSelectedMonth}
+      setSelectedMonth={setSelectedMonthOverride}
       userName={userName}
       summaryAvailable={hasSummary}
       refreshDashboard={async () => { await load(); await refreshData?.(); }}

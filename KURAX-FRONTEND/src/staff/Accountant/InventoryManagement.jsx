@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRightLeft, Boxes, Package, Plus, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowRightLeft, Boxes, Package, Pencil, Plus, Search, TrendingUp } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import API_URL from '../../config/api';
 import InventoryWorkflows from './InventoryWorkflows';
@@ -75,11 +75,13 @@ export default function InventoryManagement() {
   const [items, setItems] = useState([]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [purchaseSearch, setPurchaseSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState(defaultForm);
   const [saving, setSaving] = useState(false);
   const [locations, setLocations] = useState([]);
   const [relatedData, setRelatedData] = useState({});
+  const [relatedDataError, setRelatedDataError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [actionError, setActionError] = useState('');
 
@@ -119,7 +121,9 @@ export default function InventoryManagement() {
   };
 
   const loadRelatedData = async () => {
+    setRelatedDataError('');
     const endpointsBySection = {
+      '': ['purchases'],
       purchases: ['purchases'],
       transfers: ['transfers'],
       recipes: ['recipes?station=ALL', 'recipes/menu-items?station=ALL'],
@@ -131,18 +135,22 @@ export default function InventoryManagement() {
       reports: ['reports/menu-items-without-recipes', 'reports/inventory-activity'],
     };
     const endpoints = endpointsBySection[currentSection.slug] || [];
+    const errors = [];
     const entries = await Promise.all(endpoints.map(async (endpoint) => {
+      const key = endpoint.startsWith('recipes?') ? 'recipes' : endpoint;
       try {
         const response = await fetch(`${API_URL}/api/inventory/${endpoint}`, { headers: staffAuthHeaders() });
-        if (!response.ok) throw new Error(`Unable to load ${endpoint}.`);
-        const key = endpoint.startsWith('recipes?') ? 'recipes' : endpoint;
-        return [key, await response.json()];
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Unable to load ${endpoint} (HTTP ${response.status}).`);
+        return [key, result];
       } catch (error) {
         console.error(`Inventory ${endpoint} history load failed:`, error);
-        return [endpoint, []];
+        errors.push(`${endpoint}: ${error.message || 'Unable to load records.'}`);
+        return [key, []];
       }
     }));
     setRelatedData(Object.fromEntries(entries));
+    setRelatedDataError(errors.join(' '));
   };
 
   const runInventoryAction = async (path, payload, method, successMessage) => {
@@ -188,6 +196,23 @@ export default function InventoryManagement() {
   const isStockSection = ['', 'items', 'main-store', 'kitchen', 'bar', 'barista', 'valuation'].includes(currentSection.slug);
   const showPurchaseForm = currentSection.slug === '';
   const workflowSections = ['purchases', 'transfers', 'recipes', 'recipe-costing', 'consumption', 'waste', 'stock-counts', 'adjustments', 'reports'];
+  const dashboardPurchaseLines = useMemo(() => (relatedData.purchases || []).flatMap((purchase) => (
+    (purchase.items || []).map((item) => ({ purchase, item }))
+  )), [relatedData.purchases]);
+  const filteredDashboardPurchaseLines = useMemo(() => {
+    const query = purchaseSearch.trim().toLowerCase();
+    if (!query) return dashboardPurchaseLines;
+    return dashboardPurchaseLines.filter(({ purchase, item }) => [
+      purchase.id,
+      purchase.business_date,
+      purchase.receipt_number,
+      purchase.supplier_name,
+      purchase.payment_method,
+      item.item_name,
+      item.quantity,
+      item.unit,
+    ].some((value) => String(value ?? '').toLowerCase().includes(query)));
+  }, [dashboardPurchaseLines, purchaseSearch]);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -291,7 +316,7 @@ export default function InventoryManagement() {
           {isStockSection && <>
           <div className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-lg font-black uppercase tracking-tight">Inventory Stock</h2>
+              <h2 className="text-lg font-black uppercase tracking-tight">Current Inventory Stock</h2>
               <span className="rounded-full bg-zinc-100 px-2 py-1 text-[9px] font-black uppercase tracking-[0.2em] text-zinc-600">
                 {visibleItems.length} items
               </span>
@@ -355,11 +380,13 @@ export default function InventoryManagement() {
 
           {showPurchaseForm && <>
           <div className="space-y-6 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
-            <div className="flex items-center gap-3">
-              <div className="rounded-xl bg-amber-100 p-2 text-amber-700"><Plus size={18} /></div>
-              <div>
-                <p className="text-[10px] font-black uppercase tracking-[0.25em] text-zinc-500">Goods received</p>
-                <h2 className="text-lg font-black uppercase tracking-tight">New Purchase</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="rounded-xl bg-amber-100 p-2 text-amber-700"><Plus size={18} /></div>
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-[0.25em] text-zinc-500">Goods received</p>
+                  <h2 className="text-lg font-black uppercase tracking-tight">New Purchase</h2>
+                </div>
               </div>
             </div>
 
@@ -381,7 +408,7 @@ export default function InventoryManagement() {
                 label="Payment method"
                 value={form.payment_method}
                 onChange={(value) => setForm((current) => ({ ...current, payment_method: value }))}
-                options={['Cash', 'Bank', 'MTN Mobile Money', 'Airtel Money', 'Supplier Credit'].map((value) => ({ value, label: value }))}
+                options={['Cash', 'Card', 'Bank', 'MTN Mobile Money', 'Airtel Money', 'Supplier Credit'].map((value) => ({ value, label: value }))}
               />
               <div className="grid grid-cols-2 gap-3">
                 <Select label="Location" value={form.location_name} onChange={(value) => setForm((current) => ({ ...current, location_name: value }))} options={['MAIN STORE', 'KITCHEN', 'BAR', 'BARISTA']} />
@@ -427,6 +454,92 @@ export default function InventoryManagement() {
 
         </div>
         )}
+
+        {showPurchaseForm && (
+          <section className="mt-6 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
+            <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-black uppercase tracking-tight">Purchase Receipt History</h2>
+                <p className="mt-1 text-xs text-zinc-500">Only purchases recorded in Inventory Management appear here. Current stock is listed above and does not create receipt history. Search receipts or items, then use Edit on a line.</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="relative block w-full sm:w-72">
+                  <span className="sr-only">Search recorded purchases</span>
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+                  <input
+                    type="search"
+                    value={purchaseSearch}
+                    onChange={(event) => setPurchaseSearch(event.target.value)}
+                    placeholder="Item, supplier, receipt, date..."
+                    className="w-full rounded-lg border border-zinc-300 bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
+                  />
+                </label>
+                <span className="rounded-full bg-zinc-100 px-2 py-1 text-[9px] font-black uppercase tracking-widest text-zinc-600">
+                  {filteredDashboardPurchaseLines.length} / {dashboardPurchaseLines.length} items
+                </span>
+              </div>
+            </div>
+            {relatedDataError && <p role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{relatedDataError}</p>}
+            <div className="max-h-[28rem] overflow-auto">
+              <table className="min-w-full text-left text-xs">
+                <thead className="sticky top-0 bg-zinc-100 text-zinc-700">
+                  <tr>
+                    <th className="px-3 py-2 font-black uppercase tracking-wide">Date</th>
+                    <th className="px-3 py-2 font-black uppercase tracking-wide">Receipt</th>
+                    <th className="px-3 py-2 font-black uppercase tracking-wide">Supplier</th>
+                    <th className="px-3 py-2 font-black uppercase tracking-wide">Item</th>
+                    <th className="px-3 py-2 font-black uppercase tracking-wide">Quantity</th>
+                    <th className="px-3 py-2 font-black uppercase tracking-wide">Line value</th>
+                    <th className="px-3 py-2 font-black uppercase tracking-wide">Edit</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {relatedData.purchases === undefined ? (
+                    <tr><td colSpan={7} className="px-3 py-6 text-center text-zinc-500">Loading purchases…</td></tr>
+                  ) : filteredDashboardPurchaseLines.length === 0 ? (
+                    <tr><td colSpan={7} className="px-3 py-6 text-center text-zinc-500">
+                      {relatedDataError
+                        ? 'Purchase records could not be loaded.'
+                        : purchaseSearch.trim()
+                          ? 'No purchases match your search.'
+                          : relatedData.purchases.length === 0
+                            ? 'No inventory purchase receipts found. This list only includes purchases recorded in Inventory Management; current stock alone does not create purchase history.'
+                            : 'Receipts were found, but they contain no inventory item lines.'}
+                    </td></tr>
+                  ) : filteredDashboardPurchaseLines.map(({ purchase, item }) => (
+                    <tr key={`${purchase.id}-${item.id}`} className="border-b border-zinc-100 align-top">
+                      <td className="px-3 py-3">{purchase.business_date || '—'}</td>
+                      <td className="px-3 py-3">{purchase.receipt_number || `#${purchase.id}`}</td>
+                      <td className="px-3 py-3">{purchase.supplier_name || '—'}</td>
+                      <td className="px-3 py-3 font-semibold">{item.item_name || '—'}</td>
+                      <td className="px-3 py-3">{item.quantity} {item.unit}</td>
+                      <td className="px-3 py-3 font-bold">{currency(item.total_cost || 0)}</td>
+                      <td className="px-3 py-3">
+                        {purchase.is_reversed ? (
+                          <span className="text-[10px] font-bold uppercase text-zinc-400">Reversed</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => navigate('/accountant/inventory/purchases', {
+                              state: { editPurchase: { receiptId: purchase.id, receiptItemId: item.id } },
+                            })}
+                            aria-label={`Edit ${item.item_name} on receipt ${purchase.receipt_number || purchase.id}`}
+                            title="Edit this purchased item"
+                            className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-bold text-amber-900 hover:bg-amber-100"
+                          >
+                            <Pencil size={14} />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
       </div>
     </div>
   );

@@ -895,6 +895,111 @@ router.post("/send-to-cashier", async (req, res) => {
     return res.status(500).json({ error: 'Could not verify complimentary request status. Please retry.' });
   }
 
+  if (is_item && item?._orderId && Number.isInteger(Number(item?._orderItemIndex))
+    && !hasQueueUnitIndex(item)) {
+    const orderId = Number(item._orderId);
+    const itemIndex = Number(item._orderItemIndex);
+    const client = await pool.connect();
+    let queueId;
+    let itemAmount;
+    try {
+      await client.query('BEGIN');
+      const orderResult = await client.query(
+        'SELECT items FROM public.orders WHERE id = $1 FOR UPDATE',
+        [orderId]
+      );
+      if (!orderResult.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Order not found.' });
+      }
+      const orderItems = Array.isArray(orderResult.rows[0].items)
+        ? orderResult.rows[0].items
+        : JSON.parse(orderResult.rows[0].items || '[]');
+      const orderItem = orderItems[itemIndex];
+      if (!orderItem || orderItem.name !== item.name
+        || String(orderItem.status || '').toUpperCase() === 'VOIDED' || orderItem.voidProcessed === true
+        || orderItem.voidRequested === true || orderItem.paymentRequested === true
+        || orderItem._rowPaid === true || Boolean(orderItem.paid_at)
+        || orderItem.creditRequested === true
+        || String(orderItem.payment_method || '').toUpperCase().includes('CREDIT')) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'The selected item is no longer payable.' });
+      }
+      itemAmount = Math.max(
+        0,
+        getOrderItemPayableAmount(orderItem) - getOrderItemPaidAmount(orderItem)
+      );
+      if (itemAmount <= 0 && !isManualPourItem(orderItem)) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'The selected item has no payable balance.' });
+      }
+      const sourceIds = Array.from(new Set([...parseOrderIds(order_ids), orderId]));
+      const queueResult = await client.query(
+        `INSERT INTO cashier_queue
+           (order_ids, table_name, label, method, amount, is_item, item,
+            requested_by, staff_id, credit_name, credit_phone, credit_pay_by,
+            status, created_at, business_date)
+         VALUES ($1::jsonb, $2, $3, NULL, $4, true, $5::jsonb, $6, $7, NULL, NULL, NULL, 'Pending', NOW(), $8::date)
+         RETURNING id`,
+        [
+          JSON.stringify(sourceIds),
+          table_name || orderItem.table_name || 'WALK-IN',
+          label || orderItem.name,
+          itemAmount,
+          JSON.stringify({ ...item, quantity: 1 }),
+          requested_by || null,
+          staff_id || null,
+          req.businessDate,
+        ]
+      );
+      queueId = Number(queueResult.rows[0].id);
+      orderItems[itemIndex] = {
+        ...orderItem,
+        paymentRequested: true,
+        creditRejected: false,
+        creditRejectionReason: null,
+        cashierQueueId: queueId,
+      };
+      await client.query(
+        `UPDATE public.orders SET items = $1::jsonb, sent_to_cashier = true, updated_at = NOW() WHERE id = $2`,
+        [JSON.stringify(orderItems), orderId]
+      );
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['cashier-queue', 'orders', 'credits', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+        payload: { source: 'cashier-payment-request', queueId },
+        eventKey: `cashier-payment-request:${queueId}`,
+      });
+      await client.query('COMMIT');
+      await invalidateCacheGroups([
+        'cashier-queue',
+        'orders',
+        'credits',
+        'daily-summary',
+        'accountant-today',
+        'monthly-profit',
+        'accounting-reports',
+        'historical-summary',
+      ]);
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    const notification = await notificationService.sendToRoles(['CASHIER'], {
+      type: 'CASHIER_PAYMENT_REQUEST',
+      title: 'New payment request',
+      body: `${requested_by || 'A staff member'} sent ${table_name || 'WALK-IN'} a payment request for UGX ${Number(itemAmount).toLocaleString()}.`,
+      referenceId: queueId,
+      referenceType: 'cashier_queue',
+      link: '/cashier',
+    });
+    console.log(`[CASHIER PAYMENT REQUEST] Item queue ID: ${queueId}; notifications sent: ${notification.sent || 0}, failed: ${notification.failed || 0}`);
+    return res.json({ success: true, queue_id: queueId });
+  }
+
   if (is_item && hasQueueUnitIndex(item)) {
     if (!item?._orderId || !Number.isInteger(Number(item?._orderItemIndex))) {
       return res.status(400).json({ error: 'A valid item unit is required.' });
@@ -2374,7 +2479,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
 // GET /api/cashier-ops/cashier-queue
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/reports', requireCashier, async (req, res) => {
-  const today = currentBusinessDate();
+  const today = req.businessDate || currentBusinessDate();
   const startDate = req.query.startDate || today;
   const endDate = req.query.endDate || today;
   const cashierId = Number(req.cashier.id);
@@ -2401,7 +2506,7 @@ router.get('/reports', requireCashier, async (req, res) => {
 });
 
 router.get('/rejected-public-requests', requireCashier, async (req, res) => {
-  const today = currentBusinessDate();
+  const today = req.businessDate || currentBusinessDate();
   const startDate = req.query.startDate || today;
   const endDate = req.query.endDate || today;
   if (!isValidReportDate(startDate) || !isValidReportDate(endDate) || startDate > endDate) {
@@ -2429,8 +2534,11 @@ router.get('/rejected-public-requests', requireCashier, async (req, res) => {
        FROM public.public_payment_requests p
        JOIN public.cashier_queue cq ON cq.id = p.cashier_queue_id
        WHERE p.status = 'Rejected'
-         AND (COALESCE(p.rejected_at, p.updated_at, cq.updated_at, cq.created_at)
-              AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+         AND COALESCE(
+           p.business_date,
+           cq.business_date,
+           (COALESCE(p.rejected_at, p.updated_at, cq.updated_at, cq.created_at) AT TIME ZONE 'Africa/Kampala')::date
+         ) BETWEEN $1::date AND $2::date
        ORDER BY p.rejected_at DESC NULLS LAST, p.updated_at DESC`,
       [startDate, endDate],
     );
@@ -2754,6 +2862,7 @@ router.patch("/cashier-queue/cancel-pending", async (req, res) => {
               ...item,
               paymentRequested: false,
               creditRequested: false,
+              cashierQueueId: null,
             };
           }
 

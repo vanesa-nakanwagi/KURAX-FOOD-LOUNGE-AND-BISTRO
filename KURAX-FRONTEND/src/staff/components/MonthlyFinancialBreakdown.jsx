@@ -20,7 +20,10 @@ export default function MonthlyFinancialBreakdown({
   creditSettlements,
   creditBalance,
   expenses,
-  currentCash,
+  inventoryPurchases = 0,
+  inventoryPurchaseBreakdown = {},
+  cashBalance = 0,
+  bankBalance = 0,
   remaining,
   percentage,
   isDark = false,
@@ -52,13 +55,24 @@ export default function MonthlyFinancialBreakdown({
   const balanceValue = outstandingBalance ?? creditBalance;
   const hasOutstandingBalance = balanceValue !== undefined && balanceValue !== null;
   const normalizedOutstandingBalance = Number(balanceValue) || 0;
+  const normalizedCashBalance = Number(cashBalance) || 0;
+  const normalizedBankBalance = Number(bankBalance) || 0;
   if (hasOutstandingBalance) {
     collectionData.push({ name: "Outstanding Balance", value: normalizedOutstandingBalance });
   }
   const cashData = [
     { name: "Expenses", value: Number(expenses) || 0 },
-    { name: "Current Cash", value: Math.max(Number(currentCash) || 0, 0) },
+    { name: "Inventory Purchases", value: Number(inventoryPurchases) || 0 },
+    { name: "Cash Balance", value: Math.max(normalizedCashBalance, 0) },
+    { name: "Bank Balance", value: Math.max(normalizedBankBalance, 0) },
   ];
+  const purchaseMethods = {
+    cash: Number(inventoryPurchaseBreakdown.cash) || 0,
+    mtn: Number(inventoryPurchaseBreakdown.mtn) || 0,
+    airtel: Number(inventoryPurchaseBreakdown.airtel) || 0,
+    card: Number(inventoryPurchaseBreakdown.card) || 0,
+    boughtOnCredit: Number(inventoryPurchaseBreakdown.boughtOnCredit) || 0,
+  };
   const legendGroups = [
     { title: "Target", items: [["Target", target, "#eab308"]] },
     { title: "Target Progress", items: [["Total Order Value", grossSales, "#eab308"], ["Remaining", remaining, isDark ? "#52525b" : "#a1a1aa"]] },
@@ -86,8 +100,26 @@ export default function MonthlyFinancialBreakdown({
         ["Card", paymentMethods.card, "#3b82f6"],
       ],
     },
+    {
+      title: "Inventory Purchases by Method",
+      items: [
+        ["Cash", purchaseMethods.cash, "#10b981"],
+        ["MTN Mobile Money", purchaseMethods.mtn, "#f59e0b"],
+        ["Airtel Money", purchaseMethods.airtel, "#ef4444"],
+        ["Card", purchaseMethods.card, "#3b82f6"],
+        ["Bought on Credit", purchaseMethods.boughtOnCredit, "#8b5cf6"],
+      ],
+    },
     { title: "Complimentary Items", items: [["Complimentary Paid", complimentaryPaid, "#06b6d4"], ["Complimentary Waived", complimentaryWaived, "#f97316"]] },
-    { title: "After Expenses", items: [["Expenses", expenses, "#f43f5e"], ["Current Cash", currentCash, "#f97316"]] },
+    {
+      title: "Expenses, Purchases & Balances",
+      items: [
+        ["Expenses", expenses, "#f43f5e"],
+        ["Inventory Purchases", inventoryPurchases, "#06b6d4"],
+        ["Cash Balance", normalizedCashBalance, "#10b981"],
+        ["Bank Balance", normalizedBankBalance, "#3b82f6"],
+      ],
+    },
   ];
 
   return (
@@ -158,7 +190,9 @@ export default function MonthlyFinancialBreakdown({
               </Pie>
               <Pie data={cashData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={49} outerRadius={72} startAngle={90} endAngle={-270} stroke="none" isAnimationActive={false}>
                 <Cell fill="#f43f5e" />
-                <Cell fill="#f97316" />
+                <Cell fill="#06b6d4" />
+                <Cell fill="#10b981" />
+                <Cell fill="#3b82f6" />
               </Pie>
             </PieChart>
           </ResponsiveContainer>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useData } from "../../../customer/components/context/DataContext";
 import { useTheme } from "../../Director/components/shared/ThemeContext";
 import { RevenueChart } from "../components/charts";
@@ -19,9 +19,17 @@ function toLocalDateStr(date) {
   ].join("-");
 }
 
-function getCurrentMonth() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+function getCurrentMonth(businessDate) {
+  if (businessDate) return businessDate.slice(0, 7);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date()).slice(0, 7);
+}
+
+function getBusinessMonth(value) {
+  const date = String(value || "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date.slice(0, 7);
+  return value
+    ? new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date(value)).slice(0, 7)
+    : "";
 }
 
 function formatMonthDisplay(monthStr) {
@@ -243,7 +251,7 @@ function CreditLedgerRow({ credit, isDark }) {
 // ─── MAIN COMPONENT ───────────────────────────────────────────────────────────
 export default function PerformanceReports() {
   const { theme } = useTheme();
-  const { currentUser } = useData();
+  const { currentUser, businessDate } = useData();
   const isDark = theme === "dark";
   const currentStaffName = currentUser?.name || (() => {
     try { return JSON.parse(localStorage.getItem("kurax_user") || "{}").name || "Manager"; }
@@ -256,7 +264,16 @@ export default function PerformanceReports() {
   const [rejectingRow,   setRejectingRow]   = useState(null);
   const [rejectReason,   setRejectReason]   = useState("");
   const [creditFilter,   setCreditFilter]   = useState("all");
-  const [selectedMonth,  setSelectedMonth]  = useState(getCurrentMonth());
+  const [selectedMonth,  setSelectedMonth]  = useState(() => getCurrentMonth(businessDate));
+  const previousBusinessMonthRef = useRef(getCurrentMonth(businessDate));
+
+  useEffect(() => {
+    const nextBusinessMonth = getCurrentMonth(businessDate);
+    const previousBusinessMonth = previousBusinessMonthRef.current;
+    previousBusinessMonthRef.current = nextBusinessMonth;
+    if (previousBusinessMonth === nextBusinessMonth) return;
+    setSelectedMonth(current => current === previousBusinessMonth ? nextBusinessMonth : current);
+  }, [businessDate]);
 
   const fetchCredits = useCallback(async () => {
     setCreditsLoading(true);
@@ -287,9 +304,8 @@ export default function PerformanceReports() {
   const ledgerCredits = allCredits
     .filter(c => !isPending(c))
     .filter(c => {
-      const date = c.created_at || c.confirmed_at;
-      if (!date) return false;
-      return toLocalDateStr(new Date(date)).substring(0, 7) === selectedMonth;
+      const month = getBusinessMonth(c.business_date || c.created_at || c.confirmed_at);
+      return month === selectedMonth;
     });
 
   const outstandingCredits  = ledgerCredits.filter(isOutstanding);
@@ -368,7 +384,7 @@ export default function PerformanceReports() {
     const [y, m] = selectedMonth.split("-");
     const d = new Date(parseInt(y), parseInt(m), 1);
     const next = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    if (next <= getCurrentMonth()) setSelectedMonth(next);
+    if (next <= getCurrentMonth(businessDate)) setSelectedMonth(next);
   };
 
   const card  = isDark ? "bg-zinc-900/40 border-white/5" : "bg-white border-black/5 shadow-sm";

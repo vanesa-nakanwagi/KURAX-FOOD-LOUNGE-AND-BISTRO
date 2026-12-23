@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  LayoutDashboard, Bike, RotateCcw, LogOut, X, Wallet, BookOpen, Menu, Table2, Sparkles, FileText, Globe
+  LayoutDashboard, Bike, RotateCcw, LogOut, X, Wallet, BookOpen, Menu, Table2, Sparkles, FileText, Globe, Clock
 } from "lucide-react";
 import logo from "../../customer/assets/images/logo.jpeg";
 import { useTheme } from "../../customer/components/context/ThemeContext";
@@ -13,11 +13,13 @@ import { CASHIER_SESSION_KEY, cashierAuthHeaders, readCashierSession } from "./c
 
 const MENU_ITEMS = [
   { id: "PENDING",     label: "My Collection",  icon: LayoutDashboard },
+  { id: "LIVE_QUEUE",  label: "Live Queue",     icon: Clock },
   { id: "CLOSED",      label: "Order Status",   icon: RotateCcw },
   { id: "TABLES",      label: "View Tables",    icon: Table2 },
   { id: "COMPS",       label: "Comp Requests",  icon: Sparkles },
   { id: "CREDITS",     label: "Credit Ledger",  icon: BookOpen },
   { id: "PETTY CASH",  label: "Log Petty Cash", icon: Wallet },
+  { id: "CASHBOOK",    label: "Cashbook",       icon: BookOpen },
   { id: "REPORTS",     label: "Reports",        icon: FileText },
   { id: "DELIVERIES",  label: "Riders",         icon: Bike },
   { id: "REJECTED_WEB", label: "Rejected Web Requests", icon: Globe },
@@ -34,6 +36,7 @@ export default function SideBar({
   stats,
   deliveryBadge = 0,
   creditBadge   = 0,
+  liveQueueBadge = 0,
 }) {
   const { theme } = useTheme();
   const { currentUser, setCurrentUser } = useData();
@@ -136,6 +139,7 @@ export default function SideBar({
     if (itemId === "DELIVERIES") return deliveryBadge;
     if (itemId === "CREDITS") return creditBadge;
     if (itemId === "COMPS") return complimentaryBadge;
+    if (itemId === "LIVE_QUEUE") return liveQueueBadge;
     return 0;
   };
 

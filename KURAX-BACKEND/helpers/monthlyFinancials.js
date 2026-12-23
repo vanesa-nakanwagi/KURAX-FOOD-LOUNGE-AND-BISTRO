@@ -5,6 +5,7 @@ import {
   orderItemPayableAmountSql,
   orderItemSalesRecognizedSql,
 } from './orderItemSalesAmounts.js';
+import { getCashAndBankBalance } from './pettyCash.js';
 
 export function recognizedFinancialItemSql(item = 'item', order = 'o') {
   return `(
@@ -77,25 +78,62 @@ function financialAuditTotalsSql(period) {
     ),0) AS cancelled_sales`;
 }
 
-export function calculateMonthlyFinancials({ grossSales = 0, collectedSales = grossSales, creditSettlements = 0, expenses = 0 } = {}) {
+function inventoryPurchaseTotalsSql(period) {
+    const paymentMethod = `LOWER(COALESCE(payment_method, 'cash'))`;
+    const dateFilter = period === 'month'
+      ? `TO_CHAR(COALESCE(business_date, (created_at AT TIME ZONE 'Africa/Kampala')::date)::timestamp, 'YYYY-MM') = $1`
+      : `COALESCE(business_date, (created_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date`;
+
+    return `SELECT
+      COALESCE(SUM(total_amount) FILTER (WHERE ${paymentMethod} LIKE '%cash%'), 0) AS cash,
+      COALESCE(SUM(total_amount) FILTER (WHERE ${paymentMethod} LIKE '%mtn%'), 0) AS mtn,
+      COALESCE(SUM(total_amount) FILTER (WHERE ${paymentMethod} LIKE '%airtel%'), 0) AS airtel,
+      COALESCE(SUM(total_amount) FILTER (WHERE ${paymentMethod} LIKE '%card%' OR ${paymentMethod} IN ('visa', 'pos')), 0) AS card,
+      COALESCE(SUM(total_amount) FILTER (
+        WHERE ${paymentMethod} LIKE '%credit%'
+          OR ${paymentMethod} LIKE '%payable%'
+      ), 0) AS bought_on_credit,
+      COALESCE(SUM(total_amount) FILTER (
+        WHERE ${paymentMethod} NOT LIKE '%credit%'
+          AND ${paymentMethod} NOT LIKE '%payable%'
+      ), 0) AS total
+    FROM public.purchase_receipts
+    WHERE purchase_type = 'INVENTORY'
+      AND ${dateFilter}`;
+}
+
+export function calculateMonthlyFinancials({
+  grossSales = 0,
+  collectedSales = grossSales,
+  creditSettlements = 0,
+  expenses = 0,
+  inventoryPurchases = 0,
+} = {}) {
   const gross = Number(grossSales) || 0;
   const collected = Number(collectedSales) || 0;
   const settlements = Number(creditSettlements) || 0;
   const totalExpenses = Number(expenses) || 0;
+  const totalInventoryPurchases = Number(inventoryPurchases) || 0;
 
   return {
     grossSales: gross,
     collectedSales: collected,
     creditSettlements: settlements,
     expenses: totalExpenses,
-    currentCash: collected + settlements - totalExpenses,
+    inventoryPurchases: totalInventoryPurchases,
+    currentCash: collected + settlements - totalExpenses - totalInventoryPurchases,
   };
 }
 
 export async function getMonthlyFinancials(pool, month) {
   const recognizedItem = recognizedFinancialItemSql('item', 'o');
   const collectedItem = collectedFinancialItemSql('item', 'o');
-  const [salesResult, splitTendersResult, complimentaryResult, settlementsResult, pettyResult, expensesResult, cashierExpensesResult, creditBalanceResult, auditTotalsResult] = await Promise.all([
+  const monthEndDate = new Date(Date.UTC(
+    Number(month.slice(0, 4)),
+    Number(month.slice(5, 7)),
+    0
+  )).toISOString().slice(0, 10);
+  const [salesResult, splitTendersResult, complimentaryResult, settlementsResult, inventoryPurchasesResult, pettyResult, expensesResult, cashierExpensesResult, creditBalanceResult, auditTotalsResult, cashAndBankBalances] = await Promise.all([
     pool.query(`
       SELECT
         COALESCE(SUM(main_items.gross_total), 0) AS gross_sales,
@@ -191,6 +229,7 @@ export async function getMonthlyFinancials(pool, month) {
       WHERE TO_CHAR(COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi'))::timestamp, 'YYYY-MM') = $1
         AND c.status IN ('FullySettled', 'PartiallySettled')
     `, [month]),
+    pool.query(inventoryPurchaseTotalsSql('month'), [month]),
     pool.query(`
       SELECT COALESCE(SUM(amount), 0) AS total
       FROM petty_cash
@@ -234,10 +273,13 @@ export async function getMonthlyFinancials(pool, month) {
         AND UPPER(c.status) IN ('APPROVED', 'PARTIALLYSETTLED', 'FULLYSETTLED')
     `, [month]),
     pool.query(financialAuditTotalsSql('month'), [month]),
+    getCashAndBankBalance(pool, monthEndDate),
   ]);
 
   const sales = salesResult.rows[0];
   const settlementBreakdown = settlementsResult.rows[0];
+  const inventoryPurchaseTotals = inventoryPurchasesResult.rows[0];
+  const inventoryPurchases = Number(inventoryPurchaseTotals.total) || 0;
   const pettyOut = Number(pettyResult.rows[0].total);
   const fixedTotal = expensesResult.rows.reduce((sum, row) => sum + Number(row.amount), 0);
   const cashierExpenseTotal = Number(cashierExpensesResult.rows[0].total) || 0;
@@ -246,10 +288,14 @@ export async function getMonthlyFinancials(pool, month) {
     collectedSales: sales.collected_sales ?? sales.gross_sales,
     creditSettlements: settlementBreakdown.credit_settlements,
     expenses: pettyOut + fixedTotal + cashierExpenseTotal,
+    inventoryPurchases,
   });
 
   return {
     ...financials,
+    cashAndBankBalance: cashAndBankBalances.total,
+    cashBalance: cashAndBankBalances.cash,
+    bankBalance: cashAndBankBalances.bank,
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
     payableSales: Number(sales.payable_sales) || 0,
@@ -274,6 +320,13 @@ export async function getMonthlyFinancials(pool, month) {
       mtn: Number(settlementBreakdown.mtn),
       airtel: Number(settlementBreakdown.airtel),
     },
+    inventoryPurchaseBreakdown: {
+      cash: Number(inventoryPurchaseTotals.cash) || 0,
+      mtn: Number(inventoryPurchaseTotals.mtn) || 0,
+      airtel: Number(inventoryPurchaseTotals.airtel) || 0,
+      card: Number(inventoryPurchaseTotals.card) || 0,
+      boughtOnCredit: Number(inventoryPurchaseTotals.bought_on_credit) || 0,
+    },
     pettyOut,
     fixedTotal,
     cashierExpenseTotal,
@@ -289,10 +342,12 @@ export async function getDailyFinancials(pool, date) {
     splitTendersResult,
     complimentaryResult,
     settlementsResult,
+    inventoryPurchasesResult,
     pettyResult,
     cashierExpensesResult,
     creditBalanceResult,
     auditTotalsResult,
+    cashAndBankBalances,
   ] = await Promise.all([
     pool.query(`
       SELECT
@@ -378,6 +433,7 @@ export async function getDailyFinancials(pool, date) {
       WHERE COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi')) = $1::date
         AND c.status IN ('FullySettled', 'PartiallySettled')
     `, [date]),
+    pool.query(inventoryPurchaseTotalsSql('day'), [date]),
     pool.query(`
       SELECT COALESCE(SUM(amount), 0) AS total
       FROM petty_cash
@@ -419,10 +475,13 @@ export async function getDailyFinancials(pool, date) {
         AND UPPER(c.status) IN ('APPROVED', 'PARTIALLYSETTLED', 'FULLYSETTLED')
     `, [date]),
     pool.query(financialAuditTotalsSql('day'), [date]),
+    getCashAndBankBalance(pool, date),
   ]);
 
   const sales = salesResult.rows[0];
   const settlementBreakdown = settlementsResult.rows[0];
+  const inventoryPurchaseTotals = inventoryPurchasesResult.rows[0];
+  const inventoryPurchases = Number(inventoryPurchaseTotals.total) || 0;
   const pettyOut = Number(pettyResult.rows[0].total) || 0;
   const cashierExpenseTotal = Number(cashierExpensesResult.rows[0].total) || 0;
   const financials = calculateMonthlyFinancials({
@@ -430,10 +489,14 @@ export async function getDailyFinancials(pool, date) {
     collectedSales: sales.collected_sales ?? sales.gross_sales,
     creditSettlements: settlementBreakdown.credit_settlements,
     expenses: pettyOut + cashierExpenseTotal,
+    inventoryPurchases,
   });
 
   return {
     ...financials,
+    cashAndBankBalance: cashAndBankBalances.total,
+    cashBalance: cashAndBankBalances.cash,
+    bankBalance: cashAndBankBalances.bank,
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
     payableSales: Number(sales.payable_sales) || 0,
@@ -457,6 +520,13 @@ export async function getDailyFinancials(pool, date) {
       card: Number(settlementBreakdown.card),
       mtn: Number(settlementBreakdown.mtn),
       airtel: Number(settlementBreakdown.airtel),
+    },
+    inventoryPurchaseBreakdown: {
+      cash: Number(inventoryPurchaseTotals.cash) || 0,
+      mtn: Number(inventoryPurchaseTotals.mtn) || 0,
+      airtel: Number(inventoryPurchaseTotals.airtel) || 0,
+      card: Number(inventoryPurchaseTotals.card) || 0,
+      boughtOnCredit: Number(inventoryPurchaseTotals.bought_on_credit) || 0,
     },
     pettyOut,
     fixedTotal: 0,

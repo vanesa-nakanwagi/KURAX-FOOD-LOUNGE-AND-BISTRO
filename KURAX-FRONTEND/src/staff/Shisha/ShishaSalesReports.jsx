@@ -3,13 +3,14 @@ import { CalendarDays, CircleDollarSign, Download, FileSpreadsheet, Flame, Refre
 import * as XLSX from 'xlsx';
 import API_URL from '../../config/api';
 import { downloadReportPdf } from '../reportExport';
+import { useData } from '../../customer/components/context/DataContext';
 
 function todayInKampala() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
 }
 
-function rangeForPreset(preset) {
-  const today = todayInKampala();
+function rangeForPreset(preset, baseDate = todayInKampala()) {
+  const today = baseDate;
   const cursor = new Date(`${today}T12:00:00Z`);
   if (preset === 'Yesterday') {
     cursor.setUTCDate(cursor.getUTCDate() - 1);
@@ -116,8 +117,10 @@ function DataTable({ title, columns, rows, dark }) {
 }
 
 export default function ShishaSalesReports({ dark = false }) {
+  const { businessDate } = useData();
+  const activeBusinessDate = businessDate || todayInKampala();
   const [session] = useState(readSession);
-  const [[from, to], setRange] = useState(() => rangeForPreset('Today'));
+  const [[from, to], setRange] = useState(() => rangeForPreset('Today', activeBusinessDate));
   const [preset, setPreset] = useState('Today');
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -127,6 +130,10 @@ export default function ShishaSalesReports({ dark = false }) {
   const control = dark
     ? 'border-white/10 bg-zinc-900 text-zinc-100 hover:bg-white/10'
     : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50';
+
+  useEffect(() => {
+    if (preset !== 'Custom') setRange(rangeForPreset(preset, activeBusinessDate));
+  }, [activeBusinessDate, preset]);
 
   useEffect(() => {
     if (!session?.token) {
@@ -167,7 +174,7 @@ export default function ShishaSalesReports({ dark = false }) {
 
   function selectPreset(value) {
     setPreset(value);
-    if (value !== 'Custom') setRange(rangeForPreset(value));
+    if (value !== 'Custom') setRange(rangeForPreset(value, activeBusinessDate));
   }
 
   function downloadPdf() {

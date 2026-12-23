@@ -23,18 +23,13 @@ function fmtUGX(n) {
 }
 
 function getKampalaDate(date = new Date()) {
-  const d = new Date(date);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date(date));
 }
 
-function isCurrentMonthCredit(creditDate) {
-  const now = new Date();
-  const creditDateObj = new Date(creditDate);
-  return creditDateObj.getMonth() === now.getMonth() && 
-         creditDateObj.getFullYear() === now.getFullYear();
+function getCreditBusinessDate(credit) {
+  if (credit.business_date) return String(credit.business_date).slice(0, 10);
+  if (!credit.created_at) return "";
+  return getKampalaDate(credit.created_at);
 }
 
 // ─── Credit Status Badge (unchanged) ─────────────────────────────────────────
@@ -102,7 +97,7 @@ function DashboardStatCard({ label, value, sub, icon, color, largeValue = false,
 // ─── Main Component – now uses DataContext ──────────────────────────────────
 export default function OverviewSection({ onViewRegistry }) {
   // Use context for today's summary and day closure
-  const { todaySummary, dayClosed, dayClosureInfo } = useData();
+  const { todaySummary, dayClosed, dayClosureInfo, businessDate } = useData();
   const [shifts, setShifts] = useState([]);
   const [shiftsLoading, setShiftsLoad] = useState(true);
   const [allCredits, setAllCredits] = useState([]);
@@ -111,10 +106,8 @@ export default function OverviewSection({ onViewRegistry }) {
   const [creditsExpanded, setCreditsExpanded] = useState(false);
   const [creditFilter, setCreditFilter] = useState("all");
   const [selectedShift, setSelectedShift] = useState(null);
-  const [currentMonth, setCurrentMonth] = useState(new Date().getMonth());
-  const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
   const sseRef = useRef(null);
-  const today = getKampalaDate();
+  const today = businessDate || getKampalaDate();
 
   // For credit stats – keep using direct API for credits (they are not affected by day closure)
   const getNorm = (status) => {
@@ -135,15 +128,9 @@ export default function OverviewSection({ onViewRegistry }) {
     return s;
   };
 
-  const filterCreditsByCurrentMonth = useCallback((credits) => {
-    const now = new Date();
-    const currentMonthNum = now.getMonth();
-    const currentYearNum = now.getFullYear();
-    return credits.filter(credit => {
-      const creditDate = new Date(credit.created_at);
-      return creditDate.getMonth() === currentMonthNum && creditDate.getFullYear() === currentYearNum;
-    });
-  }, []);
+  const filterCreditsByBusinessMonth = useCallback((credits) => (
+    credits.filter(credit => getCreditBusinessDate(credit).slice(0, 7) === today.slice(0, 7))
+  ), [today]);
 
   // Fetch credits (still direct, because credits persist across day closure)
   const fetchCredits = useCallback(async () => {
@@ -152,12 +139,11 @@ export default function OverviewSection({ onViewRegistry }) {
       if (res.ok) {
         const data = await res.json();
         setAllCredits(data);
-        const currentMonthCredits = filterCreditsByCurrentMonth(data);
-        setCreditsLedger(currentMonthCredits);
+        setCreditsLedger(filterCreditsByBusinessMonth(data));
       }
     } catch (e) { console.error("Credits fetch failed:", e); }
     finally { setCreditsLoading(false); }
-  }, [filterCreditsByCurrentMonth]);
+  }, [filterCreditsByBusinessMonth]);
 
   const fetchShifts = useCallback(async () => {
     try {
@@ -249,6 +235,9 @@ export default function OverviewSection({ onViewRegistry }) {
   const rawCard    = Number(todaySummary?.total_card    ?? 0);
   const rawMTN     = Number(todaySummary?.total_mtn     ?? 0);
   const rawAirtel  = Number(todaySummary?.total_airtel  ?? 0);
+  const bankCardAvailable = Number(todaySummary?.bank_card_available_balance ?? 0);
+  const mtnAvailable = Number(todaySummary?.mtn_available_balance ?? 0);
+  const airtelAvailable = Number(todaySummary?.airtel_available_balance ?? 0);
   const rawGross   = Number(todaySummary?.total_gross   ?? 0);
   const pendingCredits = Number(todaySummary?.pending_credit_requests_amount ?? 0);
   const settleTotal  = Number(todaySummary?.credit_settlements_today ?? 0);
@@ -272,6 +261,30 @@ export default function OverviewSection({ onViewRegistry }) {
 
   return (
     <div className="space-y-6">
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <DashboardStatCard
+          icon={<CreditCard size={16} />}
+          color="text-blue-500"
+          label="Bank / Card Available Balance"
+          value={bankCardAvailable}
+          sub="Account 1002; includes bank transfers"
+        />
+        <DashboardStatCard
+          icon={<Smartphone size={16} />}
+          color="text-yellow-500"
+          label="MTN Available Balance"
+          value={mtnAvailable}
+          sub="Posted MTN wallet activity"
+        />
+        <DashboardStatCard
+          icon={<Smartphone size={16} />}
+          color="text-red-500"
+          label="Airtel Available Balance"
+          value={airtelAvailable}
+          sub="Posted Airtel wallet activity"
+        />
+      </div>
 
       {/* Pending Credits Warning Banner */}
       {!dayClosed && pendingCredits > 0 && (

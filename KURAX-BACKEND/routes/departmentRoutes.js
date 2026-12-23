@@ -182,9 +182,12 @@ async function menuItemReport(department, from, to) {
             COALESCE(SUM(COALESCE(vr.original_price,0) * COALESCE(vr.original_quantity,1)),0) AS voided_total,
             COALESCE(SUM(COALESCE(vr.original_quantity,1)),0) AS voided_quantity
      FROM public.void_requests vr
+     JOIN public.orders report_order ON report_order.id = vr.order_id
      WHERE vr.status = 'Approved'
-       AND vr.resolved_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-       AND vr.resolved_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+       AND COALESCE(
+         report_order.business_date,
+         (COALESCE(report_order.timestamp, report_order.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+       ) BETWEEN $1::date AND $2::date
        AND EXISTS (
          SELECT 1
          FROM public.${department.table} t
@@ -291,9 +294,12 @@ async function departmentVoidedTotals(department, from, to) {
     `SELECT COALESCE(SUM(COALESCE(vr.original_price,0) * COALESCE(vr.original_quantity,1)),0) AS voided_total,
             COALESCE(SUM(COALESCE(vr.original_quantity,1)),0) AS voided_quantity
      FROM public.void_requests vr
+     JOIN public.orders report_order ON report_order.id = vr.order_id
      WHERE vr.status = 'Approved'
-       AND vr.resolved_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-       AND vr.resolved_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+       AND COALESCE(
+         report_order.business_date,
+         (COALESCE(report_order.timestamp, report_order.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+       ) BETWEEN $1::date AND $2::date
        AND EXISTS (
          SELECT 1
          FROM public.${department.table} t
@@ -319,11 +325,14 @@ async function departmentVoidedCostReport(department, from, to) {
       : "UPPER(COALESCE(NULLIF(it.station,''), NULLIF(ii.station,''), '')) = 'BARISTA'";
   const result = await pool.query(
     `WITH report_void_orders AS (
-       SELECT DISTINCT order_id
-       FROM public.void_requests
-       WHERE status = 'Approved'
-         AND resolved_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-         AND resolved_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+      SELECT DISTINCT request.order_id
+      FROM public.void_requests request
+      JOIN public.orders source_order ON source_order.id = request.order_id
+      WHERE request.status = 'Approved'
+        AND COALESCE(
+          source_order.business_date,
+          (COALESCE(source_order.timestamp, source_order.created_at, request.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+        ) BETWEEN $1::date AND $2::date
      ),
      approved_voids AS (
        SELECT request.id, request.order_id, request.item_name, request.resolved_at,
@@ -386,9 +395,7 @@ async function departmentVoidedCostReport(department, from, to) {
             AND item.item_sequence = request.void_sequence
           )
         )
-       WHERE request.resolved_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-         AND request.resolved_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
-         AND EXISTS (
+       WHERE EXISTS (
            SELECT 1
            FROM public.${department.table} t
            JOIN public.orders o ON o.id = t.order_id
@@ -489,7 +496,11 @@ async function productionStaffReport(department, from, to) {
      ) item ON true
      WHERE work.station=$3
        AND ${excludesPaymentMirror('source_order')}
-       AND ticket.ticket_date BETWEEN $1::date AND $2::date
+       AND COALESCE(
+         source_order.business_date,
+         ticket.ticket_date,
+         (COALESCE(source_order.timestamp, source_order.created_at, work.order_created_at, work.created_at) AT TIME ZONE 'Africa/Kampala')::date
+       ) BETWEEN $1::date AND $2::date
        AND (work.staff_id IS NOT NULL OR work.status='Voided')
      GROUP BY COALESCE(staff.name, work.staff_name, 'Unclaimed')
      ORDER BY items_claimed DESC, claimed_by`,
@@ -838,7 +849,8 @@ function requireDepartmentDirector(req, res, next) {
 }
 
 function dateRange(req, res) {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+  const today = req.businessDate
+    || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
   const from = req.query.from || today;
   const to = req.query.to || from;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
@@ -1242,8 +1254,7 @@ router.get('/reports/consolidated', async (req, res) => {
             `SELECT COUNT(*)::int AS total_orders, COALESCE(SUM(total_amount),0) AS total_sales,
               COALESCE(SUM(amount_paid),0) AS amount_collected, COALESCE(SUM(outstanding_amount),0) AS outstanding_balance
              FROM public.shisha_orders
-             WHERE created_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-               AND created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')`,
+              WHERE business_date BETWEEN $1::date AND $2::date`,
             [range.from, range.to]
           ),
           pool.query(
@@ -1256,8 +1267,7 @@ router.get('/reports/consolidated', async (req, res) => {
              LEFT JOIN public.shisha_orders o ON
                ((s.role='SHISHA_WAITER' AND o.shisha_waiter_id=s.id) OR
                 (s.role='SHISHA_CHEF' AND o.assigned_chef_id=s.id))
-               AND o.created_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-               AND o.created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+               AND o.business_date BETWEEN $1::date AND $2::date
              WHERE s.role IN ('SHISHA_WAITER','SHISHA_CHEF')
              GROUP BY s.id, s.name ORDER BY items_assigned DESC, s.name`,
             [range.from, range.to]

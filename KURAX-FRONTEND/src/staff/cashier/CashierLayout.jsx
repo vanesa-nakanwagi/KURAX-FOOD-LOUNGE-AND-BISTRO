@@ -35,6 +35,7 @@ export default function CashierLayout() {
   });
   const [grossCash, setGrossCash] = useState(0);    // Total from sales
   const [pettyOut, setPettyOut] = useState(0);      // Total from expenses
+  const [cashCounter, setCashCounter] = useState(null);
   const [activeTab, setActiveTab] = useState("cashier");
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [endingShift, setEndingShift] = useState(false);
@@ -56,6 +57,8 @@ export default function CashierLayout() {
     console.error("Gross fetch error:", err);
   }
 }, []);
+
+  const netCashOnCounter = cashCounter ?? (grossCash - pettyOut);
 
   // ── End Shift Handler ───────────────────────────────────────────────────────
   const handleEndShift = async () => {
@@ -120,7 +123,7 @@ export default function CashierLayout() {
         <div className="hidden md:flex flex-col items-end mr-4">
           <p className="text-[9px] font-black text-zinc-500 uppercase tracking-widest">Net Cash on Counter</p>
           <p className="text-sm font-black text-yellow-500">
-            UGX {(grossCash - pettyOut).toLocaleString()}
+            UGX {netCashOnCounter.toLocaleString()}
           </p>
         </div>
 
@@ -139,6 +142,7 @@ export default function CashierLayout() {
           <CashierDashboard 
             grossCash={grossCash} 
             pettyOut={pettyOut} 
+            onCashCounterChange={setCashCounter}
           />
         )}
 
@@ -189,7 +193,7 @@ export default function CashierLayout() {
             <div>
               <h2 className="text-xl font-black text-white uppercase tracking-tight">Close Shift?</h2>
               <p className="text-zinc-500 text-sm mt-2 px-2">
-                Ensure your cash balance matches <strong>UGX {(grossCash - pettyOut).toLocaleString()}</strong> before closing.
+                Ensure your cash balance matches <strong>UGX {netCashOnCounter.toLocaleString()}</strong> before closing.
               </p>
             </div>
             <div className="grid grid-cols-2 gap-3">

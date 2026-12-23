@@ -4,6 +4,7 @@ import * as XLSX from "xlsx";
 import API_URL from "../../config/api";
 import { cashierAuthHeaders } from "./cashierApi";
 import { downloadReportPdf } from "../reportExport";
+import { useData } from "../../customer/components/context/DataContext";
 
 function businessDateString(date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -16,8 +17,8 @@ function businessDateString(date) {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-function currentRange(preset) {
-  const end = new Date(`${businessDateString(new Date())}T00:00:00.000Z`);
+function currentRange(preset, baseDate = businessDateString(new Date())) {
+  const end = new Date(`${baseDate}T00:00:00.000Z`);
   const start = new Date(end);
   if (preset === "yesterday") {
     start.setUTCDate(start.getUTCDate() - 1);
@@ -54,12 +55,18 @@ const PRESETS = [
 ];
 
 export default function CashierReports() {
+  const { businessDate } = useData();
+  const activeBusinessDate = businessDate || businessDateString(new Date());
   const [preset, setPreset] = useState("today");
-  const [range, setRange] = useState(() => currentRange("today"));
+  const [range, setRange] = useState(() => currentRange("today", activeBusinessDate));
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    if (preset !== "custom") setRange(currentRange(preset, activeBusinessDate));
+  }, [activeBusinessDate, preset]);
 
   const loadReport = useCallback(async (signal) => {
     setLoading(true);
@@ -117,7 +124,7 @@ export default function CashierReports() {
 
   function choosePreset(value) {
     setPreset(value);
-    if (value !== "custom") setRange(currentRange(value));
+    if (value !== "custom") setRange(currentRange(value, activeBusinessDate));
   }
 
   function downloadExcel() {

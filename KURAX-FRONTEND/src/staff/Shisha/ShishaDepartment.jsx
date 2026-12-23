@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import {
-  ArrowLeft, ArrowRight, Ban, Check, ChefHat, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, ShoppingCart, Trash2, X,
+  ArrowLeft, ArrowRight, Ban, BellRing, Check, ChefHat, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, ShoppingCart, Trash2, X,
   Download, Package, Plus, RefreshCw, Search, Users, Wallet,
 } from 'lucide-react';
 import API_URL from '../../config/api';
@@ -89,8 +89,8 @@ function todayInKampala() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
 }
 
-function rangeFor(mode) {
-  const today = todayInKampala();
+function rangeFor(mode, businessDate = todayInKampala()) {
+  const today = businessDate;
   const current = new Date(`${today}T12:00:00Z`);
   if (mode === 'yesterday') {
     current.setUTCDate(current.getUTCDate() - 1);
@@ -136,7 +136,9 @@ function Field({ label, ...props }) {
 export default function ShishaDepartment({ requiredRole = null }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { setCurrentUser } = useData();
+  const { setCurrentUser, businessDate: activeBusinessDate } = useData();
+  const reportBusinessDate = activeBusinessDate || todayInKampala();
+  const reportBusinessDateRef = useRef(reportBusinessDate);
   const [session, setSession] = useState(() => readSession(requiredRole));
   const [email, setEmail] = useState('');
   const [pin, setPin] = useState('');
@@ -161,9 +163,9 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [productionFrom, setProductionFrom] = useState(todayInKampala);
   const [productionTo, setProductionTo] = useState(todayInKampala);
   const [reportMode, setReportMode] = useState('today');
-  const [reportMonth, setReportMonth] = useState(() => todayInKampala().slice(0, 7));
-  const [reportFrom, setReportFrom] = useState(todayInKampala);
-  const [reportTo, setReportTo] = useState(todayInKampala);
+  const [reportMonth, setReportMonth] = useState(() => reportBusinessDate.slice(0, 7));
+  const [reportFrom, setReportFrom] = useState(reportBusinessDate);
+  const [reportTo, setReportTo] = useState(reportBusinessDate);
   const [cart, setCart] = useState([]);
   const [table, setTable] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
@@ -178,6 +180,24 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const previousDate = reportBusinessDateRef.current;
+    if (previousDate === reportBusinessDate) return;
+    reportBusinessDateRef.current = reportBusinessDate;
+
+    if (reportMode === 'today' || reportMode === 'yesterday' || reportMode === 'week' || reportMode === 'month') {
+      const [from, to] = rangeFor(reportMode, reportBusinessDate);
+      setReportFrom(from);
+      setReportTo(to);
+    } else if (reportMode === 'specific-month' && reportMonth === previousDate.slice(0, 7)) {
+      const nextMonth = reportBusinessDate.slice(0, 7);
+      setReportMonth(nextMonth);
+      const [from, to] = rangeForMonth(nextMonth);
+      setReportFrom(from);
+      setReportTo(to);
+    }
+  }, [reportBusinessDate, reportMode, reportMonth]);
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
 
   useEffect(() => {
@@ -500,7 +520,9 @@ export default function ShishaDepartment({ requiredRole = null }) {
   function chooseReportMode(mode) {
     setReportMode(mode);
     if (mode !== 'custom') {
-      const [from, to] = mode === 'specific-month' ? rangeForMonth(reportMonth) : rangeFor(mode);
+      const [from, to] = mode === 'specific-month'
+        ? rangeForMonth(reportMonth)
+        : rangeFor(mode, reportBusinessDate);
       setReportFrom(from);
       setReportTo(to);
     }
@@ -1114,34 +1136,74 @@ function OrderCard({ order, role, staffId, paymentMethods, setPaymentMethods, to
     if (claimed) setOrderClaimPin('');
   };
   const hasAnyClaimedWork = (order.items || []).some(item => item.production_staff_id);
+  const itemsAwaitingNotification = (order.items || []).filter(item => {
+    const status = String(item.production_status || '').toLowerCase();
+    const notificationStatus = String(item.notification_status || '').toLowerCase();
+    return Boolean(item.production_work_id)
+      && ['claimed', 'preparing', 'completed'].includes(status)
+      && !item.notified_at
+      && !['sent', 'sending'].includes(notificationStatus);
+  });
+  const notifyWaiterItem = async item => {
+    const status = String(item.production_status || '').toLowerCase();
+    if (status === 'claimed') {
+      await request(`/production/work/${item.production_work_id}/status`, token, {
+        method: 'PATCH',
+        body: { status: 'Preparing' },
+      });
+    }
+    if (['claimed', 'preparing'].includes(status)) {
+      await request(`/production/work/${item.production_work_id}/status`, token, {
+        method: 'PATCH',
+        body: { status: 'Completed' },
+      });
+    }
+    return request(`/production/work/${item.production_work_id}/notify`, token, {
+      method: 'POST',
+      body: {},
+    });
+  };
   const notifyWaiter = item => runAction(async () => {
     try {
-      if (item.production_status === 'Claimed') {
-        await request(`/production/work/${item.production_work_id}/status`, token, {
-          method: 'PATCH',
-          body: { status: 'Preparing' },
-        });
-      }
-      if (['Claimed', 'Preparing'].includes(item.production_status)) {
-        await request(`/production/work/${item.production_work_id}/status`, token, {
-          method: 'PATCH',
-          body: { status: 'Completed' },
-        });
-      }
-      return await request(`/production/work/${item.production_work_id}/notify`, token, {
-        method: 'POST',
-        body: {},
-      });
+      return await notifyWaiterItem(item);
     } catch (error) {
       await refreshData();
       throw error;
     }
   }, 'The Shisha item was marked ready and the waiter was notified.');
+  const notifyAllWaiters = () => runAction(async () => {
+    let notifiedCount = 0;
+    const failures = [];
+    for (const item of itemsAwaitingNotification) {
+      try {
+        await notifyWaiterItem(item);
+        notifiedCount += 1;
+      } catch (notifyError) {
+        failures.push(`${item.name || 'Item'}: ${notifyError.message}`);
+      }
+    }
+    if (failures.length) {
+      await refreshData();
+      throw new Error(`Notified ${notifiedCount} of ${itemsAwaitingNotification.length} items. ${failures.join('; ')}`);
+    }
+    return notifiedCount;
+  }, count => `Waiter notified for all ${count} Shisha items.`);
   const total = money(order.total_amount);
   return (
     <article className="rounded-xl border border-zinc-200 bg-white p-5">
       <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-widest text-amber-800">{order.reference || `SH-${String(order.id).padStart(4, '0')}`} · Table {order.table_id}</p><h3 className="mt-1 text-xl font-black">{total}</h3></div><span className="rounded-full bg-zinc-100 px-3 py-1 text-[10px] font-black uppercase tracking-wider">{String(order.order_status).replaceAll('_', ' ')}</span></div>
-      <div className="my-4 space-y-3 border-y border-zinc-100 py-3">{(order.items || []).map((item, index) => {
+      <div className="my-4 space-y-3 border-y border-zinc-100 py-3">
+        {role === 'SHISHA_HOD' && itemsAwaitingNotification.length > 1 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+            <p className="text-xs font-bold text-emerald-900">
+              Notify the waiter for all {itemsAwaitingNotification.length} items
+            </p>
+            <Button tone="dark" disabled={busy} onClick={notifyAllWaiters}>
+              <BellRing size={14} /> {busy ? 'Notifying…' : 'Notify all'}
+            </Button>
+          </div>
+        )}
+        {(order.items || []).map((item, index) => {
         const approvedQuantity = Number(item.approved_void_quantity || 0);
         const pendingQuantity = Number(item.pending_void_quantity || 0);
         const availableQuantity = Number(item.quantity) - approvedQuantity - pendingQuantity;
@@ -1198,7 +1260,8 @@ function OrderCard({ order, role, staffId, paymentMethods, setPaymentMethods, to
             <Button type="submit" disabled={busy}><Ban size={14} /> Request void</Button>
           </form>}
         </div>;
-      })}</div>
+      })}
+      </div>
       <div className="grid gap-1 text-xs text-zinc-500"><span>Waiter: {order.waiter_name}</span>{order.chef_name && <span>Mixer: {order.chef_name}</span>}{order.notes && <span>Note: {order.notes}</span>}<span>Payment: {String(order.payment_status).replaceAll('_', ' ')} · paid {money(order.amount_paid)} · due {money(order.outstanding_amount)}</span></div>
       <div className="mt-4 flex flex-wrap gap-2">
         {role === 'SHISHA_CHEF' && ((order.order_status === 'PENDING' && !order.assigned_chef_id && !hasAnyClaimedWork) || (order.order_status === 'ASSIGNED' && Number(order.assigned_chef_id) === Number(staffId))) && <form onSubmit={claimOrder} className="flex flex-wrap items-center gap-2"><input aria-label={`Mixer PIN to claim order ${order.reference || order.id}`} type="password" inputMode="numeric" pattern="[0-9]{4,8}" minLength={4} maxLength={8} required value={orderClaimPin} onChange={event => setOrderClaimPin(event.target.value.replace(/\D/g, ''))} placeholder="Mixer PIN" disabled={busy} className="w-32 rounded-lg border border-zinc-200 px-3 py-2 text-sm tracking-widest disabled:opacity-50" /><Button type="submit" tone="accent" disabled={busy}>Verify PIN</Button></form>}

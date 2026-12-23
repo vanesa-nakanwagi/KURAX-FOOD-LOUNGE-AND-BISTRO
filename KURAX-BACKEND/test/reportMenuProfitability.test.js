@@ -76,4 +76,41 @@ test('menu profitability uses source order items instead of payment-copy snapsho
     assert.match(query, /paidAmount/);
     assert.doesNotMatch(query, /original_order_ids::text LIKE/);
   }
+  assert.match(salesQuery, /COALESCE\(o\.business_date/);
+  assert.match(directCostQuery, /sold\.business_date/);
+});
+
+test('menu profitability defaults its end date to the active business date', async () => {
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    if (sql.includes('SELECT id, name, role, is_active FROM public.staff')) {
+      return { rows: [accountant] };
+    }
+    if (sql.includes('AS quantity_sold') && sql.includes('FROM public.orders o')) {
+      return { rows: [] };
+    }
+    return { rows: [] };
+  };
+
+  try {
+    const app = express();
+    app.use((req, res, next) => {
+      req.businessDate = '2026-12-21';
+      next();
+    });
+    app.use('/api/reports', reportRoutes);
+    const token = createSessionToken({ ...accountant, scope: 'restaurant' });
+
+    await withServer(app, async (url) => {
+      const response = await fetch(`${url}/api/reports/menu-profitability`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.equal(result.endDate, '2026-12-21');
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
 });

@@ -782,12 +782,10 @@ router.get('/history', async (req, res) => {
        ) item_price ON true
        WHERE ($1::integer IS NULL OR work.staff_id=$1)
          AND (work.claimed_at IS NOT NULL OR ($1::integer IS NULL AND work.status='Voided'))
-         AND (CASE WHEN work.status='Voided' THEN work.updated_at
-                   ELSE COALESCE(work.claimed_at, work.order_created_at, work.created_at) END
-              AT TIME ZONE 'Africa/Kampala') >= $2::date
-         AND (CASE WHEN work.status='Voided' THEN work.updated_at
-                   ELSE COALESCE(work.claimed_at, work.order_created_at, work.created_at) END
-              AT TIME ZONE 'Africa/Kampala') < ($3::date + INTERVAL '1 day')
+         AND COALESCE(
+           source_order.business_date,
+           (COALESCE(source_order.timestamp, source_order.created_at, work.order_created_at, work.created_at) AT TIME ZONE 'Africa/Kampala')::date
+         ) BETWEEN $2::date AND $3::date
          AND ($4::text IS NULL OR work.station=$4)
        ORDER BY COALESCE(work.claimed_at, work.updated_at) DESC`,
       [staffId, from, to, station]

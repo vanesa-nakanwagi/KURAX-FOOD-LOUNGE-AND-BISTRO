@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPettyExpense, updatePettyExpense } from '../helpers/pettyCash.js';
+import {
+  createPettyExpense,
+  getAvailablePaymentBalances,
+  getCounterCash,
+  updatePettyExpense,
+} from '../helpers/pettyCash.js';
 
 function createTransactionClient(responses) {
   const queries = [];
@@ -24,6 +29,7 @@ test('createPettyExpense uses the provided transaction client without committing
     { rows: [] },
     { rows: [{ total_cash: '100', day_closed: false }] },
     { rows: [{ total: '0' }] },
+    { rows: [{ total: '15' }] },
     { rows: [{ id: 1, entry_date: '2026-03-01', amount: '10' }] },
   ]);
 
@@ -35,8 +41,8 @@ test('createPettyExpense uses the provided transaction client without committing
     logged_by: 'Cashier',
   });
 
-  assert.equal(result.cashBefore, 100);
-  assert.equal(result.cashAfter, 90);
+  assert.equal(result.cashBefore, 85);
+  assert.equal(result.cashAfter, 75);
   assert.equal(client.queries.some((sql) => /\b(BEGIN|COMMIT|ROLLBACK)\b/.test(sql)), false);
 });
 
@@ -46,6 +52,7 @@ test('updatePettyExpense uses the provided transaction client without committing
     { rows: [] },
     { rows: [{ total_cash: '100', day_closed: false }] },
     { rows: [{ total: '20' }] },
+    { rows: [{ total: '10' }] },
     { rows: [{ id: 1, amount: '30' }] },
   ]);
 
@@ -56,7 +63,115 @@ test('updatePettyExpense uses the provided transaction client without committing
     logged_by: 'Cashier',
   });
 
-  assert.equal(result.cashBefore, 80);
-  assert.equal(result.cashAfter, 50);
+  assert.equal(result.cashBefore, 70);
+  assert.equal(result.cashAfter, 40);
   assert.equal(client.queries.some((sql) => /\b(BEGIN|COMMIT|ROLLBACK)\b/.test(sql)), false);
+});
+
+test('getCounterCash subtracts cash-paid inventory receipts but not other payment methods or reversed receipts', async () => {
+  const queries = [];
+  const db = {
+    async query(sql, values) {
+      queries.push({ sql, values });
+      if (queries.length === 1) {
+        return { rows: [{ cash_sales: '100', petty_expenses: '10' }] };
+      }
+      if (queries.length === 2) return { rows: [{ total: '25' }] };
+      return { rows: [{ balance: '0', entry_count: '0', daily_balance: '0', daily_entry_count: '0' }] };
+    },
+  };
+
+  const result = await getCounterCash(db, '2026-03-01');
+
+  assert.deepEqual(result, {
+    cashSales: 100,
+    pettyExpenses: 10,
+    inventoryCashPurchases: 25,
+    cashOnCounter: 65,
+    cashOnCounterToday: 65,
+  });
+  assert.deepEqual(queries[1].values, ['2026-03-01']);
+  assert.match(queries[1].sql, /purchase_entry\.status = 'Posted'/);
+  assert.match(queries[1].sql, /purchase_line\.account_code = '1001'/);
+  assert.match(queries[1].sql, /pr\.purchase_type = 'INVENTORY'/);
+  assert.deepEqual(queries[2].values, ['2026-03-01']);
+  assert.match(queries[2].sql, /je\.status = 'Posted'/);
+  assert.match(queries[2].sql, /je\.reversal_of IS NULL/);
+  assert.match(queries[2].sql, /gl\.entry_date = \$1::date/);
+});
+
+test('getCounterCash uses active ledger balances and excludes reversed transaction pairs', async () => {
+  const db = {
+    async query(sql) {
+      if (/daily_summary/.test(sql)) {
+        return { rows: [{ cash_sales: '15000', petty_expenses: '0' }] };
+      }
+      if (/purchase_receipts/.test(sql)) return { rows: [{ total: '0' }] };
+      return { rows: [{ balance: '10000', entry_count: '2', daily_balance: '5000', daily_entry_count: '2' }] };
+    },
+  };
+
+  const result = await getCounterCash(db, '2026-12-22');
+
+  assert.equal(result.cashOnCounter, 10000);
+  assert.equal(result.cashOnCounterToday, 5000);
+});
+
+test('getCounterCash does not fall back to gross sales when all ledger entries are reversed', async () => {
+  const db = {
+    async query(sql) {
+      if (/daily_summary/.test(sql)) {
+        return { rows: [{ cash_sales: '15000', petty_expenses: '0' }] };
+      }
+      if (/purchase_receipts/.test(sql)) return { rows: [{ total: '0' }] };
+      return { rows: [{ balance: '0', entry_count: '1', daily_balance: '0', daily_entry_count: '1' }] };
+    },
+  };
+
+  const result = await getCounterCash(db, '2026-12-22');
+
+  assert.equal(result.cashOnCounter, 0);
+  assert.equal(result.cashOnCounterToday, 0);
+});
+
+test('getCounterCash keeps prior-day cash as an opening balance, not new-day counter cash', async () => {
+  const db = {
+    async query(sql) {
+      if (/daily_summary/.test(sql)) {
+        return { rows: [{ cash_sales: '0', petty_expenses: '0' }] };
+      }
+      if (/purchase_receipts/.test(sql)) return { rows: [{ total: '0' }] };
+      return { rows: [{ balance: '5000', entry_count: '1', daily_balance: '0', daily_entry_count: '0' }] };
+    },
+  };
+
+  const result = await getCounterCash(db, '2026-12-23');
+
+  assert.equal(result.cashOnCounter, 5000);
+  assert.equal(result.cashOnCounterToday, 0);
+});
+
+test('available payment balances use posted bank, MTN, and Airtel ledger activity through the requested date', async () => {
+  const queries = [];
+  const db = {
+    async query(sql, values) {
+      queries.push({ sql, values });
+      return { rows: [{ bank_card: '125000', mtn: '75000', airtel: '25000' }] };
+    },
+  };
+
+  const result = await getAvailablePaymentBalances(db, '2026-03-01');
+
+  assert.deepEqual(result, {
+    bankCardAvailableBalance: 125000,
+    mtnAvailableBalance: 75000,
+    airtelAvailableBalance: 25000,
+  });
+  assert.deepEqual(queries[0].values, ['2026-03-01']);
+  assert.match(queries[0].sql, /SUM\(gl\.debit - gl\.credit\)/);
+  assert.match(queries[0].sql, /je\.status = 'Posted'/);
+  assert.match(queries[0].sql, /je\.reversal_of IS NULL/);
+  assert.match(queries[0].sql, /je\.system_type = 'MAIN'/);
+  assert.match(queries[0].sql, /gl\.account_code = '1002'/);
+  assert.match(queries[0].sql, /gl\.entry_date <= \$1::date/);
 });

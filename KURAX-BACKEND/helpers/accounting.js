@@ -274,9 +274,11 @@ export async function ensureAccountingDataModel() {
       status TEXT NOT NULL DEFAULT 'Outstanding' CHECK (status IN ('Outstanding', 'Partially Paid', 'Fully Settled')),
       payment_method TEXT,
       settlement_date DATE,
+      business_date DATE,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE public.accounts_receivable ADD COLUMN IF NOT EXISTS business_date DATE;`,
     `CREATE TABLE IF NOT EXISTS public.accounts_payable (
       id SERIAL PRIMARY KEY,
       reference TEXT NOT NULL,
@@ -288,9 +290,11 @@ export async function ensureAccountingDataModel() {
       due_date DATE,
       payment_method TEXT,
       paid_at TIMESTAMPTZ,
+      business_date DATE,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
-    );`
+    );`,
+    `ALTER TABLE public.accounts_payable ADD COLUMN IF NOT EXISTS business_date DATE;`
   ];
 
   for (const statement of statements) {
@@ -878,6 +882,18 @@ export async function postBackdatedExpense({
   }
 }
 
+export function assertReversalDateNotBeforeEntryDate(reversalDate, originalEntryDate) {
+  const entryDate = originalEntryDate instanceof Date
+    ? originalEntryDate.toISOString().slice(0, 10)
+    : String(originalEntryDate || '').trim().slice(0, 10);
+  if (reversalDate < entryDate) {
+    throw Object.assign(
+      new Error(`The reversal date cannot be earlier than the original entry date (${entryDate}).`),
+      { statusCode: 400 }
+    );
+  }
+}
+
 export async function reverseJournalEntry({ journalEntryId, reversalDate, reason, actor, actorStaffId = null, queryable = null }) {
   const normalizedReason = String(reason || '').trim();
   if (!normalizedReason) {
@@ -908,6 +924,7 @@ export async function reverseJournalEntry({ journalEntryId, reversalDate, reason
     if (!original) {
       throw Object.assign(new Error('Journal entry not found.'), { statusCode: 404 });
     }
+    assertReversalDateNotBeforeEntryDate(requestedDate, original.entry_date);
     if (original.status !== 'Posted' || original.reversal_of) {
       throw Object.assign(new Error('Only unreversed posted journal entries can be reversed.'), { statusCode: 409 });
     }
@@ -1873,6 +1890,19 @@ export async function getAuditTrail({ limit, offset = 0, search, startDate, endD
          WHERE audit.entity_type = 'inventory_adjustment'
            AND audit.entity_id = ia.id
        )
+     ),
+     dated_audit_entries AS (
+       SELECT audit_entries.*,
+              CASE
+                WHEN entity_type = 'journal_entry' THEN COALESCE(
+                  (SELECT entry_date::date FROM public.journal_entries WHERE id = entity_id),
+                  (created_at AT TIME ZONE 'Africa/Kampala')::date
+                )
+                WHEN details->>'business_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                  THEN LEFT(details->>'business_date', 10)::date
+                ELSE (created_at AT TIME ZONE 'Africa/Kampala')::date
+              END AS audit_date
+       FROM audit_entries
      )`;
   const conditions = [];
   const searchParams = [];
@@ -1882,7 +1912,7 @@ export async function getAuditTrail({ limit, offset = 0, search, startDate, endD
   }
   if (startDate && endDate) {
     searchParams.push(startDate, endDate);
-    conditions.push(`created_at::date BETWEEN $${searchParams.length - 1} AND $${searchParams.length}`);
+    conditions.push(`audit_date BETWEEN $${searchParams.length - 1}::date AND $${searchParams.length}::date`);
   }
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const pageParams = [...searchParams];
@@ -1893,14 +1923,14 @@ export async function getAuditTrail({ limit, offset = 0, search, startDate, endD
   const result = await pool.query(
     `${auditEntries}
      SELECT entity_type, entity_id, action, actor, details, created_at
-     FROM audit_entries ${whereClause}
+     FROM dated_audit_entries ${whereClause}
      ORDER BY created_at DESC, entity_type ASC, entity_id DESC ${pageClause}`,
     pageParams
   );
   if (!limit) return result.rows;
 
   const countResult = await pool.query(
-    `${auditEntries} SELECT COUNT(*) AS total_records FROM audit_entries ${whereClause}`,
+    `${auditEntries} SELECT COUNT(*) AS total_records FROM dated_audit_entries ${whereClause}`,
     searchParams
   );
   return { entries: result.rows, totalRecords: Number(countResult.rows[0]?.total_records || 0) };

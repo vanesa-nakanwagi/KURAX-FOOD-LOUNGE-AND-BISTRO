@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   BookOpen, User, Phone, Calendar,
   RefreshCw, FileText, CheckCircle2,
@@ -6,12 +6,21 @@ import {
   Banknote, CreditCard, Smartphone
 } from "lucide-react";
 import API_URL from "../../../config/api";
+import { useData } from "../../../customer/components/context/DataContext";
 
 // ─── UTILS ───────────────────────────────────────────────────────────────────
-function kampalaMonth(offset = 0) {
+function kampalaMonth(offset = 0, businessDate = null) {
+  if (businessDate && offset === 0) return businessDate.slice(0, 7);
   const d = new Date(new Date().toLocaleString("en-US", { timeZone: "Africa/Nairobi" }));
   d.setMonth(d.getMonth() + offset);
   return d.toISOString().substring(0, 7);
+}
+function creditBusinessMonth(value) {
+  const date = String(value || "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date.slice(0, 7);
+  return value
+    ? new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date(value)).slice(0, 7)
+    : "";
 }
 function monthLabel(ym) {
   const [y, m] = ym.split("-");
@@ -100,7 +109,17 @@ function Divider() {
 
 // ─── MAIN ─────────────────────────────────────────────────────────────────────
 export default function FinancesSection({ creditsData = [], creditStats = {}, CreditStatusBadge: ExternalBadge }) {
-  const [month, setMonth] = useState(() => kampalaMonth());
+  const { businessDate } = useData();
+  const [month, setMonth] = useState(() => kampalaMonth(0, businessDate));
+  const previousBusinessMonthRef = useRef(kampalaMonth(0, businessDate));
+
+  useEffect(() => {
+    const nextBusinessMonth = kampalaMonth(0, businessDate);
+    const previousBusinessMonth = previousBusinessMonthRef.current;
+    previousBusinessMonthRef.current = nextBusinessMonth;
+    if (previousBusinessMonth === nextBusinessMonth) return;
+    setMonth(current => current === previousBusinessMonth ? nextBusinessMonth : current);
+  }, [businessDate]);
 
   const [profit,      setProfit]      = useState(null);
   const [profitLoad,  setProfitLoad]  = useState(true);
@@ -116,9 +135,7 @@ export default function FinancesSection({ creditsData = [], creditStats = {}, Cr
   // Filter credits by selected month
   const filteredByMonthCredits = useMemo(() => {
     return creditsData.filter(credit => {
-      const creditDate = credit.created_at || credit.confirmed_at;
-      if (!creditDate) return false;
-      const creditMonth = creditDate.substring(0, 7);
+      const creditMonth = creditBusinessMonth(credit.business_date || credit.created_at || credit.confirmed_at);
       return creditMonth === month;
     });
   }, [creditsData, month]);

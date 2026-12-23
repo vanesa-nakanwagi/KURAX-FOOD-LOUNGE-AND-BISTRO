@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+
+process.env.DATABASE_URL = 'postgres://test:test@127.0.0.1:65432/physical_count_business_date_test';
+const { default: pool } = await import('../db.js');
+const originalQuery = pool.query;
+pool.query = async () => ({ rows: [] });
+const { default: accountantRoutes } = await import('../routes/accountantRoutes.js');
+pool.query = originalQuery;
+
+async function withServer(app, callback) {
+  const server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    return await callback(`http://127.0.0.1:${server.address().port}`);
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+function createApp() {
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.businessDate = '2026-12-23';
+    next();
+  });
+  app.use('/api/accountant', accountantRoutes);
+  return app;
+}
+
+test('physical count reads only the active business date', async () => {
+  const calls = [];
+  pool.query = async (sql, params) => {
+    calls.push({ sql, params });
+    return { rows: [] };
+  };
+
+  try {
+    await withServer(createApp(), async (url) => {
+      const response = await fetch(`${url}/api/accountant/physical-count`);
+      assert.equal(response.status, 200);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+
+  assert.match(calls[0].sql, /WHERE count_date = \$1/);
+  assert.deepEqual(calls[0].params, ['2026-12-23']);
+});
+
+test('physical count saves or updates the active business date only', async () => {
+  const calls = [];
+  pool.query = async (sql, params) => {
+    calls.push({ sql, params });
+    return { rows: sql.includes('RETURNING id') ? [{ id: 1 }] : [] };
+  };
+
+  try {
+    await withServer(createApp(), async (url) => {
+      const response = await fetch(`${url}/api/accountant/physical-count`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cash: 100, mtn: 0, airtel: 0, card: 0 }),
+      });
+      assert.equal(response.status, 200);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+
+  assert.deepEqual(calls[0].params, ['2026-12-23']);
+  assert.match(calls[1].sql, /ON CONFLICT \(count_date\) DO UPDATE/);
+  assert.equal(calls[1].params[0], '2026-12-23');
+});

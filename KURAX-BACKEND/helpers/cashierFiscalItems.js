@@ -253,6 +253,11 @@ export function buildCashierPaymentSnapshotFromOrders({
       }
       continue;
     }
+    if (queue?.is_item !== true && item.paymentRequested === true) continue;
+    if (queue?.is_item === true && item.paymentRequested === true
+      && Number(item.cashierQueueId) !== queueId) {
+      return failure('The selected item is pending on a different cashier request.');
+    }
 
     const entryKey = `${orderId ?? 'queue'}:${itemIndex ?? 'item'}`;
     if (seenEntries.has(entryKey)) return failure('The queue references the same item more than once.');
@@ -393,6 +398,7 @@ export function buildCashierPaymentSnapshotFromOrders({
         payment_method: String(paymentMethod || '').toLowerCase(),
         transaction_id: transactionId || null,
         paymentRequested: false,
+        cashierQueueId: null,
       };
       updatedOrders.set(orderId, updatedItems);
     }

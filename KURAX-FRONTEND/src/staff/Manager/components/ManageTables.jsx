@@ -13,13 +13,16 @@ import API_URL from "../../../config/api";
 import { filterCreditsForStaff } from "../../../utils/creditSummary";
 import {
   getActiveOrderItems,
+  getOrderBusinessDate,
   getPaidOrderItems,
-  hasOutstandingCreditItems,
-  hasReadyForServiceItems,
+  getOrderItemsWithPaymentState,
+  getOrderServiceState,
+  getReadyOrderItemLines,
+  getServiceTabItems,
   isManagerCreatedOrder,
   isOrderOwnedByStaff,
   isItemFullyPaid,
-  isItemReadyForService,
+  isOrderItemServed,
 } from "../../../utils/paymentStatus";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
 import OrderBillPreview from "../../components/OrderBillPreview";
@@ -552,11 +555,13 @@ function OrderCard({
   order, 
   theme, 
   onServeItem,
+  onServeAllItems,
   onPayTable,
   onPayItem,
   onVoidItem,
   tablePaymentPending,
   isPaying,
+  isServing,
 }) {
   const [expanded, setExpanded] = useState(false);
   const navigate = useNavigate();
@@ -566,6 +571,7 @@ function OrderCard({
 
   const allNonVoidedItems = (order.items || []).filter(i => i.status !== "VOIDED" && !i.voidProcessed);
   const nonVoidedItems = getActiveOrderItems(order.items || []);
+  const readyItems = getReadyOrderItemLines(nonVoidedItems);
   const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemPayableAmount(item), 0);
   const hasUnpricedMeasuredPour = nonVoidedItems.some(item => (
     !item._rowPaid && isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
@@ -573,11 +579,11 @@ function OrderCard({
   const remainingTotalLabel = hasUnpricedMeasuredPour
     ? remainingTotal > 0 ? `${fmtUGX(remainingTotal)} + pour price at cashier` : "Pour price at cashier"
     : fmtUGX(remainingTotal);
-  const isReady = nonVoidedItems.some(item => item.readyForService && !item.served);
+  const isReady = readyItems.length > 0;
   const isServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item =>
     item.served === true || item._orderStatus === "Served" || isItemFullyPaid(item)
   );
-  const hasServedItems = nonVoidedItems.some(item => item.served === true);
+  const hasServedItems = order.hasServedItems === true || nonVoidedItems.some(isOrderItemServed);
 
   const hasPendingVoid    = allNonVoidedItems.some(item => item.voidRequested === true && item.voidProcessed !== true);
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
@@ -706,6 +712,15 @@ function OrderCard({
             ${isDark ? "bg-white/5 text-zinc-400" : "bg-zinc-50 text-yellow-900"}`}>
           <Utensils size={10} /> {expanded ? "Hide Items" : "View Items"} {expanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
         </button>
+        {readyItems.length > 1 && (
+          <button
+            onClick={() => onServeAllItems?.(readyItems)}
+            disabled={isServing}
+            className="mt-2 w-full rounded-lg bg-emerald-500/10 py-2 text-[8px] font-black uppercase tracking-widest text-emerald-600 transition-all hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:text-[9px]"
+          >
+            {isServing ? "Serving..." : `Serve all (${readyItems.length})`}
+          </button>
+        )}
       </div>
 
       {expanded && (
@@ -718,7 +733,7 @@ function OrderCard({
           </div>
           {nonVoidedItems.map((item, i) => {
             const isPaid = isItemFullyPaid(item);
-            const isItemServed = item.served === true;
+            const isItemServed = isOrderItemServed(item);
             const isPendingPayment = item.paymentRequested === true && !isPaid;
             const isPendingComp = item.complimentaryRequestPending === true;
             const isCreditRejected = item.creditRejected === true;
@@ -759,7 +774,7 @@ function OrderCard({
                       </button>
                     )}
                     {item.readyForService && !isItemServed && !isPaid && item.status !== 'VOIDED' &&
-                     !item.voidProcessed && !isVoidRequested && !isPendingPayment && !isCreditRequested && (
+                     !item.voidProcessed && !isVoidRequested && !isPendingPayment && !isCreditRequested && !isPendingComp && !isServing && (
                       <button onClick={() => onServeItem && onServeItem(item)}
                         className="px-2 py-1 bg-emerald-500/10 text-emerald-600 rounded-lg hover:bg-emerald-500/20 text-[8px] font-black uppercase" title="Serve this ready item">
                         Serve
@@ -882,9 +897,9 @@ function VoidedItemsPanel({ voidedItems, theme }) {
 
 // ─── MAIN COMPONENT ───────────────────────────────────────────────────────────
 export default function OrderHistory({ onAddItems }) {
-  const { orders = [], currentUser, refreshData } = useData() || {};
+  const { orders = [], currentUser, refreshData, businessDate } = useData() || {};
   const { theme } = useTheme();
-  const today = getTodayLocal();
+  const today = businessDate || getTodayLocal();
 
   const savedUser = useMemo(() => {
     try { return JSON.parse(localStorage.getItem("kurax_user") || "{}"); }
@@ -905,7 +920,9 @@ export default function OrderHistory({ onAddItems }) {
   const [voidTarget,   setVoidTarget]   = useState(null);
   const [creditsData,  setCreditsData]  = useState([]);
   const [managerPaidOrders, setManagerPaidOrders] = useState([]);
+  const [managerTableOrders, setManagerTableOrders] = useState([]);
   const [isPaying,     setIsPaying]     = useState(false);
+  const [isServing, setIsServing] = useState(false);
 
   const [pendingPayments, setPendingPayments] = useState(() => loadPendingFromLS());
 
@@ -979,19 +996,9 @@ export default function OrderHistory({ onAddItems }) {
     });
   }, [orders]);
 
-  const managerOrders = useMemo(() => {
-    if (!currentStaffId && !currentStaffName) return [];
-    return (orders || []).filter(o =>
-      isManagerCreatedOrder(o) && isOrderOwnedByStaff(o, currentStaffId, currentStaffName)
-    );
-  }, [orders, currentStaffId, currentStaffName]);
-
-  const dailyStaffOrders = useMemo(() => managerOrders.filter(order => {
-    const timestamp = order.timestamp || order.created_at;
-    return !order.sent_to_cashier || hasOutstandingCreditItems(order) ||
-      (timestamp && toLocalDateStr(new Date(timestamp)) === today) ||
-      hasReadyForServiceItems(order);
-  }), [managerOrders, today]);
+  const dailyStaffOrders = useMemo(() => managerTableOrders.filter(order => {
+    return getOrderBusinessDate(order) === today;
+  }), [managerTableOrders, today]);
 
   const managerCredits = useMemo(() => creditsData.filter(credit => {
     return filterCreditsForStaff([credit], currentStaffName, currentStaffId).length > 0;
@@ -1001,7 +1008,8 @@ export default function OrderHistory({ onAddItems }) {
     const groups = {};
     dailyStaffOrders.forEach(order => {
       const key      = (order.table_name || order.tableName || "WALK-IN").trim().toUpperCase();
-      const rowPaid  = order.status === "Paid" || order.is_paid || order.isPaid;
+      const orderItems = getOrderItemsWithPaymentState(order);
+      const rowPaid = orderItems.length > 0 && orderItems.every(item => isItemFullyPaid(item));
       if (!groups[key]) {
         groups[key] = {
           tableName: key,
@@ -1018,12 +1026,8 @@ export default function OrderHistory({ onAddItems }) {
       g.total += Number(order.total) || 0;
       g.orderIds.push(order.id);
       g._rows.push({ id: order.id, paid: rowPaid, total: Number(order.total) || 0 });
-      (order.items || []).forEach((item, orderItemIndex) => {
-        const row = {
-          ...item,
-          _rowPaid: isItemFullyPaid(item)
-            || (rowPaid && item.complimentary !== true && item.creditRequested !== true),
-        };
+      orderItems.forEach((item, orderItemIndex) => {
+        const row = item;
         expandOrderItemUnits(row, {
           _orderId: order.id,
           _orderItemIndex: item._orderItemIndex ?? orderItemIndex,
@@ -1097,6 +1101,46 @@ export default function OrderHistory({ onAddItems }) {
 
   useEffect(() => { fetchCredits(); }, [fetchCredits, refreshData]);
 
+  const fetchManagerTableOrders = useCallback(async () => {
+    const token = getStaffToken();
+    if (!token || !currentStaffId) {
+      setManagerTableOrders([]);
+      return;
+    }
+    try {
+      const query = new URLSearchParams({
+        staff_id: String(currentStaffId),
+        date: today,
+      });
+      const response = await fetch(`${API_URL}/api/orders?${query}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = await response.json();
+      setManagerTableOrders((Array.isArray(result) ? result : []).filter(order =>
+        isManagerCreatedOrder(order) && isOrderOwnedByStaff(order, currentStaffId, currentStaffName)
+      ));
+    } catch (error) {
+      setManagerTableOrders([]);
+      console.error("Failed to fetch manager table orders:", error);
+    }
+  }, [currentStaffId, currentStaffName, today]);
+
+  useEffect(() => {
+    const refreshVisibleOrders = () => {
+      if (document.visibilityState === "visible") fetchManagerTableOrders();
+    };
+    fetchManagerTableOrders();
+    const interval = window.setInterval(refreshVisibleOrders, 30000);
+    window.addEventListener("focus", refreshVisibleOrders);
+    document.addEventListener("visibilitychange", refreshVisibleOrders);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshVisibleOrders);
+      document.removeEventListener("visibilitychange", refreshVisibleOrders);
+    };
+  }, [fetchManagerTableOrders]);
+
   const fetchManagerPaidOrders = useCallback(async () => {
     const token = getStaffToken();
     if (!token || !currentStaffId) {
@@ -1122,6 +1166,8 @@ export default function OrderHistory({ onAddItems }) {
   useEffect(() => { fetchManagerPaidOrders(); }, [fetchManagerPaidOrders, refreshData]);
 
   const handleServeItem = useCallback(async (item) => {
+    if (isServing) return;
+    setIsServing(true);
     try {
       const response = await fetch(`${API_URL}/api/orders/${item._orderId}/items/${item._orderItemIndex}/serve`, {
         method: "PATCH", headers: { "Content-Type": "application/json" },
@@ -1132,9 +1178,49 @@ export default function OrderHistory({ onAddItems }) {
         alert(result.error || "Could not serve this item.");
         return;
       }
-      refreshData?.();
-    } catch (err) { console.error("Serve item failed:", err); }
-  }, [refreshData]);
+      await Promise.all([refreshData?.(), fetchManagerTableOrders()]);
+    } catch (err) {
+      alert(`Could not serve item: ${err.message}`);
+    } finally {
+      setIsServing(false);
+    }
+  }, [isServing, refreshData, fetchManagerTableOrders]);
+
+  const handleServeAllItems = useCallback(async (items) => {
+    if (isServing) return;
+    setIsServing(true);
+    let servedCount = 0;
+    const failures = [];
+    try {
+      for (const item of items) {
+        try {
+          const response = await fetch(`${API_URL}/api/orders/${item._orderId}/items/${item._orderItemIndex}/serve`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (!response.ok) {
+            const result = await response.json().catch(() => ({}));
+            failures.push(`${item.name}: ${result.error || "Could not serve item."}`);
+          } else {
+            servedCount += 1;
+          }
+        } catch (err) {
+          failures.push(`${item.name}: ${err.message}`);
+        }
+      }
+      if (servedCount > 0) {
+        await Promise.all([refreshData?.(), fetchManagerTableOrders()]);
+      }
+      if (failures.length > 0) {
+        alert(`Served ${servedCount} of ${items.length} items. ${failures.slice(0, 3).join(" ")}`);
+      }
+    } catch (err) {
+      alert(`Could not refresh served items: ${err.message}`);
+    } finally {
+      setIsServing(false);
+    }
+  }, [isServing, refreshData, fetchManagerTableOrders]);
 
   const handleSend = useCallback(async (payload) => {
     const tableName = String(payload.tableName || "").trim().toUpperCase();
@@ -1161,8 +1247,7 @@ export default function OrderHistory({ onAddItems }) {
       });
       if (res.ok) {
         alert("Success: Payment request sent to cashier!");
-        refreshData?.();
-        fetchCredits();
+        await Promise.all([refreshData?.(), fetchManagerTableOrders(), fetchCredits()]);
       } else {
         const error = await res.json().catch(() => ({}));
         alert(`Error: Failed to send payment - ${error.error || "Unknown error"}`);
@@ -1175,7 +1260,7 @@ export default function OrderHistory({ onAddItems }) {
     } finally {
       setIsPaying(false);
     }
-  }, [currentStaffName, currentStaffId, refreshData, fetchCredits, markPending, clearPending]);
+  }, [currentStaffName, currentStaffId, refreshData, fetchManagerTableOrders, fetchCredits, markPending, clearPending]);
 
   const handleVoidConfirm = useCallback(async (item, reason) => {
     const orderId = item?._orderId;
@@ -1207,12 +1292,7 @@ export default function OrderHistory({ onAddItems }) {
   const filteredOrders = useMemo(() =>
     enrichedGroups.filter(g => {
       const matchSearch = g.tableName.toLowerCase().includes(searchQuery.toLowerCase());
-      const activeItems = getActiveOrderItems(g.items || []);
-      const hasReadyItems = activeItems.some(isItemReadyForService);
-      const isServed = activeItems.length > 0 && activeItems.every(item =>
-        item.served === true || isItemFullyPaid(item)
-      );
-      const isLive = hasReadyItems || (activeItems.length > 0 && !isServed);
+      const { isLive, isServed } = getOrderServiceState(g.items || []);
       let matchTab = false;
       switch (activeTab) {
         case "Live":   matchTab = isLive; break;
@@ -1220,7 +1300,11 @@ export default function OrderHistory({ onAddItems }) {
         default:       matchTab = false;
       }
       return matchSearch && matchTab;
-    }),
+    }).map(g => ({
+      ...g,
+      hasServedItems: getOrderServiceState(g.items || []).hasServedItems,
+      items: getServiceTabItems(g.items || [], activeTab),
+    })),
     [enrichedGroups, searchQuery, activeTab]
   );
   const currentManagerTablesPage = Math.min(
@@ -1239,12 +1323,7 @@ export default function OrderHistory({ onAddItems }) {
   const counts = useMemo(() => {
     const acc = { Live: 0, Served: 0, Paid: totalPaidItemsCount, Credits: managerCredits.length, Voided: voidedItemsList.length };
     enrichedGroups.forEach(g => {
-      const activeItems = getActiveOrderItems(g.items || []);
-      const hasReadyItems = activeItems.some(isItemReadyForService);
-      const isServed = activeItems.length > 0 && activeItems.every(item =>
-        item.served === true || isItemFullyPaid(item)
-      );
-      const isLive = hasReadyItems || (activeItems.length > 0 && !isServed);
+      const { isLive, isServed } = getOrderServiceState(g.items || []);
       if (isLive) acc.Live++;
       if (isServed) acc.Served++;
     });
@@ -1322,7 +1401,9 @@ export default function OrderHistory({ onAddItems }) {
                   theme={theme}
                   tablePaymentPending={order.tablePaymentPending}
                   isPaying={isPaying}
+                  isServing={isServing}
                   onServeItem={handleServeItem}
+                  onServeAllItems={handleServeAllItems}
                   onPayItem={(item, ord) => {
                     if (isPaying) return;
                     const lsKey = pendingItemKey(ord?.tableName ?? order.tableName, item?.name, item?._unitIndex);

@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { FileSpreadsheet, FileText, Printer, RotateCcw, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { FileSpreadsheet, FileText, Pencil, Printer, RotateCcw, Trash2 } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import { downloadReportPdf } from '../reportExport';
 import Pagination from '../components/Pagination';
+import { useData } from '../../customer/components/context/DataContext';
 import {
   defaultPurchaseConversionFactor,
   inventoryUnitsForStation,
@@ -67,7 +69,7 @@ function Panel({ title, description, children }) {
   );
 }
 
-function Input({ label, value, onChange, type = 'text', min, max, required = false, placeholder }) {
+function Input({ label, value, onChange, type = 'text', min, max, required = false, placeholder, readOnly = false }) {
   return (
     <label className="block">
       <span className="mb-1 block text-[10px] font-black uppercase tracking-wide text-zinc-500">{label}</span>
@@ -80,18 +82,20 @@ function Input({ label, value, onChange, type = 'text', min, max, required = fal
         step={type === 'number' ? 'any' : undefined}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
+        readOnly={readOnly}
         className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
       />
     </label>
   );
 }
 
-function Select({ label, value, onChange, options, required = false }) {
+function Select({ label, value, onChange, options, required = false, disabled = false }) {
   return (
     <label className="block">
       <span className="mb-1 block text-[10px] font-black uppercase tracking-wide text-zinc-500">{label}</span>
       <select
         required={required}
+        disabled={disabled}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
@@ -235,21 +239,27 @@ function RecipeCostingWorkflow({ items, records }) {
 }
 
 function PurchaseWorkflow({ items, locations, records, onAction }) {
-  const [form, setForm] = useState({ item_id: '', item_name: '', quantity: '', stock_unit: 'kg', purchase_unit: 'kg', purchase_conversion_factor: '1', unit_cost: '', supplier_name: '', location_id: '', station: 'KITCHEN', category: 'General', minimum_stock_level: '0', payment_method: 'Cash', receipt_number: '', notes: '' });
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [form, setForm] = useState({ item_id: '', item_name: '', quantity: '', stock_unit: 'kg', purchase_unit: 'kg', purchase_conversion_factor: '1', unit_cost: '', supplier_name: '', location_id: '', station: 'KITCHEN', category: 'General', minimum_stock_level: '0', payment_method: 'Cash', receipt_number: '', notes: '', edit_reason: '' });
   const [saving, setSaving] = useState(false);
   const [reversingAll, setReversingAll] = useState(false);
+  const [editingReceiptId, setEditingReceiptId] = useState(null);
+  const [editingReceiptItemId, setEditingReceiptItemId] = useState(null);
+  const [purchaseSearch, setPurchaseSearch] = useState('');
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }));
   const stationUnits = inventoryUnitsForStation(form.station);
 
   const submit = async (event) => {
     event.preventDefault();
     setSaving(true);
-    const result = await onAction('purchases', {
+    const result = await onAction(editingReceiptId ? `purchases/${editingReceiptId}` : 'purchases', {
       posted_by: getAccountantName(),
       supplier_name: form.supplier_name,
       payment_method: form.payment_method,
       receipt_number: form.receipt_number || undefined,
       notes: form.notes,
+      ...(editingReceiptId ? { receipt_item_id: editingReceiptItemId } : {}),
       items: [{
         item_id: form.item_id ? Number(form.item_id) : undefined,
         item_name: form.item_name,
@@ -264,12 +274,84 @@ function PurchaseWorkflow({ items, locations, records, onAction }) {
         location_id: Number(form.location_id),
         station: form.station,
       }],
-    }, 'POST', 'Purchase recorded and inventory updated.');
-    if (result) setForm((current) => ({ ...current, item_id: '', item_name: '', quantity: '', unit_cost: '', receipt_number: '', notes: '' }));
+      ...(editingReceiptId ? { reason: form.edit_reason } : {}),
+    }, editingReceiptId ? 'PUT' : 'POST', editingReceiptId
+      ? 'Purchase edited; stock and accounting history have been updated.'
+      : 'Purchase recorded and inventory updated.');
+    if (result) {
+      setEditingReceiptId(null);
+      setEditingReceiptItemId(null);
+      setForm((current) => ({ ...current, item_id: '', item_name: '', quantity: '', unit_cost: '', receipt_number: '', notes: '', edit_reason: '' }));
+    }
     setSaving(false);
   };
 
+  const startEditingPurchase = useCallback((row, receiptItem) => {
+    if (!receiptItem || row.is_reversed) return;
+    setEditingReceiptId(row.id);
+    setEditingReceiptItemId(receiptItem.id);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setForm({
+      item_id: String(receiptItem.item_id),
+      item_name: receiptItem.item_name || '',
+      quantity: String(receiptItem.quantity || ''),
+      stock_unit: normalizeInventoryUnit(receiptItem.normalized_stock_unit || receiptItem.unit || 'kg'),
+      purchase_unit: normalizeInventoryUnit(receiptItem.unit || 'kg'),
+      purchase_conversion_factor: String(receiptItem.conversion_factor || '1'),
+      unit_cost: String(receiptItem.unit_cost || ''),
+      supplier_name: row.supplier_name || '',
+      location_id: String(receiptItem.location_id || ''),
+      station: normalizeStation(receiptItem.station) || 'KITCHEN',
+      category: receiptItem.category || 'General',
+      minimum_stock_level: String(receiptItem.minimum_stock_level || '0'),
+      payment_method: row.payment_method || 'Cash',
+      receipt_number: row.receipt_number || '',
+      notes: row.notes || '',
+      edit_reason: '',
+    });
+  }, []);
+
+  useEffect(() => {
+    const request = location.state?.editPurchase;
+    if (!request || !Array.isArray(records.purchases)) return;
+    const receipt = records.purchases.find((row) => String(row.id) === String(request.receiptId));
+    const receiptItem = receipt?.items?.find((item) => String(item.id) === String(request.receiptItemId));
+    if (!receipt || !receiptItem) return;
+    startEditingPurchase(receipt, receiptItem);
+    navigate(location.pathname, { replace: true, state: null });
+  }, [records.purchases, location.pathname, location.state, navigate, startEditingPurchase]);
+
+  const cancelEditingPurchase = () => {
+    setEditingReceiptId(null);
+    setEditingReceiptItemId(null);
+    setForm({
+      item_id: '', item_name: '', quantity: '', stock_unit: 'kg', purchase_unit: 'kg',
+      purchase_conversion_factor: '1', unit_cost: '', supplier_name: '', location_id: '',
+      station: 'KITCHEN', category: 'General', minimum_stock_level: '0',
+      payment_method: 'Cash', receipt_number: '', notes: '', edit_reason: '',
+    });
+  };
+
   const rows = records.purchases || [];
+  const filteredRows = useMemo(() => {
+    const query = purchaseSearch.trim().toLowerCase();
+    if (!query) return rows;
+    return rows.filter((row) => [
+      row.id,
+      row.receipt_number,
+      row.business_date,
+      row.supplier_name,
+      row.payment_method,
+      row.total_amount,
+      ...(row.items || []).flatMap((item) => [
+        item.item_name,
+        item.category,
+        item.station,
+        item.quantity,
+        item.unit,
+      ]),
+    ].some((value) => String(value ?? '').toLowerCase().includes(query)));
+  }, [rows, purchaseSearch]);
   const grossPurchaseTotal = rows.reduce((total, row) => total + Number(row.total_amount || 0), 0);
   const reversedPurchaseTotal = rows.reduce((total, row) => total + (row.is_reversed ? Number(row.total_amount || 0) : 0), 0);
   const netPurchaseTotal = grossPurchaseTotal - reversedPurchaseTotal;
@@ -326,9 +408,11 @@ function PurchaseWorkflow({ items, locations, records, onAction }) {
   };
   return (
     <div className="space-y-6">
-      <Panel title="Receive Purchase" description="Set the packaging factor per item (for example, 24 bottles per crate); purchases normalize stock before updating inventory and accounting.">
+      <Panel title={editingReceiptId ? `Edit Receipt ${editingReceiptId} Item` : 'Receive Purchase'} description={editingReceiptId
+        ? 'The selected line can only be edited if its full quantity remains in stock. Supplier and payment details apply to the entire receipt.'
+        : 'Set the packaging factor per item (for example, 24 bottles per crate); purchases normalize stock before updating inventory and accounting.'}>
         <form onSubmit={submit} className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          <Select label="Existing item (optional)" value={form.item_id} onChange={(value) => {
+          <Select label={editingReceiptId ? 'Inventory item' : 'Existing item (optional)'} value={form.item_id} required={Boolean(editingReceiptId)} onChange={(value) => {
             const item = items.find((entry) => String(entry.id) === value);
             if (!item) {
               setForm((current) => ({ ...current, item_id: '', item_name: '', purchase_unit: current.stock_unit, purchase_conversion_factor: '1' }));
@@ -344,9 +428,11 @@ function PurchaseWorkflow({ items, locations, records, onAction }) {
               purchase_conversion_factor: String(item.purchase_conversion_factor || '1'),
               unit_cost: String(item.unit_cost || ''),
               category: item.category || current.category,
+              minimum_stock_level: String(item.minimum_stock_level || current.minimum_stock_level),
+              location_id: String(item.location_id || current.location_id),
             }));
           }} options={items.map((item) => ({ value: String(item.id), label: quantityLabel(item) }))} />
-          <Input label="Item name" value={form.item_name} onChange={(value) => setForm((current) => ({ ...current, item_name: value, item_id: '' }))} required />
+          <Input label="Item name" value={form.item_name} onChange={(value) => setForm((current) => ({ ...current, item_name: value, item_id: '' }))} required readOnly={Boolean(editingReceiptId)} />
           <Input label="Quantity" type="number" min="0.001" value={form.quantity} onChange={(value) => set('quantity', value)} required />
           <Select label="Station" value={form.station} onChange={(value) => {
             const units = inventoryUnitsForStation(value);
@@ -360,7 +446,7 @@ function PurchaseWorkflow({ items, locations, records, onAction }) {
               purchase_unit: purchaseUnit,
               purchase_conversion_factor: factor === '' ? '' : String(factor),
             }));
-          }} options={STATIONS.map((value) => ({ value, label: value }))} />
+          }} options={STATIONS.map((value) => ({ value, label: value }))} disabled={Boolean(editingReceiptId)} />
           <Select label="Stock unit" value={form.stock_unit} onChange={(value) => {
             const factor = defaultPurchaseConversionFactor(value, form.purchase_unit);
             setForm((current) => ({
@@ -369,7 +455,7 @@ function PurchaseWorkflow({ items, locations, records, onAction }) {
               purchase_unit: factor === '' ? value : current.purchase_unit,
               purchase_conversion_factor: factor === '' ? '1' : String(factor),
             }));
-          }} options={stationUnits.map((value) => ({ value, label: value }))} />
+          }} options={stationUnits.map((value) => ({ value, label: value }))} disabled={Boolean(editingReceiptId)} />
           <Select label="Purchase unit" value={form.purchase_unit} onChange={(value) => {
             setForm((current) => ({
               ...current,
@@ -381,12 +467,16 @@ function PurchaseWorkflow({ items, locations, records, onAction }) {
           <Input label="Unit cost per purchase unit (UGX)" type="number" min="0.01" value={form.unit_cost} onChange={(value) => set('unit_cost', value)} required />
           <Input label="Supplier" value={form.supplier_name} onChange={(value) => set('supplier_name', value)} required />
           <Select label="Location" value={form.location_id} onChange={(value) => set('location_id', value)} options={locations.map((location) => ({ value: String(location.id), label: location.name }))} required />
-          <Select label="Payment method" value={form.payment_method} onChange={(value) => set('payment_method', value)} options={['Cash', 'Bank', 'MTN Mobile Money', 'Airtel Money', 'Supplier Credit'].map((value) => ({ value, label: value }))} />
-          <Input label="Minimum stock" type="number" min="0" value={form.minimum_stock_level} onChange={(value) => set('minimum_stock_level', value)} />
+          <Select label="Payment method" value={form.payment_method} onChange={(value) => set('payment_method', value)} options={['Cash', 'Card', 'Bank', 'MTN Mobile Money', 'Airtel Money', 'Supplier Credit'].map((value) => ({ value, label: value }))} />
+          {!editingReceiptId && <Input label="Minimum stock" type="number" min="0" value={form.minimum_stock_level} onChange={(value) => set('minimum_stock_level', value)} />}
           <Input label="Receipt number" value={form.receipt_number} onChange={(value) => set('receipt_number', value)} />
-          <Input label="Category" value={form.category} onChange={(value) => set('category', value)} />
+          {!editingReceiptId && <Input label="Category" value={form.category} onChange={(value) => set('category', value)} />}
           <Input label="Notes" value={form.notes} onChange={(value) => set('notes', value)} />
-          <div className="md:col-span-2 xl:col-span-3"><SubmitButton disabled={saving}>{saving ? 'Recording…' : 'Record purchase'}</SubmitButton></div>
+          {editingReceiptId && <Input label="Reason for edit" value={form.edit_reason} onChange={(value) => set('edit_reason', value)} required />}
+          <div className="flex items-end gap-2 md:col-span-2 xl:col-span-3">
+            <SubmitButton disabled={saving}>{saving ? 'Saving…' : editingReceiptId ? 'Save purchase changes' : 'Record purchase'}</SubmitButton>
+            {editingReceiptId && <button type="button" onClick={cancelEditingPurchase} className="rounded-lg border border-zinc-300 px-4 py-2.5 text-xs font-black uppercase tracking-widest text-zinc-700 hover:bg-zinc-100">Cancel edit</button>}
+          </div>
         </form>
       </Panel>
       <Panel title="Purchase history" description="Reversals are retained in the receipt history and excluded from the net purchase total.">
@@ -395,6 +485,15 @@ function PurchaseWorkflow({ items, locations, records, onAction }) {
             <p className="text-[10px] font-black uppercase tracking-wide text-emerald-800">Net recorded purchases</p>
             <p className="mt-1 text-xl font-black text-emerald-950">UGX {netPurchaseTotal.toLocaleString()}</p>
             <p className="mt-1 text-xs text-emerald-800">Gross: UGX {grossPurchaseTotal.toLocaleString()} · Reversed: UGX {reversedPurchaseTotal.toLocaleString()}</p>
+          </div>
+          <div className="w-full max-w-sm flex-1">
+            <Input
+              label={`Search purchases (${filteredRows.length} of ${rows.length})`}
+              type="search"
+              value={purchaseSearch}
+              onChange={setPurchaseSearch}
+              placeholder="Item, supplier, receipt, date..."
+            />
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={reverseAllPurchases} disabled={reversingAll || !receiptsToReverse.length} className="inline-flex items-center gap-2 rounded-lg border border-rose-200 px-4 py-2.5 text-xs font-black uppercase tracking-widest text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50">
@@ -405,13 +504,28 @@ function PurchaseWorkflow({ items, locations, records, onAction }) {
             </button>
           </div>
         </div>
-        <Table rows={rows} empty="No purchases have been recorded." columns={[
+        <Table rows={filteredRows} empty={purchaseSearch.trim() ? 'No purchases match your search.' : 'No purchases have been recorded.'} columns={[
         { label: 'Date', key: 'business_date' },
         { label: 'Receipt', key: 'receipt_number' },
         { label: 'Supplier', key: 'supplier_name' },
         { label: 'Payment', key: 'payment_method' },
         { label: 'Amount', render: (row) => <span className={row.is_reversed ? 'line-through text-zinc-400' : ''}>UGX {Number(row.total_amount || 0).toLocaleString()}</span> },
-        { label: 'Items', render: (row) => (row.items || []).map((item) => `${item.item_name} (${item.quantity} ${item.unit} → ${item.normalized_stock_quantity ?? item.quantity} ${item.normalized_stock_unit || item.unit})`).join(', ') || '—' },
+        { label: 'Items', render: (row) => row.items?.length ? row.items.map((item) => (
+          <div key={item.id} className="mb-1 flex items-start justify-between gap-2 last:mb-0">
+            <span>{item.item_name} ({item.quantity} {item.unit} → {item.normalized_stock_quantity ?? item.quantity} {item.normalized_stock_unit || item.unit})</span>
+            {!row.is_reversed && (
+              <button
+                type="button"
+                onClick={() => startEditingPurchase(row, item)}
+                aria-label={`Edit ${item.item_name} on receipt ${row.receipt_number || row.id}`}
+                title="Edit this purchased item"
+                className="shrink-0 rounded-md border border-amber-200 p-1 text-amber-800 hover:bg-amber-50"
+              >
+                <Pencil size={13} />
+              </button>
+            )}
+          </div>
+        )) : '—' },
         { label: 'Status', render: (row) => row.is_reversed ? `Reversed${row.reversal_reason ? `: ${row.reversal_reason}` : ''}` : 'Recorded' },
         { label: 'Action', render: (row) => row.is_reversed
           ? <button type="button" onClick={() => reconcileReversedPurchaseStock(row)} className="inline-flex items-center gap-1 rounded-md border border-amber-200 px-2 py-1 font-bold text-amber-800 hover:bg-amber-50">Reconcile stock</button>
@@ -831,12 +945,13 @@ function CountWorkflow({ items, locations, records, onAction, adjustment = false
 }
 
 function ReportsWorkflow({ records, onAction }) {
-  const businessToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+  const { businessDate } = useData();
+  const businessToday = businessDate || today();
   const [dateRange, setDateRange] = useState({ start: businessToday, end: businessToday });
   const [selectedPeriod, setSelectedPeriod] = useState('today');
   const [inventoryReport, setInventoryReport] = useState(records['reports/inventory-activity'] || null);
   const [loadingReport, setLoadingReport] = useState(false);
-  const runReports = async (range = dateRange) => {
+  const runReports = useCallback(async (range) => {
     setLoadingReport(true);
     try {
       const query = new URLSearchParams({ startDate: range.start, endDate: range.end });
@@ -845,7 +960,13 @@ function ReportsWorkflow({ records, onAction }) {
     } finally {
       setLoadingReport(false);
     }
-  };
+  }, [onAction]);
+  useEffect(() => {
+    if (selectedPeriod === 'custom') return;
+    const range = getInventoryPeriodRange(selectedPeriod, businessToday);
+    setDateRange(range);
+    void runReports(range);
+  }, [businessToday, selectedPeriod, runReports]);
   const loadReport = async (event) => {
     event.preventDefault();
     setSelectedPeriod('custom');

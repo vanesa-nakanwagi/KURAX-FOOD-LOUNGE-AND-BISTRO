@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateMonthlyFinancials, getDailyFinancials, getMonthlyFinancials } from '../helpers/monthlyFinancials.js';
+import { getMonthlyCashAndBankBalances } from '../helpers/pettyCash.js';
 
 test('daily financials scope sales, settlements, petty cash, and expenses to the selected date', async () => {
   const queries = [];
@@ -32,8 +33,14 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
       if (sql.includes('cashier_expense:%')) return { rows: [{ total: '1000' }] };
       if (sql.includes('AS credit_balance')) return { rows: [{ credit_balance: '4000' }] };
       if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '0', cancelled_sales: '0' }] };
+      if (sql.includes('FROM public.purchase_receipts')) {
+        return { rows: [{ total: '2000', cash: '1000', card: '500', mtn: '300', airtel: '200', bought_on_credit: '750', bank: '0', other: '0' }] };
+      }
       if (sql.includes('FROM public.cashier_queue cq')) {
         return { rows: [{ cash: '0', card: '0', mtn: '0', airtel: '0' }] };
+      }
+      if (sql.includes('FROM public.chart_of_accounts coa')) {
+        return { rows: [{ cash_balance: '10000', bank_balance: '15000' }] };
       }
       throw new Error('Unexpected daily financial query.');
     },
@@ -41,10 +48,16 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
 
   const financials = await getDailyFinancials(fakePool, selectedDate);
 
-  assert.equal(queries.length, 8);
+  assert.equal(queries.length, 10);
   assert.ok(queries.every(({ params }) => params[0] === selectedDate));
   assert.ok(queries.some(({ sql }) => sql.includes('entry.entry_date = $1::date')));
   assert.ok(queries.some(({ sql }) => sql.includes("direction = 'OUT' AND entry_date = $1::date")));
+  const purchaseQuery = queries.find(({ sql }) => sql.includes('FROM public.purchase_receipts'));
+  assert.ok(purchaseQuery);
+  assert.match(purchaseQuery.sql, /COALESCE\(business_date, \(created_at AT TIME ZONE 'Africa\/Kampala'\)::date\) = \$1::date/);
+  assert.match(purchaseQuery.sql, /AS bought_on_credit/);
+  assert.match(purchaseQuery.sql, /payment_method[\s\S]*LIKE '%credit%'/);
+  assert.doesNotMatch(purchaseQuery.sql, /AS bank|AS other/);
   assert.equal(financials.grossSales, 100000);
   assert.equal(financials.totalCollected, 95000);
   assert.equal(financials.totalOrderValue, 100000);
@@ -53,7 +66,18 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.equal(financials.voidedSales, 0);
   assert.equal(financials.cancelledSales, 0);
   assert.equal(financials.expenses, 3000);
-  assert.equal(financials.currentCash, 92000);
+  assert.equal(financials.inventoryPurchases, 2000);
+  assert.equal(financials.inventoryPurchaseBreakdown.cash, 1000);
+  assert.equal(financials.inventoryPurchaseBreakdown.card, 500);
+  assert.equal(financials.inventoryPurchaseBreakdown.boughtOnCredit, 750);
+  assert.equal(financials.currentCash, 90000);
+  assert.equal(financials.cashAndBankBalance, 25000);
+  assert.equal(financials.cashBalance, 10000);
+  assert.equal(financials.bankBalance, 15000);
+  const cashAndBankQuery = queries.find(({ sql }) => sql.includes('FROM public.chart_of_accounts coa'));
+  assert.match(cashAndBankQuery.sql, /gl\.entry_date <= \$1::date/);
+  assert.match(cashAndBankQuery.sql, /je\.status = 'Posted'/);
+  assert.match(cashAndBankQuery.sql, /je\.reversal_of IS NULL/);
   assert.equal(financials.complimentaryPaid, 7000);
   assert.equal(financials.complimentaryWaived, 3000);
   assert.equal(financials.creditBalance, 4000);
@@ -91,6 +115,12 @@ test('monthly sales use source order items and include paid public website order
       }
       if (sql.includes('AS credit_balance')) return { rows: [{ credit_balance: '30000' }] };
       if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '0', cancelled_sales: '0' }] };
+      if (sql.includes('FROM public.purchase_receipts')) {
+        return { rows: [{ total: '5000', cash: '0', card: '0', mtn: '5000', airtel: '0', bank: '0', other: '0' }] };
+      }
+      if (sql.includes('FROM public.chart_of_accounts coa')) {
+        return { rows: [{ cash_balance: '10000', bank_balance: '15000' }] };
+      }
       if (sql.includes('AS total')) return { rows: [{ total: '0' }] };
       if (sql.includes('monthly_expenses')) return { rows: [] };
       return { rows: [{ total: '0' }] };
@@ -112,6 +142,12 @@ test('monthly sales use source order items and include paid public website order
   assert.equal(financials.grossSales, 24000);
   assert.equal(financials.totalCollected, 24000);
   assert.equal(financials.salesBreakdown.mtn, 24000);
+  assert.equal(financials.inventoryPurchases, 5000);
+  assert.equal(financials.inventoryPurchaseBreakdown.mtn, 5000);
+  assert.equal(financials.currentCash, 19000);
+  assert.equal(financials.cashAndBankBalance, 25000);
+  assert.equal(financials.cashBalance, 10000);
+  assert.equal(financials.bankBalance, 15000);
   assert.equal(financials.creditBalance, 30000);
   assert.match(queries.find(query => query.includes('AS credit_balance')), /month_settlement\.created_at/);
   assert.match(queries.find(query => query.includes('AS credit_balance')), /PARTIALLYSETTLED/);
@@ -149,6 +185,9 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
       if (sql.includes('FROM petty_cash')) return { rows: [{ total: '5000' }] };
       if (sql.includes('AS total')) return { rows: [{ total: '0' }] };
       if (sql.includes('monthly_expenses')) return { rows: [] };
+      if (sql.includes('FROM public.chart_of_accounts coa')) {
+        return { rows: [{ cash_balance: '10000', bank_balance: '15000' }] };
+      }
       return { rows: [{ total: '0' }] };
     },
   };
@@ -164,6 +203,9 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
   assert.equal(financials.complimentaryPaid, 100000);
   assert.equal(financials.complimentaryWaived, 50000);
   assert.equal(financials.currentCash, 95000);
+  assert.equal(financials.cashAndBankBalance, 25000);
+  assert.equal(financials.cashBalance, 10000);
+  assert.equal(financials.bankBalance, 15000);
   const complimentaryQuery = queries.find(query => query.includes('AS complimentary_paid'));
   assert.match(complimentaryQuery, /AS complimentary_waived/);
   assert.match(complimentaryQuery, /o\.original_order_ids/);
@@ -172,14 +214,41 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
   assert.match(queries[0], /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
 });
 
+test('monthly chart balance snapshots include only active posted cash and bank ledger entries', async () => {
+  let capturedQuery = '';
+  let capturedParams = [];
+  const expectedRows = [
+    { day: 1, cash_balance: '10000', bank_balance: '2000' },
+    { day: 2, cash_balance: '5000', bank_balance: '2000' },
+  ];
+  const balances = await getMonthlyCashAndBankBalances({
+    async query(sql, params) {
+      capturedQuery = sql;
+      capturedParams = params;
+      return { rows: expectedRows };
+    },
+  }, '2026-10');
+
+  assert.equal(capturedParams[0], '2026-10');
+  assert.match(capturedQuery, /generate_series/);
+  assert.match(capturedQuery, /je\.status = 'Posted'/);
+  assert.match(capturedQuery, /je\.reversal_of IS NULL/);
+  assert.match(capturedQuery, /'cash', 'bank', 'bank account'/);
+  assert.match(capturedQuery, /FILTER \(WHERE coa\.account_type = 'cash'\)/);
+  assert.match(capturedQuery, /FILTER \(WHERE coa\.account_type IN \('bank', 'bank account'\)\)/);
+  assert.deepEqual(balances, expectedRows);
+});
+
 test('monthly financial totals use collected sales for cash, not gross sales', () => {
   const financials = calculateMonthlyFinancials({
     grossSales: 49000,
     collectedSales: 24000,
     creditSettlements: 1000,
     expenses: 5000,
+    inventoryPurchases: 2000,
   });
 
   assert.equal(financials.grossSales, 49000);
-  assert.equal(financials.currentCash, 20000);
+  assert.equal(financials.inventoryPurchases, 2000);
+  assert.equal(financials.currentCash, 18000);
 });

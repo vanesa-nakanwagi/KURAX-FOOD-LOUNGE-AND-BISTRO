@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Menu, RefreshCw, AlertTriangle, RotateCcw, Sparkles } from "lucide-react";
 import { useData } from "../../customer/components/context/DataContext";
@@ -79,7 +79,7 @@ export default function AccountantLayout() {
   const [businessSettings, setBusinessSettings] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(businessSettingsKey) || "{}");
-      const today = kampalaDate();
+      const today = systemBusinessDate || kampalaDate();
       return {
         mode: saved.mode || "LIVE",
         businessDate: saved.businessDate || today,
@@ -88,7 +88,7 @@ export default function AccountantLayout() {
         timeRange: saved.timeRange || { start: "", end: "" },
       };
     } catch {
-      const today = kampalaDate();
+      const today = systemBusinessDate || kampalaDate();
       return { mode: "LIVE", businessDate: today, businessTime: "", dateRange: { start: `${today.slice(0, 7)}-01`, end: today }, timeRange: { start: "", end: "" } };
     }
   });
@@ -132,11 +132,28 @@ export default function AccountantLayout() {
 
   useEffect(() => {
     setBusinessSettings((current) => {
-      if (current.businessDate === businessDate) return current;
+      const previousBusinessDate = current.businessDate || businessDate;
+      const previousDefaultRange = {
+        start: `${previousBusinessDate.slice(0, 7)}-01`,
+        end: previousBusinessDate,
+      };
+      const rangeWasDefault = current.dateRange?.start === previousDefaultRange.start
+        && current.dateRange?.end === previousDefaultRange.end;
+      if (current.businessDate === businessDate) {
+        if (historicalMode
+          && (current.dateRange?.start !== businessDate || current.dateRange?.end !== businessDate)) {
+          return { ...current, dateRange: { start: businessDate, end: businessDate } };
+        }
+        return current;
+      }
       return {
         ...current,
         businessDate,
-        dateRange: historicalMode ? { start: businessDate, end: businessDate } : current.dateRange,
+        dateRange: historicalMode
+          ? { start: businessDate, end: businessDate }
+          : rangeWasDefault
+            ? { start: `${businessDate.slice(0, 7)}-01`, end: businessDate }
+            : current.dateRange,
       };
     });
   }, [businessDate, historicalMode]);
@@ -205,6 +222,11 @@ export default function AccountantLayout() {
 
   // ── Today's petty cash ─────────────────────────────────────────────────────
   const [pettyCashToday, setPettyCashToday] = useState({ total_out: 0 });
+  const [dayCloseAccountability, setDayCloseAccountability] = useState({
+    posted_cashbook_transactions: [],
+    cashbook_accountability: { total_receipts: 0, total_payments: 0, by_account: [] },
+  });
+  const [dayCloseAccountabilityError, setDayCloseAccountabilityError] = useState("");
 
   // ── Credits ───────────────────────────────────────────────────────────────
   const [creditsLedger, setCreditsLedger] = useState([]);
@@ -222,7 +244,15 @@ export default function AccountantLayout() {
   // ── Monthly profit / expenses ─────────────────────────────────────────────
   const [profitData, setProfitData] = useState(null);
   const [profitLoad, setProfitLoad] = useState(false);
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().substring(0, 7));
+  const [selectedMonth, setSelectedMonth] = useState(() => (systemBusinessDate || kampalaDate()).slice(0, 7));
+  const previousBusinessMonthRef = useRef((systemBusinessDate || kampalaDate()).slice(0, 7));
+  useEffect(() => {
+    const nextMonth = (systemBusinessDate || kampalaDate()).slice(0, 7);
+    const previousMonth = previousBusinessMonthRef.current;
+    previousBusinessMonthRef.current = nextMonth;
+    if (previousMonth === nextMonth) return;
+    setSelectedMonth(current => current === previousMonth ? nextMonth : current);
+  }, [systemBusinessDate]);
 
   // ── Day closure state ─────────────────────────────────────────────────────
   const [isFinalizing, setIsFinalizing] = useState(false);
@@ -254,6 +284,33 @@ export default function AccountantLayout() {
       if (res.ok) setPettyCashToday(await res.json());
     } catch (e) { console.error("petty cash today:", e); }
   }, [businessDate, historicalMode, dayClosed]);
+
+  const fetchDayCloseAccountability = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `${API_URL}/api/day-closure/accountability?date=${encodeURIComponent(businessDate)}`,
+        { headers: getStaffAuthHeaders() }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not load posted Cashbook transactions.");
+      setDayCloseAccountability(data);
+      setDayCloseAccountabilityError("");
+    } catch (fetchError) {
+      console.error("day-close accountability:", fetchError);
+      setDayCloseAccountabilityError(fetchError.message || "Could not load posted Cashbook transactions.");
+    }
+  }, [businessDate]);
+
+  useEffect(() => {
+    setDayCloseAccountability({
+      posted_cashbook_transactions: [],
+      cashbook_accountability: { total_receipts: 0, total_payments: 0, by_account: [] },
+    });
+    setDayCloseAccountabilityError("");
+    fetchDayCloseAccountability();
+    const id = setInterval(fetchDayCloseAccountability, 15000);
+    return () => clearInterval(id);
+  }, [fetchDayCloseAccountability]);
 
   useEffect(() => {
     fetchPettyCashToday();
@@ -422,7 +479,7 @@ export default function AccountantLayout() {
 
   const checkPhysicalCount = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/api/accountant/physical-count`);
+      const res = await fetch(`${API_URL}/api/accountant/physical-count?date=${encodeURIComponent(businessDate)}`);
       if (res.ok) {
         const data = await res.json();
         const hasData = data.cash > 0 || data.mtn > 0 || data.airtel > 0 || data.card > 0;
@@ -431,7 +488,7 @@ export default function AccountantLayout() {
     } catch (e) {
       console.error("Check physical count error:", e);
     }
-  }, []);
+  }, [businessDate]);
 
   useEffect(() => {
     checkPhysicalCount();
@@ -499,7 +556,7 @@ export default function AccountantLayout() {
   const loadPhysicalCount = useCallback(async () => {
     setPhysLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/accountant/physical-count`);
+      const res = await fetch(`${API_URL}/api/accountant/physical-count?date=${encodeURIComponent(businessDate)}`);
       if (res.ok) {
         const d = await res.json();
         setPhysCash(Number(d.cash) || 0);
@@ -512,7 +569,7 @@ export default function AccountantLayout() {
       }
     } catch (e) { console.error("physical count load:", e); }
     setPhysLoading(false);
-  }, []);
+  }, [businessDate]);
 
   useEffect(() => { loadPhysicalCount(); }, [loadPhysicalCount]);
 
@@ -555,13 +612,12 @@ export default function AccountantLayout() {
         const res = await fetch(`${API_URL}/api/credits`);
         if (res.ok) {
           const rows = await res.json();
-          const now = new Date();
-          const currentMonthNum = now.getMonth();
-          const currentYearNum = now.getFullYear();
-          
+          const currentBusinessMonth = (systemBusinessDate || kampalaDate()).slice(0, 7);
           const currentMonthCredits = rows.filter(credit => {
-            const creditDate = new Date(credit.created_at);
-            return creditDate.getMonth() === currentMonthNum && creditDate.getFullYear() === currentYearNum;
+            const creditMonth = credit.business_date
+              ? String(credit.business_date).slice(0, 7)
+              : kampalaDate(new Date(credit.created_at)).slice(0, 7);
+            return creditMonth === currentBusinessMonth;
           });
           setCreditsLedger(currentMonthCredits);
         } else {
@@ -575,7 +631,7 @@ export default function AccountantLayout() {
     load();
     const id = setInterval(load, 30000);
     return () => clearInterval(id);
-  }, []);
+  }, [systemBusinessDate]);
 
   // ── Derived values ────────────────────────────────────────────────────────
   const src = liveSummary || todaySummary || {};
@@ -592,7 +648,10 @@ export default function AccountantLayout() {
 
   const totalMobileMoney = sys.mtn + sys.airtel;
   const pettyExpenses = Number(pettyCashToday.total_out) || 0;
-  const counterSys = { ...sys, cash: Number(src.cash_on_counter ?? (sys.cash - pettyExpenses)) };
+  const counterSys = {
+    ...sys,
+    cash: Number(src.cash_on_counter_today ?? (sys.cash - pettyExpenses)),
+  };
 
   const varCash = physCash - counterSys.cash;
   const varMTN = physMomoMTN - sys.mtn;
@@ -705,6 +764,14 @@ export default function AccountantLayout() {
         return; 
       }
 
+      if (!historicalMode && data.business_date) {
+        setBusinessSettings((current) => ({
+          ...current,
+          businessDate: data.business_date,
+          dateRange: { start: data.business_date, end: data.business_date },
+          timeRange: { start: "", end: "" },
+        }));
+      }
       window.dispatchEvent(new CustomEvent("kurax:business-date-changed"));
       alert(historicalMode
         ? `✅ Business date ${businessDate} closed successfully.\n\nOrders archived: ${data.cleared_orders}\nTickets cleared: ${data.cleared_tickets}\n\nToday's live tables and totals were left unchanged.`
@@ -801,6 +868,8 @@ export default function AccountantLayout() {
             setPhysCard(0);
             setHasPhysicalCount(false);
             setPettyCashToday({ total_out: 0 });
+          } else if (!historicalMode) {
+            loadPhysicalCount();
           }
         }
       } catch (e) {
@@ -810,7 +879,7 @@ export default function AccountantLayout() {
     
     checkIfDayClosed();
     return () => { active = false; };
-  }, [businessDate, historicalMode]);
+  }, [businessDate, historicalMode, loadPhysicalCount]);
 
   return (
     <div className={`flex h-dvh min-h-0 flex-row overflow-hidden ${bgClass} font-[Outfit] transition-colors duration-300`}>
@@ -1014,11 +1083,16 @@ export default function AccountantLayout() {
             <EndOfShift
               dayClosed={dayClosed}
               hasPhysicalCount={hasPhysicalCount}
-              sys={sys}
+              sys={counterSys}
               physCash={physCash}
               physMomoMTN={physMomoMTN}
               physMomoAirtel={physMomoAirtel}
               physCard={physCard}
+              pettyCashToday={pettyCashToday}
+              postedCashbookTransactions={dayCloseAccountability.posted_cashbook_transactions}
+              cashbookAccountability={dayCloseAccountability.cashbook_accountability}
+              accountabilityError={dayCloseAccountabilityError}
+              varCash={varCash}
               varTotal={varTotal}
               isFinalizing={isFinalizing}
               error={error}

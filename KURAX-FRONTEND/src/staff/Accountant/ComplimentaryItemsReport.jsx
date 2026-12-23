@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import API_URL from "../../config/api";
 import Pagination from "../components/Pagination";
+import { useData } from "../../customer/components/context/DataContext";
 
 function kampalaDate(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(date);
@@ -54,7 +55,9 @@ async function requestJSON(url, options = {}) {
 }
 
 export default function ComplimentaryItemsReport() {
-  const today = kampalaDate();
+  const { businessDate } = useData();
+  const today = businessDate || kampalaDate();
+  const previousBusinessDateRef = useRef(today);
   const [period, setPeriod] = useState("today");
   const [range, setRange] = useState(() => dateRangeFor("today", today));
   const [report, setReport] = useState(null);
@@ -65,6 +68,13 @@ export default function ComplimentaryItemsReport() {
   const [correctionsPageSize, setCorrectionsPageSize] = useState(10);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const previousDate = previousBusinessDateRef.current;
+    previousBusinessDateRef.current = today;
+    if (previousDate === today || period === "custom") return;
+    setRange(dateRangeFor(period, today));
+  }, [today, period]);
 
   const load = useCallback(async (selectedRange = range) => {
     setLoading(true);

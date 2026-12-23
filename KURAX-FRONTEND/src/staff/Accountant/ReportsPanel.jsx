@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from "react";
-import { FileText, FileSpreadsheet, PlusCircle, Package, Calendar, Loader2, TrendingUp, Percent } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { FileText, FileSpreadsheet, Loader2, TrendingUp, Percent } from "lucide-react";
 import * as XLSX from "xlsx";
 import API_URL from "../../config/api";
 import { downloadReportPdf } from "../reportExport";
 import Pagination from "../components/Pagination";
 import ComplimentaryItemsReport from "./ComplimentaryItemsReport";
 import DiscountAuditReport from "./DiscountAuditReport";
+import { useData } from "../../customer/components/context/DataContext";
 
 function buildReportSections(reportType, data) {
   if (reportType === "income") {
@@ -164,16 +165,26 @@ function staffAuthHeaders() {
   }
 }
 
+function currentBusinessDate() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date());
+}
+
+function currentMonthRange(businessDate) {
+  const date = businessDate || currentBusinessDate();
+  const [year, month] = date.slice(0, 7).split("-");
+  const lastDay = String(new Date(Number(year), Number(month), 0).getDate()).padStart(2, "0");
+  return { start: `${year}-${month}-01`, end: `${year}-${month}-${lastDay}` };
+}
+
 export default function ReportsPanel({ dark = false, initialDateRange, timeRange, onDateRangeChange, hideFinancialTabs = false }) {
+  const { businessDate } = useData();
+  const activeBusinessDate = businessDate || currentBusinessDate();
+  const defaultRangeRef = useRef(currentMonthRange(activeBusinessDate));
   const [activeTab, setActiveTab] = useState(hideFinancialTabs ? "menu-profitability" : "reports");
   const [reportType, setReportType] = useState("income");
   const [dateRange, setDateRange] = useState(() => {
     if (initialDateRange?.start && initialDateRange?.end) return initialDateRange;
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const lastDay = String(new Date(year, now.getMonth() + 1, 0).getDate()).padStart(2, "0");
-    return { start: `${year}-${month}-01`, end: `${year}-${month}-${lastDay}` };
+    return currentMonthRange(activeBusinessDate);
   });
   const [reportData, setReportData] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -213,83 +224,37 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
     if (initialDateRange?.start && initialDateRange?.end) setDateRange(initialDateRange);
   }, [initialDateRange?.start, initialDateRange?.end]);
 
+  useEffect(() => {
+    const previousDefault = defaultRangeRef.current;
+    const nextDefault = currentMonthRange(activeBusinessDate);
+    defaultRangeRef.current = nextDefault;
+    if (initialDateRange?.start && initialDateRange?.end) return;
+
+    setDateRange(current => (
+      current.start === previousDefault.start && current.end === previousDefault.end
+        ? nextDefault
+        : current
+    ));
+    setMenuFilters(current => (
+      current.start === previousDefault.start && current.end === previousDefault.end
+        ? { ...current, start: nextDefault.start, end: nextDefault.end }
+        : current
+    ));
+  }, [activeBusinessDate, initialDateRange?.start, initialDateRange?.end]);
+
+  useEffect(() => {
+    if (!initialDateRange?.start || !initialDateRange?.end) return;
+    setMenuFilters(current => (
+      current.start === dateRange.start && current.end === dateRange.end
+        ? { ...current, start: initialDateRange.start, end: initialDateRange.end }
+        : current
+    ));
+  }, [initialDateRange?.start, initialDateRange?.end]);
+
   const updateDateRange = (nextRange) => {
     setDateRange(nextRange);
     onDateRangeChange?.(nextRange);
   };
-
-  const [purchaseForm, setPurchaseForm] = useState({
-    purchase_date: new Date().toISOString().split("T")[0],
-    supplier: "",
-    description: "",
-    accounting_category_code: "",
-    total_amount: "",
-    invoice_number: "",
-    notes: "",
-    payments: [{ payment_method: "Cash", amount: "", external_reference: "" }],
-  });
-  const [savingPurchase, setSavingPurchase] = useState(false);
-  const [purchaseOptions, setPurchaseOptions] = useState({ category_accounts: [], payment_methods: [] });
-  const [purchaseRecords, setPurchaseRecords] = useState([]);
-  const [purchaseRecordsLoading, setPurchaseRecordsLoading] = useState(true);
-  const [purchaseError, setPurchaseError] = useState("");
-  const [purchaseRequestId, setPurchaseRequestId] = useState(() => (
-    globalThis.crypto?.randomUUID?.()
-    || `purchase-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  ));
-
-  const [snapshotForm, setSnapshotForm] = useState({
-    snapshot_date: new Date().toISOString().split("T")[0],
-    total_value: "",
-    notes: ""
-  });
-  const [savingSnapshot, setSavingSnapshot] = useState(false);
-
-  const loadPurchaseRecords = async () => {
-    const response = await fetch(`${API_URL}/api/accountant/purchases`, {
-      headers: { "Content-Type": "application/json", ...staffAuthHeaders() },
-    });
-    if (!response.ok) throw new Error(await response.text());
-    setPurchaseRecords(await response.json());
-  };
-
-  useEffect(() => {
-    if (hideFinancialTabs) {
-      setPurchaseRecordsLoading(false);
-      return undefined;
-    }
-    let active = true;
-    const loadPurchaseData = async () => {
-      setPurchaseRecordsLoading(true);
-      setPurchaseError("");
-      try {
-        const [optionsResponse, recordsResponse] = await Promise.all([
-          fetch(`${API_URL}/api/accountant/purchases/options`, {
-            headers: { "Content-Type": "application/json", ...staffAuthHeaders() },
-          }),
-          fetch(`${API_URL}/api/accountant/purchases`, {
-            headers: { "Content-Type": "application/json", ...staffAuthHeaders() },
-          }),
-        ]);
-        if (!optionsResponse.ok) throw new Error(await optionsResponse.text());
-        if (!recordsResponse.ok) throw new Error(await recordsResponse.text());
-        const [options, records] = await Promise.all([optionsResponse.json(), recordsResponse.json()]);
-        if (!active) return;
-        setPurchaseOptions(options);
-        setPurchaseRecords(records);
-        setPurchaseForm((current) => ({
-          ...current,
-          accounting_category_code: current.accounting_category_code || options.category_accounts[0]?.code || "",
-        }));
-      } catch (error) {
-        if (active) setPurchaseError(error.message || "Could not load purchase records.");
-      } finally {
-        if (active) setPurchaseRecordsLoading(false);
-      }
-    };
-    loadPurchaseData();
-    return () => { active = false; };
-  }, [hideFinancialTabs]);
 
   const generateReport = async () => {
     if (!dateRange.start || !dateRange.end) {
@@ -363,90 +328,6 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
     });
     setReportData(null);
     setError("");
-  };
-
-  const savePurchase = async () => {
-    if (!purchaseForm.purchase_date || !purchaseForm.supplier.trim() || !purchaseForm.description.trim()
-      || !purchaseForm.accounting_category_code || !purchaseForm.total_amount) {
-      alert("Date, supplier, description, category and total amount are required.");
-      return;
-    }
-    const payments = purchaseForm.payments
-      .filter((payment) => String(payment.amount).trim() !== "")
-      .map(({ payment_method, amount, external_reference }) => ({
-        payment_method,
-        amount,
-        external_reference,
-      }));
-    const totalPaid = payments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
-    if (totalPaid > Number(purchaseForm.total_amount)) {
-      alert("Initial payments cannot exceed the purchase total.");
-      return;
-    }
-    setSavingPurchase(true);
-    try {
-      const res = await fetch(`${API_URL}/api/accountant/purchases`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...staffAuthHeaders() },
-        body: JSON.stringify({
-          ...purchaseForm,
-          request_id: purchaseRequestId,
-          payments,
-        })
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const { purchase } = await res.json();
-      setPurchaseForm({
-        purchase_date: new Date().toISOString().split("T")[0],
-        supplier: "",
-        description: "",
-        accounting_category_code: purchaseOptions.category_accounts[0]?.code || "",
-        total_amount: "",
-        invoice_number: "",
-        notes: "",
-        payments: [{ payment_method: "Cash", amount: "", external_reference: "" }],
-      });
-      setPurchaseRequestId(globalThis.crypto?.randomUUID?.()
-        || `purchase-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-      setPurchaseError("");
-      alert(`Purchase recorded. Paid: ${formatUGX(purchase.amount_paid)}. Outstanding: ${formatUGX(purchase.outstanding_balance)}.`);
-      try {
-        await loadPurchaseRecords();
-      } catch (error) {
-        setPurchaseError(`Purchase saved, but the history refresh failed: ${error.message}`);
-      }
-    } catch (err) {
-      setPurchaseError(err.message || "Could not record the purchase.");
-      alert("Error: " + err.message);
-    } finally {
-      setSavingPurchase(false);
-    }
-  };
-
-  const saveSnapshot = async () => {
-    if (!snapshotForm.snapshot_date || !snapshotForm.total_value) {
-      alert("Date and total inventory value are required");
-      return;
-    }
-    setSavingSnapshot(true);
-    try {
-      const res = await fetch(`${API_URL}/api/accountant/inventory-snapshots`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(snapshotForm)
-      });
-      if (!res.ok) throw new Error(await res.text());
-      alert("Inventory snapshot saved");
-      setSnapshotForm({
-        snapshot_date: new Date().toISOString().split("T")[0],
-        total_value: "",
-        notes: ""
-      });
-    } catch (err) {
-      alert("Error: " + err.message);
-    } finally {
-      setSavingSnapshot(false);
-    }
   };
 
   const getReportTitle = () => reportType === "income" ? "Income Statement" : "Balance Sheet";
@@ -539,22 +420,16 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
 
   const textClass = dark ? "text-white" : "text-gray-900";
   const labelClass = "block text-[9px] font-black uppercase text-gray-500 dark:text-gray-400 mb-1";
-  const purchaseAmountPaid = purchaseForm.payments.reduce(
-    (sum, payment) => sum + (Number(payment.amount) || 0),
-    0
-  );
-  const purchaseOutstanding = Math.max(0, (Number(purchaseForm.total_amount) || 0) - purchaseAmountPaid);
-
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
       <div>
         <h2 className={`text-2xl font-black uppercase leading-none ${textClass}`}>
-          {hideFinancialTabs ? "Menu Profitability" : "Financial Reports & Inventory"}
+          {hideFinancialTabs ? "Menu Profitability" : "Financial Reports"}
         </h2>
         <p className="text-yellow-600 text-[13px] font-medium mt-1 italic">
           {hideFinancialTabs
             ? "Track menu performance and profit by category and item."
-            : "Generate income statement / balance sheet • Record purchases • Log inventory snapshots"}
+            : "Generate income statements and balance sheets."}
         </p>
       </div>
 
@@ -578,15 +453,6 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                 : "text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"}`}
           >
             <TrendingUp size={12} className="inline mr-1" /> Menu Profitability
-          </button>
-          <button
-            onClick={() => setActiveTab("inventory")}
-            className={`px-5 py-2 text-[10px] font-black uppercase tracking-wider transition-all
-              ${activeTab === "inventory"
-                ? "text-yellow-600 border-b-2 border-yellow-500"
-                : "text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"}`}
-          >
-            <Package size={12} className="inline mr-1" /> Inventory Data Entry
           </button>
           <button
             onClick={() => setActiveTab("complimentary")}
@@ -882,257 +748,6 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
         </div>
       )}
 
-      {/* ========== TAB 2: INVENTORY DATA ENTRY ========== */}
-      {!hideFinancialTabs && activeTab === "inventory" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Record Purchase */}
-          <div className={`rounded-2xl p-6 space-y-4 ${containerClass}`}>
-            <h3 className="text-[11px] font-black uppercase text-yellow-600 flex items-center gap-2">
-              <PlusCircle size={14} /> Record Purchase
-            </h3>
-            <div className="space-y-3">
-              <input
-                type="date"
-                value={purchaseForm.purchase_date}
-                onChange={(e) => setPurchaseForm((current) => ({ ...current, purchase_date: e.target.value }))}
-                className={inputClass}
-              />
-              <input
-                type="text"
-                placeholder="Supplier *"
-                value={purchaseForm.supplier}
-                onChange={(e) => setPurchaseForm((current) => ({ ...current, supplier: e.target.value }))}
-                className={inputClass}
-              />
-              <input
-                type="text"
-                placeholder="Purchase description / item *"
-                value={purchaseForm.description}
-                onChange={(e) => setPurchaseForm((current) => ({ ...current, description: e.target.value }))}
-                className={inputClass}
-              />
-              <select
-                value={purchaseForm.accounting_category_code}
-                onChange={(e) => setPurchaseForm((current) => ({ ...current, accounting_category_code: e.target.value }))}
-                className={inputClass}
-              >
-                <option value="">Select expense or asset category *</option>
-                {purchaseOptions.category_accounts.map((account) => (
-                  <option key={account.code} value={account.code}>
-                    {account.code} - {account.name} ({account.category})
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min="0.01"
-                step="0.01"
-                placeholder="Purchase total (UGX) *"
-                value={purchaseForm.total_amount}
-                onChange={(e) => setPurchaseForm((current) => ({ ...current, total_amount: e.target.value }))}
-                className={inputClass}
-              />
-              <input
-                type="text"
-                placeholder="Invoice Number (optional)"
-                value={purchaseForm.invoice_number}
-                onChange={(e) => setPurchaseForm((current) => ({ ...current, invoice_number: e.target.value }))}
-                className={inputClass}
-              />
-              <div className="space-y-3 rounded-xl border border-gray-200 dark:border-white/10 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[10px] font-black uppercase text-gray-600 dark:text-gray-300">Initial payments (optional)</p>
-                  <button
-                    type="button"
-                    onClick={() => setPurchaseForm((current) => ({
-                      ...current,
-                      payments: [...current.payments, { payment_method: "Cash", amount: "", external_reference: "" }],
-                    }))}
-                    className="text-[10px] font-black uppercase text-yellow-700"
-                  >
-                    Add method
-                  </button>
-                </div>
-                {purchaseForm.payments.map((payment, index) => (
-                  <div key={`${index}-${purchaseForm.payments.length}`} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2">
-                    <select
-                      value={payment.payment_method}
-                      onChange={(e) => setPurchaseForm((current) => ({
-                        ...current,
-                        payments: current.payments.map((row, rowIndex) => rowIndex === index
-                          ? { ...row, payment_method: e.target.value }
-                          : row),
-                      }))}
-                      className={inputClass}
-                    >
-                      {purchaseOptions.payment_methods.map((method) => (
-                        <option key={method.payment_method} value={method.payment_method}>{method.payment_method}</option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      placeholder="Amount paid (UGX)"
-                      value={payment.amount}
-                      onChange={(e) => setPurchaseForm((current) => ({
-                        ...current,
-                        payments: current.payments.map((row, rowIndex) => rowIndex === index
-                          ? { ...row, amount: e.target.value }
-                          : row),
-                      }))}
-                      className={inputClass}
-                    />
-                    <button
-                      type="button"
-                      aria-label="Remove payment method"
-                      onClick={() => setPurchaseForm((current) => ({
-                        ...current,
-                        payments: current.payments.filter((_, rowIndex) => rowIndex !== index),
-                      }))}
-                      className="rounded-lg px-3 text-xs font-black text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
-                    >
-                      Remove
-                    </button>
-                    <input
-                      type="text"
-                      placeholder="Payment reference (optional)"
-                      value={payment.external_reference}
-                      onChange={(e) => setPurchaseForm((current) => ({
-                        ...current,
-                        payments: current.payments.map((row, rowIndex) => rowIndex === index
-                          ? { ...row, external_reference: e.target.value }
-                          : row),
-                      }))}
-                      className={`${inputClass} sm:col-span-2`}
-                    />
-                  </div>
-                ))}
-                <div className="flex flex-wrap justify-between gap-2 text-xs font-bold">
-                  <span>Paid now: {formatUGX(purchaseAmountPaid)}</span>
-                  <span>Outstanding: {formatUGX(purchaseOutstanding)}</span>
-                </div>
-              </div>
-              <textarea
-                placeholder="Notes (optional)"
-                value={purchaseForm.notes}
-                onChange={(e) => setPurchaseForm((current) => ({ ...current, notes: e.target.value }))}
-                className={inputClass + " resize-none h-20"}
-              />
-              <button
-                onClick={savePurchase}
-                disabled={savingPurchase || !purchaseOptions.category_accounts.length}
-                className="w-full bg-yellow-500 hover:bg-yellow-600 text-black font-black py-3 rounded-xl text-[10px] uppercase disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {savingPurchase ? <Loader2 size={14} className="animate-spin" /> : "Save Purchase"}
-              </button>
-            </div>
-          </div>
-
-          <div className={`rounded-2xl p-6 space-y-4 ${containerClass} lg:col-span-2`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className={`text-[11px] font-black uppercase ${textClass}`}>Purchase records and payment history</h3>
-                <p className="mt-1 text-xs text-gray-500">Outstanding balances can be settled from the Cashbook supplier payment screen.</p>
-              </div>
-              {purchaseRecordsLoading && <Loader2 size={16} className="animate-spin text-yellow-600" />}
-            </div>
-            {purchaseError && <p className="rounded-lg bg-red-50 p-3 text-xs text-red-700">{purchaseError}</p>}
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[900px] text-left text-xs">
-                <thead className="border-b border-gray-200 text-[9px] uppercase text-gray-500 dark:border-white/10">
-                  <tr>
-                    <th className="px-2 py-2">Date / supplier</th>
-                    <th className="px-2 py-2">Purchase</th>
-                    <th className="px-2 py-2">Category</th>
-                    <th className="px-2 py-2">Total</th>
-                    <th className="px-2 py-2">Paid</th>
-                    <th className="px-2 py-2">Balance</th>
-                    <th className="px-2 py-2">Status</th>
-                    <th className="px-2 py-2">Payment history</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 dark:divide-white/5">
-                  {purchaseRecords.map((record) => (
-                    <tr key={`${record.source}-${record.id}`} className="align-top">
-                      <td className="px-2 py-3">
-                        <div className="font-bold">{record.purchase_date}</div>
-                        <div>{record.supplier || "Supplier not recorded"}</div>
-                        {record.invoice_number && <div className="text-[10px] text-gray-500">Invoice: {record.invoice_number}</div>}
-                      </td>
-                      <td className="px-2 py-3">{record.description || record.notes || "Legacy purchase"}</td>
-                      <td className="px-2 py-3">{record.category_name || "Unavailable"}</td>
-                      <td className="px-2 py-3">{formatUGX(record.total_amount)}</td>
-                      <td className="px-2 py-3">{record.amount_paid === null ? "—" : formatUGX(record.amount_paid)}</td>
-                      <td className="px-2 py-3">{record.outstanding_balance === null ? "—" : formatUGX(record.outstanding_balance)}</td>
-                      <td className="px-2 py-3">
-                        <span className={`rounded-full px-2 py-1 text-[9px] font-black uppercase ${record.status === "Paid"
-                          ? "bg-emerald-100 text-emerald-700"
-                          : record.status === "Unpaid" || record.status === "Partially Paid"
-                            ? "bg-amber-100 text-amber-700"
-                            : "bg-gray-100 text-gray-600"}`}>
-                          {record.status}
-                        </span>
-                      </td>
-                      <td className="max-w-[360px] px-2 py-3">
-                        {record.payments?.length
-                          ? record.payments.map((payment) => (
-                            <div key={payment.id} className="mb-1">
-                              <span className="font-bold">{formatUGX(payment.amount)} · {payment.payment_method}</span>
-                              <span className="text-gray-500"> · {payment.transaction_date} · {payment.reference} · {payment.created_by}</span>
-                              {payment.external_reference && <span className="text-gray-500"> · Ref: {payment.external_reference}</span>}
-                              {payment.status === "Reversed" && <span className="ml-1 font-bold text-red-600">Reversed</span>}
-                              <div className="text-[10px] text-gray-500">Balance after: {formatUGX(payment.remaining_balance_after)}</div>
-                            </div>
-                          ))
-                          : <span className="text-gray-500">No payments recorded</span>}
-                      </td>
-                    </tr>
-                  ))}
-                  {!purchaseRecordsLoading && !purchaseRecords.length && (
-                    <tr><td colSpan="8" className="px-2 py-6 text-center text-gray-500">No purchase records found.</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Inventory Snapshot */}
-          <div className={`rounded-2xl p-6 space-y-4 ${containerClass}`}>
-            <h3 className="text-[11px] font-black uppercase text-emerald-600 flex items-center gap-2">
-              <Calendar size={14} /> Inventory Snapshot (Total Stock Value)
-            </h3>
-            <div className="space-y-3">
-              <input
-                type="date"
-                value={snapshotForm.snapshot_date}
-                onChange={(e) => setSnapshotForm({ ...snapshotForm, snapshot_date: e.target.value })}
-                className={inputClass}
-              />
-              <input
-                type="number"
-                placeholder="Total Inventory Value (UGX) *"
-                value={snapshotForm.total_value}
-                onChange={(e) => setSnapshotForm({ ...snapshotForm, total_value: e.target.value })}
-                className={inputClass}
-              />
-              <textarea
-                placeholder="Notes (e.g., physical count done by ...)"
-                value={snapshotForm.notes}
-                onChange={(e) => setSnapshotForm({ ...snapshotForm, notes: e.target.value })}
-                className={inputClass + " resize-none h-24"}
-              />
-              <button
-                onClick={saveSnapshot}
-                disabled={savingSnapshot}
-                className="w-full bg-emerald-500 hover:bg-emerald-600 text-white font-black py-3 rounded-xl text-[10px] uppercase disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {savingSnapshot ? <Loader2 size={14} className="animate-spin" /> : "Save Snapshot"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

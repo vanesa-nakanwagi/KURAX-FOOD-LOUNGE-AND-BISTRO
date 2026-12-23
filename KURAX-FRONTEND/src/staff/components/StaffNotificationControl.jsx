@@ -8,7 +8,7 @@ import {
   getKuraxFirebaseApp,
   isFirebasePushConfigured,
 } from '../../config/firebase';
-import { notifyStationOrder, playSynthBang, unlockStationAudio } from '../../utils/stationAlert';
+import { notifyStationOrder, unlockStationAudio } from '../../utils/stationAlert';
 
 function readSession(isShisha) {
   try {
@@ -171,7 +171,6 @@ export default function StaffNotificationControl({ isShisha = false }) {
       unlockStationAudio().then(unlocked => {
         unlocking = false;
         if (!unlocked) return;
-        playSynthBang({ repeat: 1, gain: 2.2 });
         document.removeEventListener('pointerdown', unlockOnInteraction);
         document.removeEventListener('keydown', unlockOnInteraction);
       });

@@ -10,6 +10,11 @@ export default function EndOfShift({
   physMomoMTN,
   physMomoAirtel,
   physCard,
+  pettyCashToday = {},
+  postedCashbookTransactions = [],
+  cashbookAccountability = {},
+  accountabilityError = "",
+  varCash = 0,
   varTotal,
   isFinalizing,
   error,
@@ -24,6 +29,10 @@ export default function EndOfShift({
 }) {
   const physicalTotal = physCash + physMomoMTN + physMomoAirtel + physCard;
   const systemCreditSettled = Number(sys.credit_settlements) || 0;
+  const pettyCashEntries = Array.isArray(pettyCashToday.entries) ? pettyCashToday.entries : [];
+  const cashbookTotals = cashbookAccountability;
+  const accountTotals = Array.isArray(cashbookTotals.by_account) ? cashbookTotals.by_account : [];
+  const money = (amount) => `UGX ${fmt(Number(amount) || 0)}`;
 
   return (
     <div className="max-w-3xl mx-auto space-y-10 animate-in fade-in slide-in-from-bottom-6 duration-700">
@@ -99,6 +108,89 @@ export default function EndOfShift({
                 {dayClosed ? "Day Closed" : (varTotal === 0 ? "Balanced" : varTotal > 0 ? "Overage" : "Shortage")}
               </p>
             </div>
+          </div>
+
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 space-y-4">
+            <div>
+              <p className="text-[10px] font-black uppercase text-gray-700 tracking-widest">
+                Expense and transaction accountability
+              </p>
+              <p className="text-[9px] text-gray-500 mt-1">
+                Only active posted Cashbook transactions are included. These details explain the ledger balance and are not deducted a second time.
+              </p>
+            </div>
+
+            {accountabilityError && (
+              <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[9px] font-bold text-red-700">
+                {accountabilityError}
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="rounded-xl bg-white p-3">
+                <p className="text-[8px] font-black uppercase text-gray-400">Petty cash expenses</p>
+                <p className="text-sm font-black text-gray-800">{dayClosed ? money(0) : money(pettyCashToday.total_out)}</p>
+              </div>
+              <div className="rounded-xl bg-white p-3">
+                <p className="text-[8px] font-black uppercase text-gray-400">Cashbook receipts</p>
+                <p className="text-sm font-black text-emerald-700">{dayClosed ? money(0) : money(cashbookTotals.total_receipts)}</p>
+              </div>
+              <div className="rounded-xl bg-white p-3">
+                <p className="text-[8px] font-black uppercase text-gray-400">Cashbook payments</p>
+                <p className="text-sm font-black text-rose-700">{dayClosed ? money(0) : money(cashbookTotals.total_payments)}</p>
+              </div>
+              <div className="rounded-xl bg-white p-3">
+                <p className="text-[8px] font-black uppercase text-gray-400">Expected cash on hand</p>
+                <p className="text-sm font-black text-gray-800">{dayClosed ? money(0) : money(sys.cash)}</p>
+              </div>
+            </div>
+
+            {!dayClosed && (
+              <>
+                <div className="flex justify-between items-center border-t border-amber-200 pt-3">
+                  <span className="text-[9px] font-black uppercase text-gray-600">Physical cash counted</span>
+                  <span className="text-sm font-black text-gray-800">{money(physCash)}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-[9px] font-black uppercase text-gray-600">Cash variance</span>
+                  <span className={`text-sm font-black ${varCash >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                    {varCash >= 0 ? "+" : "-"}{money(Math.abs(varCash))}
+                  </span>
+                </div>
+
+                {accountTotals.length > 0 && (
+                  <div className="border-t border-amber-200 pt-3 space-y-2">
+                    <p className="text-[8px] font-black uppercase tracking-wider text-gray-500">Posted Cashbook by account</p>
+                    {accountTotals.map((account) => (
+                      <div key={account.cash_account_code || account.cash_account_name} className="flex flex-wrap justify-between gap-x-4 text-[9px] text-gray-600">
+                        <span className="font-bold">{account.cash_account_name} ({account.cash_account_type})</span>
+                        <span>Received {money(account.receipts)} / Paid {money(account.payments)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(pettyCashEntries.length > 0 || postedCashbookTransactions.length > 0) && (
+                  <div className="border-t border-amber-200 pt-3 space-y-2">
+                    <p className="text-[8px] font-black uppercase tracking-wider text-gray-500">Today's recorded transactions</p>
+                    {pettyCashEntries.map((entry) => (
+                      <div key={`petty-${entry.id}`} className="flex justify-between gap-4 text-[9px] text-gray-600">
+                        <span className="min-w-0 truncate">{entry.category || "Petty cash"}: {entry.description || "Expense"}</span>
+                        <span className="shrink-0 font-bold">{money(entry.amount)}</span>
+                      </div>
+                    ))}
+                    {postedCashbookTransactions.map((transaction) => (
+                      <div key={`cashbook-${transaction.id}`} className="flex justify-between gap-4 text-[9px] text-gray-600">
+                        <span className="min-w-0 truncate">
+                          {transaction.transaction_type} - {transaction.category} ({transaction.cash_account_name || transaction.payment_method}): {transaction.description}
+                        </span>
+                        <span className="shrink-0 font-bold">{money(transaction.amount)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           {/* ─── CREDIT SECTION ───────────────────────────────────────────── */}

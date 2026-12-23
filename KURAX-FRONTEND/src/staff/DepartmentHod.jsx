@@ -22,8 +22,8 @@ function kampalaToday() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
 }
 
-function datesFor(preset) {
-  const today = kampalaToday();
+function datesFor(preset, baseDate = kampalaToday()) {
+  const today = baseDate;
   const cursor = new Date(`${today}T12:00:00Z`);
   if (preset === 'Yesterday') {
     cursor.setUTCDate(cursor.getUTCDate() - 1);
@@ -63,6 +63,16 @@ function isVoidedProductionItem(item) {
     || String(item?.status || '').toLowerCase() === 'voided';
 }
 
+function needsWaiterNotification(item) {
+  const status = String(item?.production_status || '').toLowerCase();
+  const notificationStatus = String(item?.production_notification_status || '').toLowerCase();
+  return Boolean(item?.production_work_id)
+    && ['claimed', 'preparing', 'completed'].includes(status)
+    && !item?.production_notified_at
+    && !['sent', 'sending'].includes(notificationStatus)
+    && !isVoidedProductionItem(item);
+}
+
 function productionItemValue(item) {
   const price = Number(item?.price ?? item?.unit_price ?? 0);
   const quantity = Number(item?.quantity || 1);
@@ -88,13 +98,14 @@ async function request(path, token, options = {}) {
 export default function DepartmentHod({ department: departmentKey = 'all', embedded = false, initialRange = null }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { setCurrentUser } = useData();
+  const { setCurrentUser, businessDate } = useData();
+  const selectedBusinessDate = businessDate || kampalaToday();
   const [session] = useState(readSession);
   const [tickets, setTickets] = useState([]);
   const [report, setReport] = useState(null);
   const [preset, setPreset] = useState(() => initialRange ? 'Custom' : 'Today');
-  const [reportMonth, setReportMonth] = useState(() => kampalaToday().slice(0, 7));
-  const [[from, to], setRange] = useState(() => initialRange?.start && initialRange?.end ? [initialRange.start, initialRange.end] : datesFor('Today'));
+  const [reportMonth, setReportMonth] = useState(() => selectedBusinessDate.slice(0, 7));
+  const [[from, to], setRange] = useState(() => initialRange?.start && initialRange?.end ? [initialRange.start, initialRange.end] : datesFor('Today', selectedBusinessDate));
   const [ticketView, setTicketView] = useState('active');
   const [tableSearch, setTableSearch] = useState('');
   const [error, setError] = useState('');
@@ -106,6 +117,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   const [claimingWorkId, setClaimingWorkId] = useState(null);
   const [claimPin, setClaimPin] = useState('');
   const [claimAllPins, setClaimAllPins] = useState({});
+  const [notificationResults, setNotificationResults] = useState({});
   const [claimingBusy, setClaimingBusy] = useState(false);
   const [showStationQueue, setShowStationQueue] = useState(false);
 
@@ -115,6 +127,11 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       setPreset('Custom');
     }
   }, [initialRange?.start, initialRange?.end]);
+  useEffect(() => {
+    if (preset !== 'Custom' && preset !== 'Select Month') {
+      setRange(datesFor(preset, selectedBusinessDate));
+    }
+  }, [preset, selectedBusinessDate]);
   const config = DEPARTMENTS[departmentKey];
   const DepartmentIcon = config?.icon || ClipboardList;
   const role = String(session?.role || '').toUpperCase();
@@ -154,7 +171,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
           const data = await request(`/api/departments/reports/consolidated?${query}`, session.token);
           if (mounted) setReport(data);
         } else {
-          const ticketQuery = new URLSearchParams({ date: kampalaToday() });
+          const ticketQuery = new URLSearchParams({ date: selectedBusinessDate });
           if (orderId) ticketQuery.set('order_id', String(orderId));
           const ticketResponse = await request(`/api/departments/${departmentKey}/tickets?${ticketQuery}`, session.token);
           if (mounted) setTickets(Array.isArray(ticketResponse) ? ticketResponse : []);
@@ -194,7 +211,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   function choosePreset(nextPreset) {
     setPreset(nextPreset);
     if (nextPreset === 'Select Month') setRange(datesForMonth(reportMonth));
-    else if (nextPreset !== 'Custom') setRange(datesFor(nextPreset));
+    else if (nextPreset !== 'Custom') setRange(datesFor(nextPreset, selectedBusinessDate));
   }
 
   async function claimProductionItem(event, workId) {
@@ -254,6 +271,41 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       setRefreshCounter(value => value + 1);
     } catch (notifyError) {
       setError(notifyError.message);
+      setRefreshCounter(value => value + 1);
+    } finally {
+      setClaimingBusy(false);
+    }
+  }
+
+  async function notifyAllProductionSenders(ticket, items) {
+    if (!session?.token || claimingBusy || !items.length) return;
+    setClaimingBusy(true);
+    setError('');
+    setNotificationResults(current => ({ ...current, [ticket.id]: null }));
+    let notifiedCount = 0;
+    const failures = [];
+    try {
+      for (const item of items) {
+        try {
+          const status = String(item.production_status || '').toLowerCase();
+          if (status === 'claimed' || status === 'preparing') {
+            await request(`/api/production/work/${item.production_work_id}/status`, session.token, {
+              method: 'PATCH',
+              body: { status: 'Completed' },
+            });
+          }
+          await request(`/api/production/work/${item.production_work_id}/notify`, session.token, { method: 'POST' });
+          notifiedCount += 1;
+        } catch (notifyError) {
+          failures.push(`${item.name || 'Item'}: ${notifyError.message}`);
+        }
+      }
+      setNotificationResults(current => ({
+        ...current,
+        [ticket.id]: failures.length
+          ? { failed: true, message: `Notified ${notifiedCount} of ${items.length} items. ${failures.join('; ')}` }
+          : { failed: false, message: `Waiter notified for all ${notifiedCount} items.` },
+      }));
       setRefreshCounter(value => value + 1);
     } finally {
       setClaimingBusy(false);
@@ -629,7 +681,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
 
   const departments = report?.departments || [];
   const summary = report?.summary || {};
-  const currentDate = kampalaToday();
+  const currentDate = selectedBusinessDate;
   const activeTickets = tickets.filter(ticket => !isCompletedTicket(ticket));
   const completedTodayCount = tickets.filter(ticket => isCompletedTodayTicket(ticket, currentDate)).length;
   const visibleTickets = ticketView === 'completed'
@@ -703,6 +755,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                 String(item.production_status || '').toLowerCase() === 'unclaimed'
                 && item.production_work_id
               ));
+              const itemsAwaitingNotification = (ticket.items || []).filter(needsWaiterNotification);
               return (
                 <article key={ticket.id} className="flex min-h-[360px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
                   <header className="shrink-0 border-b border-zinc-100 bg-zinc-50 p-4">
@@ -739,6 +792,28 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                             {claimingBusy ? 'Claiming…' : 'Claim all'}
                           </button>
                         </form>
+                      </div>
+                    )}
+                    {itemsAwaitingNotification.length > 1 && (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-emerald-900">
+                            Notify the waiter for all {itemsAwaitingNotification.length} pending items
+                          </p>
+                          <button
+                            type="button"
+                            disabled={claimingBusy}
+                            onClick={() => notifyAllProductionSenders(ticket, itemsAwaitingNotification)}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <BellRing size={13} />{claimingBusy ? 'Notifying…' : 'Notify all'}
+                          </button>
+                        </div>
+                        {notificationResults[ticket.id]?.message && (
+                          <p role={notificationResults[ticket.id].failed ? 'alert' : 'status'} className={`mt-2 text-xs ${notificationResults[ticket.id].failed ? 'text-rose-800' : 'text-emerald-800'}`}>
+                            {notificationResults[ticket.id].message}
+                          </p>
+                        )}
                       </div>
                     )}
                     {(ticket.items || []).map((item, index) => {

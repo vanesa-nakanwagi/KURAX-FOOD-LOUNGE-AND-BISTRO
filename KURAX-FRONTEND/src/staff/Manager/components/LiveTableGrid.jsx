@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useData } from "../../../customer/components/context/DataContext";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
+import { isPaymentMirrorOrder } from "../../../utils/paymentStatus";
 import {
   Search, LayoutDashboard, AlertCircle, Clock, CheckCircle,
   Banknote, RefreshCw, Eye, XCircle, Ban, BookOpen, User,
@@ -127,6 +128,7 @@ export default function LiveTableGrid() {
   // ─── Calculate table groups with correct payment status ───────────
   const tableGroups = useMemo(() => {
     const todayOrders = (sourceOrders || []).filter(o => {
+      if (isPaymentMirrorOrder(o)) return false;
       const date = getBusinessDate(o.business_date || o.timestamp || o.created_at);
       if (date !== selectedBusinessDate) return false;
       const cleared = o.day_cleared === true || o.day_cleared === "t" || o.day_cleared === "true" ||

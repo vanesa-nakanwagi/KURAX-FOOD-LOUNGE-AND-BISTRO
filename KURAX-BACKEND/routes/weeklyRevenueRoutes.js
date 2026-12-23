@@ -8,6 +8,7 @@ import {
   monthlyOrderDateSql,
   recognizedFinancialItemSql,
 } from "../helpers/monthlyFinancials.js";
+import { getMonthlyCashAndBankBalances } from "../helpers/pettyCash.js";
 import {
   orderItemCollectedAmountSql,
   orderItemGrossAmountSql,
@@ -104,12 +105,19 @@ router.get("/monthly-revenue", cacheSuccessfulResponse({
       SELECT EXTRACT(DAY FROM report_date)::int AS day, SUM(voided_sales) AS voided_sales,
         SUM(cancelled_sales) AS cancelled_sales
       FROM (
-        SELECT (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date AS report_date,
+        SELECT COALESCE(
+            o.business_date,
+            (COALESCE(o.timestamp, o.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+          ) AS report_date,
           COALESCE(vr.original_price,0) * COALESCE(vr.original_quantity,1) AS voided_sales,
           0::numeric AS cancelled_sales
         FROM public.void_requests vr
+        LEFT JOIN public.orders o ON o.id = vr.order_id
         WHERE UPPER(COALESCE(vr.status,'')) = 'APPROVED'
-          AND TO_CHAR((vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date::timestamp, 'YYYY-MM') = $1
+          AND TO_CHAR(COALESCE(
+            o.business_date,
+            (COALESCE(o.timestamp, o.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+          )::timestamp, 'YYYY-MM') = $1
         UNION ALL
         SELECT COALESCE(o.business_date, (COALESCE(o.timestamp,o.created_at) AT TIME ZONE 'Africa/Kampala')::date) AS report_date,
           0::numeric AS voided_sales,
@@ -120,6 +128,7 @@ router.get("/monthly-revenue", cacheSuccessfulResponse({
       ) report_events
       GROUP BY EXTRACT(DAY FROM report_date)
     `, [month]);
+    const cashAndBankBalancesPromise = getMonthlyCashAndBankBalances(pool, month);
 
     const [
       salesResult,
@@ -127,12 +136,14 @@ router.get("/monthly-revenue", cacheSuccessfulResponse({
       creditResult,
       pettyResult,
       voidAndCancellationResult,
+      cashAndBankBalances,
     ] = await Promise.all([
       salesPromise,
       splitTenderPromise,
       creditPromise,
       pettyPromise,
       voidAndCancellationPromise,
+      cashAndBankBalancesPromise,
     ]);
 
     // Create a map of sales per day
@@ -173,6 +184,12 @@ router.get("/monthly-revenue", cacheSuccessfulResponse({
         cancelledSales: Number(row.cancelled_sales) || 0,
       });
     });
+    const cashAndBankBalanceMap = new Map(
+      cashAndBankBalances.map((row) => [Number(row.day), {
+        cash: Number(row.cash_balance) || 0,
+        bank: Number(row.bank_balance) || 0,
+      }])
+    );
 
     // Get the last day of the month
     const [year, monthNum] = month.split('-');
@@ -185,6 +202,7 @@ router.get("/monthly-revenue", cacheSuccessfulResponse({
       const credit = creditMap.get(day) || 0;
       const expenses = pettyMap.get(day) || 0;
       const voidAndCancellation = voidAndCancellationMap.get(day) || { voidedSales: 0, cancelledSales: 0 };
+      const cashAndBankBalance = cashAndBankBalanceMap.get(day) || { cash: 0, bank: 0 };
       const dailyCash = calculateMonthlyFinancials({
         grossSales: sales.grossSales,
         collectedSales: sales.collectedSales,
@@ -204,7 +222,9 @@ router.get("/monthly-revenue", cacheSuccessfulResponse({
         cancelled_sales: voidAndCancellation.cancelledSales,
         expenses,
         petty: expenses,
-        cash_after_petty_expenses: dailyCash.currentCash,
+        cash_balance: cashAndBankBalance.cash,
+        bank_balance: cashAndBankBalance.bank,
+        cash_and_bank_balance: cashAndBankBalance.cash + cashAndBankBalance.bank,
       });
     }
 

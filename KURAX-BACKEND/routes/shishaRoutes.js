@@ -58,16 +58,21 @@ export async function initShishaTables() {
       total_amount NUMERIC(12,2) NOT NULL DEFAULT 0, order_status TEXT NOT NULL DEFAULT 'PENDING',
       assigned_chef_id INTEGER REFERENCES public.shisha_staff(id), payment_status TEXT NOT NULL DEFAULT 'UNPAID',
       amount_paid NUMERIC(12,2) NOT NULL DEFAULT 0, outstanding_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
-      notes TEXT, day_cleared BOOLEAN NOT NULL DEFAULT false,
+      notes TEXT, day_cleared BOOLEAN NOT NULL DEFAULT false, business_date DATE NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`,
     'ALTER TABLE public.shisha_orders ADD COLUMN IF NOT EXISTS day_cleared BOOLEAN NOT NULL DEFAULT false',
+    'ALTER TABLE public.shisha_orders ADD COLUMN IF NOT EXISTS business_date DATE',
+    `UPDATE public.shisha_orders
+     SET business_date = (created_at AT TIME ZONE 'Africa/Kampala')::date
+     WHERE business_date IS NULL`,
+    'ALTER TABLE public.shisha_orders ALTER COLUMN business_date SET NOT NULL',
     `UPDATE public.shisha_orders o
      SET day_cleared = true
      WHERE o.day_cleared = false
        AND EXISTS (
          SELECT 1 FROM public.daily_summary ds
-         WHERE ds.summary_date = (o.created_at AT TIME ZONE 'Africa/Kampala')::date
+         WHERE ds.summary_date = o.business_date
            AND ds.day_closed = true
        )`,
     `CREATE TABLE IF NOT EXISTS public.shisha_order_items (
@@ -136,8 +141,13 @@ export async function initShishaTables() {
       amount NUMERIC(12,2) NOT NULL CHECK (amount >= 0), reason TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
       resolved_by INTEGER REFERENCES public.shisha_staff(id), resolved_by_name TEXT, resolved_by_role TEXT,
-      resolution_note TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), resolved_at TIMESTAMPTZ
+      resolution_note TEXT, business_date DATE NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), resolved_at TIMESTAMPTZ
     )`,
+    'ALTER TABLE public.shisha_void_requests ADD COLUMN IF NOT EXISTS business_date DATE',
+    `UPDATE public.shisha_void_requests
+     SET business_date = (created_at AT TIME ZONE 'Africa/Kampala')::date
+     WHERE business_date IS NULL`,
+    'ALTER TABLE public.shisha_void_requests ALTER COLUMN business_date SET NOT NULL',
     `CREATE TABLE IF NOT EXISTS public.shisha_order_status_history (
       id SERIAL PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES public.shisha_orders(id) ON DELETE CASCADE,
       from_status TEXT, to_status TEXT NOT NULL, action TEXT NOT NULL, actor_id INTEGER NOT NULL,
@@ -149,8 +159,13 @@ export async function initShishaTables() {
       amount NUMERIC(12,2) NOT NULL CHECK (amount > 0), status TEXT NOT NULL DEFAULT 'PENDING',
       transaction_id TEXT, notes TEXT, client_name TEXT, client_phone TEXT, expected_payment_date DATE,
       confirmed_by INTEGER, confirmed_by_name TEXT, confirmed_by_role TEXT,
-      confirmed_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      confirmed_at TIMESTAMPTZ, business_date DATE NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`,
+    'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS business_date DATE',
+    `UPDATE public.shisha_payment_requests
+     SET business_date = (created_at AT TIME ZONE 'Africa/Kampala')::date
+     WHERE business_date IS NULL`,
+    'ALTER TABLE public.shisha_payment_requests ALTER COLUMN business_date SET NOT NULL',
     'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS client_name TEXT',
     'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS client_phone TEXT',
     'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS expected_payment_date DATE',
@@ -159,9 +174,16 @@ export async function initShishaTables() {
       payment_request_id INTEGER REFERENCES public.shisha_payment_requests(id), payment_method TEXT NOT NULL,
       amount NUMERIC(12,2) NOT NULL CHECK (amount > 0), transaction_id TEXT, notes TEXT,
       confirmed_by INTEGER NOT NULL, confirmed_by_name TEXT NOT NULL, confirmed_by_role TEXT NOT NULL,
-      payment_status TEXT NOT NULL DEFAULT 'CONFIRMED', confirmed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      payment_status TEXT NOT NULL DEFAULT 'CONFIRMED', confirmed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      business_date DATE NOT NULL
     )`,
+    'ALTER TABLE public.shisha_payments ADD COLUMN IF NOT EXISTS business_date DATE',
+    `UPDATE public.shisha_payments
+     SET business_date = (confirmed_at AT TIME ZONE 'Africa/Kampala')::date
+     WHERE business_date IS NULL`,
+    'ALTER TABLE public.shisha_payments ALTER COLUMN business_date SET NOT NULL',
     `CREATE INDEX IF NOT EXISTS shisha_orders_waiter_idx ON public.shisha_orders(shisha_waiter_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS shisha_orders_business_date_idx ON public.shisha_orders(business_date, day_cleared)`,
     `CREATE INDEX IF NOT EXISTS shisha_orders_chef_idx ON public.shisha_orders(assigned_chef_id, order_status)`,
     `CREATE INDEX IF NOT EXISTS shisha_orders_created_idx ON public.shisha_orders(created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS shisha_production_work_staff_idx ON public.shisha_production_work(staff_id, claimed_at DESC)`,
@@ -172,9 +194,25 @@ export async function initShishaTables() {
       ON public.shisha_void_requests(order_item_id) WHERE status = 'PENDING'`,
     `CREATE INDEX IF NOT EXISTS shisha_payment_requests_status_idx ON public.shisha_payment_requests(status, created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS shisha_payments_order_idx ON public.shisha_payments(order_id, confirmed_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS shisha_payments_business_date_idx ON public.shisha_payments(business_date, payment_method)`,
   ];
 
   for (const statement of statements) await pool.query(statement);
+  for (const tableName of ['shisha_orders', 'shisha_payment_requests', 'shisha_payments', 'shisha_void_requests']) {
+    await pool.query(`DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_trigger
+          WHERE tgname = 'apply_system_business_date_trigger'
+            AND tgrelid = 'public.${tableName}'::regclass
+            AND NOT tgisinternal
+        ) THEN
+          CREATE TRIGGER apply_system_business_date_trigger
+          BEFORE INSERT ON public.${tableName}
+          FOR EACH ROW EXECUTE FUNCTION public.apply_system_business_date();
+        END IF;
+      END $$`);
+  }
 
   if (process.env.SHISHA_ADMIN_EMAIL && process.env.SHISHA_ADMIN_PIN) {
     const pin = String(process.env.SHISHA_ADMIN_PIN);
@@ -666,9 +704,10 @@ router.post('/orders', requireRoles('SHISHA_WAITER'), async (req, res) => {
     });
     const total = orderItems.reduce((sum, item) => sum + item.lineTotal, 0);
     const orderResult = await client.query(
-      `INSERT INTO public.shisha_orders (shisha_waiter_id, table_id, total_amount, outstanding_amount, notes)
-       VALUES ($1, $2, $3, $3, $4) RETURNING *`,
-      [req.actor.id, tableId, total, String(req.body.notes || '').trim() || null]
+      `INSERT INTO public.shisha_orders
+         (shisha_waiter_id, table_id, total_amount, outstanding_amount, notes, business_date)
+       VALUES ($1, $2, $3, $3, $4, $5) RETURNING *`,
+      [req.actor.id, tableId, total, String(req.body.notes || '').trim() || null, req.businessDate]
     );
     const order = orderResult.rows[0];
     for (const item of orderItems) {
@@ -1337,9 +1376,9 @@ router.post('/orders/:id/void-requests', requireRoles('SHISHA_WAITER'), async (r
     }
     const requestResult = await client.query(
       `INSERT INTO public.shisha_void_requests
-        (order_id, order_item_id, requested_by, quantity, unit_price, amount, reason)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-      [order.id, item.id, req.actor.id, quantity, item.unit_price, amount, reason]
+        (order_id, order_item_id, requested_by, quantity, unit_price, amount, reason, business_date)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [order.id, item.id, req.actor.id, quantity, item.unit_price, amount, reason, req.businessDate]
     );
     await recordHistory(client, order, order.order_status, 'VOID_REQUESTED', req.actor, `${quantity} × ${item.package_name}: ${reason}`);
     await client.query('COMMIT');
@@ -1557,8 +1596,9 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
     const requestStatus = method === 'CREDIT' ? 'OUTSTANDING' : 'PENDING';
     const requestResult = await client.query(
       `INSERT INTO public.shisha_payment_requests
-         (order_id, requested_by, payment_method, amount, status, notes, client_name, client_phone, expected_payment_date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+         (order_id, requested_by, payment_method, amount, status, notes, client_name, client_phone,
+          expected_payment_date, business_date)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
       [
         order.id,
         req.actor.id,
@@ -1569,6 +1609,7 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
         method === 'CREDIT' ? clientName : null,
         method === 'CREDIT' ? clientPhone : null,
         method === 'CREDIT' ? expectedPaymentDate : null,
+        req.businessDate,
       ]
     );
     const nextPaymentStatus = method === 'CREDIT'
@@ -1635,7 +1676,7 @@ router.get('/payments', requireRoles('SHISHA_HOD'), async (req, res) => {
   }
 });
 
-async function recordPayment(client, order, details, actor, requestId = null) {
+async function recordPayment(client, order, details, actor, businessDate, requestId = null) {
   const method = normalizeMethod(details.payment_method || details.method);
   const amount = Number(details.amount);
   if (!PAYMENT_METHODS.includes(method) || method === 'CREDIT' || !Number.isFinite(amount) || amount <= 0) {
@@ -1651,9 +1692,9 @@ async function recordPayment(client, order, details, actor, requestId = null) {
   const payment = await client.query(
     `INSERT INTO public.shisha_payments
       (order_id, payment_request_id, payment_method, amount, transaction_id, notes,
-       confirmed_by, confirmed_by_name, confirmed_by_role)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-    [order.id, requestId, method, amount, transactionId, details.notes || null, actor.id, actor.name, actor.role]
+       confirmed_by, confirmed_by_name, confirmed_by_role, business_date)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    [order.id, requestId, method, amount, transactionId, details.notes || null, actor.id, actor.name, actor.role, businessDate]
   );
   const paidResult = await client.query('SELECT COALESCE(SUM(amount),0) AS total FROM public.shisha_payments WHERE order_id=$1', [order.id]);
   const amountPaid = Number(paidResult.rows[0].total);
@@ -1685,7 +1726,7 @@ router.post('/payments/:id/confirm', requireRoles('SHISHA_HOD'), async (req, res
       amount,
       transaction_id: req.body.transaction_id,
       notes: req.body.notes,
-    }, req.actor, paymentRequest.id);
+    }, req.actor, req.businessDate, paymentRequest.id);
     await client.query(
       `UPDATE public.shisha_payment_requests SET status='CONFIRMED', transaction_id=$1, notes=$2,
        confirmed_by=$3, confirmed_by_name=$4, confirmed_by_role=$5, confirmed_at=NOW() WHERE id=$6`,
@@ -1719,7 +1760,7 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
        ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
       [order.id]
     );
-    const paymentResult = await recordPayment(client, order, req.body, req.actor, creditRequest.rows[0]?.id || null);
+    const paymentResult = await recordPayment(client, order, req.body, req.actor, req.businessDate, creditRequest.rows[0]?.id || null);
     if (creditRequest.rows[0] && paymentResult.outstanding_amount <= 0) {
       await client.query(
         `UPDATE public.shisha_payment_requests
@@ -1783,8 +1824,10 @@ router.get('/production/history', requireRoles('SHISHA_CHEF', 'SHISHA_HOD', ...S
       LEFT JOIN public.shisha_order_items item ON item.id=work.order_item_id
       LEFT JOIN public.shisha_orders order_row ON order_row.id=work.order_id
        LEFT JOIN public.shisha_staff staff ON staff.id=work.staff_id
-       WHERE (work.claimed_at AT TIME ZONE 'Africa/Kampala') >= $1::date
-         AND (work.claimed_at AT TIME ZONE 'Africa/Kampala') < ($2::date + INTERVAL '1 day')
+       WHERE COALESCE(
+         order_row.business_date,
+         (COALESCE(order_row.created_at, work.order_created_at, work.created_at) AT TIME ZONE 'Africa/Kampala')::date
+       ) BETWEEN $1::date AND $2::date
          AND ($3::integer IS NULL OR work.staff_id=$3)
        ORDER BY work.claimed_at DESC, work.order_id DESC`,
       [from, to, staffId]
@@ -1815,7 +1858,7 @@ router.get('/reports', async (req, res) => {
     (req.actor.scope === 'restaurant' && SHISHA_REPORT_ROLES.includes(req.actor.role));
   if (!canView) return fail(res, 403, 'Shisha financial reports are restricted to the HOD and management.');
 
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+  const today = req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
   const from = req.query.from || today;
   const to = req.query.to || from;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
@@ -1826,15 +1869,13 @@ router.get('/reports', async (req, res) => {
       pool.query(
         `SELECT COUNT(*)::int AS total_orders, COALESCE(SUM(total_amount),0) AS total_sales,
           (SELECT COALESCE(SUM(p.amount),0) FROM public.shisha_payments p
-           WHERE p.confirmed_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-             AND p.confirmed_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+           WHERE p.business_date BETWEEN $1::date AND $2::date
           ) AS amount_collected,
           (SELECT COALESCE(SUM(p.amount),0)
            FROM public.shisha_payments p
            JOIN public.shisha_payment_requests r ON r.id=p.payment_request_id
            WHERE r.payment_method='CREDIT'
-             AND p.confirmed_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-             AND p.confirmed_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+             AND p.business_date BETWEEN $1::date AND $2::date
           ) AS credit_payments_received,
           COALESCE(SUM(outstanding_amount),0) AS total_outstanding,
           COUNT(*) FILTER (WHERE payment_status='PARTIALLY_PAID')::int AS partially_paid_orders,
@@ -1842,8 +1883,7 @@ router.get('/reports', async (req, res) => {
           COUNT(*) FILTER (WHERE payment_status='FULLY_PAID')::int AS fully_settled_orders,
           COUNT(*) FILTER (WHERE outstanding_amount > 0)::int AS outstanding_orders
          FROM public.shisha_orders
-         WHERE created_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-           AND created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')`, [from, to]
+         WHERE business_date BETWEEN $1::date AND $2::date`, [from, to]
       ),
       pool.query(
         `SELECT w.id AS waiter_id, w.name AS waiter_name, COUNT(o.id)::int AS total_orders,
@@ -1852,31 +1892,27 @@ router.get('/reports', async (req, res) => {
            FROM public.shisha_orders paid_order
            JOIN public.shisha_payments p ON p.order_id=paid_order.id
            WHERE paid_order.shisha_waiter_id=w.id
-             AND p.confirmed_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-             AND p.confirmed_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+             AND p.business_date BETWEEN $1::date AND $2::date
           ) AS amount_collected,
           COALESCE(SUM(o.outstanding_amount),0) AS outstanding,
           COALESCE(SUM((SELECT SUM(v.amount) FROM public.shisha_void_requests v
             WHERE v.order_id=o.id AND v.status='APPROVED')),0) AS voided_total
          FROM public.shisha_staff w
          LEFT JOIN public.shisha_orders o ON o.shisha_waiter_id=w.id
-           AND o.created_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-           AND o.created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+           AND o.business_date BETWEEN $1::date AND $2::date
          WHERE w.role='SHISHA_WAITER'
            AND (o.id IS NOT NULL OR EXISTS (
              SELECT 1 FROM public.shisha_orders paid_order
              JOIN public.shisha_payments p ON p.order_id=paid_order.id
              WHERE paid_order.shisha_waiter_id=w.id
-               AND p.confirmed_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-               AND p.confirmed_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+               AND p.business_date BETWEEN $1::date AND $2::date
            ))
          GROUP BY w.id, w.name ORDER BY total_sales DESC`, [from, to]
       ),
       pool.query(
         `SELECT payment_method, COALESCE(SUM(amount),0) AS amount, COUNT(*)::int AS payment_count
          FROM public.shisha_payments
-         WHERE confirmed_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-           AND confirmed_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+         WHERE business_date BETWEEN $1::date AND $2::date
          GROUP BY payment_method ORDER BY amount DESC`, [from, to]
       ),
       pool.query(
@@ -1886,8 +1922,7 @@ router.get('/reports', async (req, res) => {
             WHERE v.order_id=o.id AND v.status='APPROVED')),0) AS voided_total
          FROM public.shisha_orders o
          JOIN public.shisha_staff c ON c.id=o.assigned_chef_id
-         WHERE o.created_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-           AND o.created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+         WHERE o.business_date BETWEEN $1::date AND $2::date
          GROUP BY c.id, c.name ORDER BY total_sales DESC`, [from, to]
       ),
       pool.query(
@@ -1896,8 +1931,7 @@ router.get('/reports', async (req, res) => {
          FROM public.shisha_void_requests v
          JOIN public.shisha_orders o ON o.id=v.order_id
          WHERE v.status='APPROVED'
-           AND o.created_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-           AND o.created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')`,
+           AND o.business_date BETWEEN $1::date AND $2::date`,
         [from, to]
       ),
       pool.query(
@@ -1907,8 +1941,7 @@ router.get('/reports', async (req, res) => {
          JOIN public.shisha_order_items i ON i.id=v.order_item_id
          JOIN public.shisha_orders o ON o.id=v.order_id
          WHERE v.status='APPROVED'
-           AND o.created_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-           AND o.created_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+           AND o.business_date BETWEEN $1::date AND $2::date
          GROUP BY i.package_name ORDER BY amount DESC, item_name`,
         [from, to]
       ),
@@ -1921,8 +1954,7 @@ router.get('/reports', async (req, res) => {
          JOIN public.shisha_payment_requests r ON r.id=p.payment_request_id AND r.payment_method='CREDIT'
          JOIN public.shisha_orders o ON o.id=p.order_id
          JOIN public.shisha_staff w ON w.id=o.shisha_waiter_id
-         WHERE p.confirmed_at >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-           AND p.confirmed_at < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+         WHERE p.business_date BETWEEN $1::date AND $2::date
          ORDER BY p.confirmed_at DESC, p.id DESC`,
         [from, to]
       ),

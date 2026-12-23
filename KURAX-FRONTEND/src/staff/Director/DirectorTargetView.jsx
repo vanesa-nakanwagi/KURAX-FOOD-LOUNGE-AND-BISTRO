@@ -37,23 +37,35 @@ export default function DirectorTargetView() {
     creditSettlements: 0,
     creditBalance: 0,
     expenses: 0,
-    currentCash: 0,
+    cashBalance: 0,
+    bankBalance: 0,
     remaining: 7000000,
     percentage: 0,
   });
 
   useEffect(() => {
+    let active = true;
     const fetchTargetSummary = async () => {
       try {
         const res = await fetch(`${API_URL}/api/manager/target-progress?month=${monthKey}`);
         if (res.ok) {
-          setTargetSummary(await res.json());
+          const data = await res.json();
+          if (active) setTargetSummary(data);
         }
       } catch (err) {
         console.error("Failed to fetch monthly target summary:", err);
       }
     };
     fetchTargetSummary();
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) fetchTargetSummary();
+    }, 30_000);
+    window.addEventListener("focus", fetchTargetSummary);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", fetchTargetSummary);
+    };
   }, [monthKey]);
 
   useEffect(() => {
@@ -66,16 +78,16 @@ export default function DirectorTargetView() {
 
     let active = true;
     const fetchDailySummary = async () => {
-      setDailySummary(null);
-      setDailySummaryError("");
-      setDailySummaryLoading(true);
       try {
         const response = await fetch(
           `${API_URL}/api/manager/target-progress?day=${encodeURIComponent(selectedDay)}`
         );
         if (!response.ok) throw new Error(`Daily financial summary request failed (${response.status}).`);
         const data = await response.json();
-        if (active) setDailySummary(data);
+        if (active) {
+          setDailySummary(data);
+          setDailySummaryError("");
+        }
       } catch (error) {
         console.error("Failed to fetch director daily financial summary:", error);
         if (active) setDailySummaryError("Unable to load the daily financial chart.");
@@ -84,9 +96,19 @@ export default function DirectorTargetView() {
       }
     };
 
+    setDailySummary(null);
+    setDailySummaryError("");
+    setDailySummaryLoading(true);
     fetchDailySummary();
+    const refreshOnFocus = () => fetchDailySummary();
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) fetchDailySummary();
+    }, 30_000);
+    window.addEventListener("focus", refreshOnFocus);
     return () => {
       active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", refreshOnFocus);
     };
   }, [chartPeriodMode, selectedDay]);
 
@@ -95,7 +117,6 @@ export default function DirectorTargetView() {
   const creditSettlements = Number(targetSummary.creditSettlements) || 0;
   const creditBalance = Number(targetSummary.creditBalance) || 0;
   const expenses = Number(targetSummary.expenses) || 0;
-  const currentCash = Number(targetSummary.currentCash) || 0;
   const chartSummary = chartPeriodMode === "day" ? dailySummary : targetSummary;
 
   const isCurrentMonth = monthKey === new Date().toISOString().substring(0, 7);
@@ -156,7 +177,10 @@ export default function DirectorTargetView() {
             creditSettlements={chartSummary.creditSettlements}
             creditBalance={chartSummary.creditBalance}
             expenses={chartSummary.expenses}
-            currentCash={chartSummary.currentCash}
+            inventoryPurchases={chartSummary.inventoryPurchases}
+            inventoryPurchaseBreakdown={chartSummary.inventoryPurchaseBreakdown}
+            cashBalance={chartSummary.cashBalance}
+            bankBalance={chartSummary.bankBalance}
             remaining={Number(chartSummary.remaining) || 0}
             percentage={Number(chartSummary.percentage) || 0}
             isDark={dark}

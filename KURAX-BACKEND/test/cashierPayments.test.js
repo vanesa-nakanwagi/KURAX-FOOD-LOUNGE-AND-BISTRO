@@ -197,6 +197,51 @@ test('whole-item cashier confirmation snapshots only unpaid, non-voided units', 
     assert.match(mismatch.reason, /does not match payment amount/);
   });
 
+  test('table payment excludes a sibling item already queued for the cashier', () => {
+    const sourceOrders = new Map([
+      [20, [
+        { name: 'Tea', quantity: 1, price: 5000, paymentRequested: true, cashierQueueId: 88 },
+        { name: 'Cake', quantity: 1, price: 7000 },
+      ]],
+    ]);
+    const result = buildCashierPaymentSnapshotFromOrders({
+      queue: { id: 99, order_ids: [20], is_item: false },
+      sourceOrders,
+      amount: 7000,
+      paymentMethod: 'cash',
+    });
+
+    assert.equal(result.reason, undefined);
+    assert.deepEqual(result.items.map(item => item.name), ['Cake']);
+    assert.equal(result.updatedOrders[0].items[0].paymentRequested, true);
+    assert.equal(result.updatedOrders[0].items[1]._rowPaid, true);
+  });
+
+  test('an item request can settle its own pending item line', () => {
+    const sourceOrders = new Map([
+      [21, [
+        { name: 'Tea', quantity: 1, price: 5000, paymentRequested: true, cashierQueueId: 88 },
+        { name: 'Cake', quantity: 1, price: 7000 },
+      ]],
+    ]);
+    const result = buildCashierPaymentSnapshotFromOrders({
+      queue: {
+        id: 88,
+        order_ids: [21],
+        is_item: true,
+        item: { name: 'Tea', _orderId: 21, _orderItemIndex: 0 },
+      },
+      sourceOrders,
+      amount: 5000,
+      paymentMethod: 'cash',
+    });
+
+    assert.equal(result.reason, undefined);
+    assert.deepEqual(result.items.map(item => item.name), ['Tea']);
+    assert.equal(result.updatedOrders[0].items[0].paymentRequested, false);
+    assert.equal(result.updatedOrders[0].items[0].cashierQueueId, null);
+  });
+
   test('allows legacy snapshot backfill only for one full, non-split payment', () => {
     const payment = {
       original_order_ids: [17],

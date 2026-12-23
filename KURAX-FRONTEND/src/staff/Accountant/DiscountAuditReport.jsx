@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import API_URL from "../../config/api";
+import { useData } from "../../customer/components/context/DataContext";
 
 function authHeaders() {
   try {
@@ -14,20 +15,36 @@ function formatUGX(value) {
   return `UGX ${Number(value || 0).toLocaleString()}`;
 }
 
-function getMonthRange() {
-  const now = new Date();
-  const date = (value) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+function getMonthRange(businessDate) {
+  const [year, month] = (businessDate || new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date()))
+    .slice(0, 7)
+    .split("-");
+  const lastDay = String(new Date(Number(year), Number(month), 0).getDate()).padStart(2, "0");
   return {
-    start: date(new Date(now.getFullYear(), now.getMonth(), 1)),
-    end: date(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+    start: `${year}-${month}-01`,
+    end: `${year}-${month}-${lastDay}`,
   };
 }
 
 export default function DiscountAuditReport() {
-  const [range, setRange] = useState(getMonthRange);
+  const { businessDate } = useData();
+  const activeBusinessDate = businessDate || new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date());
+  const defaultRangeRef = useRef(getMonthRange(activeBusinessDate));
+  const [range, setRange] = useState(() => getMonthRange(activeBusinessDate));
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const previousDefault = defaultRangeRef.current;
+    const nextDefault = getMonthRange(activeBusinessDate);
+    defaultRangeRef.current = nextDefault;
+    setRange(current => (
+      current.start === previousDefault.start && current.end === previousDefault.end
+        ? nextDefault
+        : current
+    ));
+  }, [activeBusinessDate]);
 
   useEffect(() => {
     let active = true;

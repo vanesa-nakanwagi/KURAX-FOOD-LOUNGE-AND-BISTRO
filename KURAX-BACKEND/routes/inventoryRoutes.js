@@ -1,13 +1,14 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import pool from '../db.js';
-import { createJournalEntry } from '../helpers/accounting.js';
+import { createJournalEntry, reverseJournalEntry } from '../helpers/accounting.js';
 import { shishaInventoryFilterSql } from '../helpers/inventoryFilters.js';
 import { excludeReversedPurchaseActivity } from '../helpers/inventoryActivity.js';
 import { itemAssignedToStation } from '../helpers/inventoryStations.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import { consumeSoldOrderItems } from '../helpers/recipeConsumption.js';
 import { getReversedPurchaseStockCorrectionBlocker } from '../helpers/reversedPurchaseStock.js';
+import { getInventoryPurchaseEditBlocker } from '../helpers/inventoryPurchaseEdit.js';
 import {
   configuredPurchaseConversionFactor,
   inventoryUnitConversionFactor,
@@ -63,6 +64,7 @@ async function enqueueInventoryInvalidation(client, source, identifier = '') {
       'accounting-reports',
       'historical-summary',
       'monthly-profit',
+      'accountant-today',
     ],
     payload: { source, identifier: String(identifier) },
     eventKey: `inventory-${source}:${identifier || randomUUID()}`,
@@ -246,6 +248,7 @@ function isActiveOrderItem(item = {}) {
 function getPaymentAccount(paymentMethod) {
   const method = String(paymentMethod || 'Cash').toLowerCase();
   if (method.includes('bank')) return '1002';
+  if (method.includes('card')) return '1002';
   if (method.includes('mtn')) return '1006';
   if (method.includes('airtel')) return '1007';
   if (method.includes('payable') || method.includes('supplier') || method.includes('credit')) return '2001';
@@ -1029,6 +1032,376 @@ router.post('/purchases', async (req, res) => {
   }
 });
 
+router.put('/purchases/:id', authenticateAccountant, async (req, res) => {
+  const purchaseId = Number(req.params.id);
+  const payload = req.body || {};
+  const reason = String(payload.reason || '').trim();
+  const rows = Array.isArray(payload.items) ? payload.items : [payload];
+  const row = rows[0];
+  const itemId = Number(row?.item_id);
+  const quantity = String(row?.quantity ?? '');
+  const providedUnitCost = row?.unit_cost === undefined || row?.unit_cost === null || String(row.unit_cost).trim() === ''
+    ? null
+    : String(row.unit_cost);
+  const paymentMethod = String(payload.payment_method || 'Cash').trim();
+  const normalizedPaymentMethod = paymentMethod.toLowerCase();
+  const supplierName = String(payload.supplier_name || '').trim();
+
+  if (!Number.isInteger(purchaseId) || purchaseId < 1) {
+    return res.status(400).json({ error: 'A valid purchase receipt is required.' });
+  }
+  if (!reason || reason.length > 1000) {
+    return res.status(400).json({ error: 'A reason of 1,000 characters or fewer is required to edit a purchase.' });
+  }
+  if (rows.length !== 1 || !row || !Number.isInteger(itemId) || itemId < 1) {
+    return res.status(400).json({ error: 'Choose one purchase item line and an existing inventory item.' });
+  }
+  if (!supplierName) return res.status(400).json({ error: 'A supplier is required.' });
+  if ((normalizedPaymentMethod.includes('momo') || normalizedPaymentMethod.includes('mobile'))
+    && !normalizedPaymentMethod.includes('mtn')
+    && !normalizedPaymentMethod.includes('airtel')) {
+    return res.status(400).json({ error: 'Choose MTN or Airtel for a mobile-money payment.' });
+  }
+  if (!isValidDecimal(quantity) || providedUnitCost === null || !isValidDecimal(providedUnitCost, false, 2)) {
+    return res.status(400).json({ error: 'Purchase quantity and unit cost must be positive amounts.' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const receiptResult = await client.query(
+      `SELECT pr.*, s.name AS supplier_name
+       FROM public.purchase_receipts pr
+       LEFT JOIN public.suppliers s ON s.id = pr.supplier_id
+       WHERE pr.id = $1 AND pr.purchase_type = 'INVENTORY'
+       FOR UPDATE OF pr`,
+      [purchaseId]
+    );
+    const receipt = receiptResult.rows[0];
+    if (!receipt) {
+      throw Object.assign(new Error('Purchase receipt not found.'), { statusCode: 404 });
+    }
+
+    const journalResult = await client.query(
+      `SELECT * FROM public.journal_entries
+       WHERE source_transaction = $1 AND status = 'Posted' AND reversal_of IS NULL
+       ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+      [`PUR-${purchaseId}`]
+    );
+    const originalJournal = journalResult.rows[0];
+    if (!originalJournal) {
+      throw Object.assign(new Error('This receipt has no active posted accounting entry and cannot be edited.'), { statusCode: 409 });
+    }
+
+    const receiptItemsResult = await client.query(
+      `SELECT * FROM public.purchase_receipt_items
+       WHERE purchase_id = $1
+       ORDER BY id
+       FOR UPDATE`,
+      [purchaseId]
+    );
+    const hasRequestedReceiptItemId = payload.receipt_item_id !== undefined
+      && payload.receipt_item_id !== null
+      && String(payload.receipt_item_id).trim() !== '';
+    const requestedReceiptItemId = Number(payload.receipt_item_id);
+    const receiptItem = receiptItemsResult.rows.find((item) => Number(item.id) === requestedReceiptItemId)
+      || (receiptItemsResult.rows.length === 1 && !hasRequestedReceiptItemId
+        ? receiptItemsResult.rows[0]
+        : null);
+    if (!receiptItem) {
+      throw Object.assign(new Error('Choose a purchase item line from this receipt to edit.'), { statusCode: 400 });
+    }
+
+    const lockedItemsResult = await client.query(
+      `SELECT * FROM public.inventory_items
+       WHERE id = ANY($1::int[])
+       ORDER BY id
+       FOR UPDATE`,
+      [[...new Set([Number(receiptItem.item_id), itemId])]]
+    );
+    const lockedItems = new Map(lockedItemsResult.rows.map((item) => [Number(item.id), item]));
+    const oldItem = lockedItems.get(Number(receiptItem.item_id));
+    const item = lockedItems.get(itemId);
+    if (!oldItem || !item) {
+      throw Object.assign(new Error('The inventory item for this receipt no longer exists.'), { statusCode: 409 });
+    }
+
+    const oldQuantity = receiptItem.normalized_stock_quantity == null
+      ? normalizeUnit(receiptItem.unit) === normalizeUnit(oldItem.unit) ? Number(receiptItem.quantity) : NaN
+      : Number(receiptItem.normalized_stock_quantity);
+    const stockUnit = normalizeUnit(item.unit || row.stock_unit || row.unit || 'kg');
+    const station = normalizeInventoryStation(item.station || row.station || 'KITCHEN');
+    if (!item.is_active || (row.stock_unit && normalizeUnit(row.stock_unit) !== stockUnit)) {
+      throw Object.assign(new Error('Choose an active inventory item with its current stock unit.'), { statusCode: 409 });
+    }
+    const requestedUnit = row.purchase_unit || (
+      row.unit && normalizeUnit(row.unit) !== stockUnit ? row.unit : null
+    );
+    const purchaseUnit = normalizeUnit(requestedUnit || item.purchase_unit || row.unit || stockUnit);
+    if (!station || !isInventoryUnitForStation(stockUnit, station) || !isInventoryPurchaseUnitForStock(stockUnit, purchaseUnit, station)) {
+      throw new UnitConversionError('Select purchase units supported by the selected inventory item.');
+    }
+    const requestedFactor = row.purchase_conversion_factor ?? row.conversion_factor;
+    const conversionFactor = configuredPurchaseConversionFactor(
+      stockUnit,
+      purchaseUnit,
+      requestedFactor ?? (purchaseUnit === normalizeUnit(item.purchase_unit) ? item.purchase_conversion_factor : undefined),
+      item
+    );
+    const amountResult = await client.query(
+      `SELECT
+         ROUND($1::numeric * $2::numeric, 3)::numeric(12,3)::text AS normalized_quantity,
+         ROUND($1::numeric * COALESCE($3::numeric, $4::numeric * $2::numeric), 2)::numeric(12,2)::text AS line_total,
+         ROUND(COALESCE($3::numeric, $4::numeric * $2::numeric), 2)::numeric(12,2)::text AS purchase_unit_cost,
+         CASE WHEN $2::numeric > 0
+           THEN ROUND(COALESCE($3::numeric, $4::numeric * $2::numeric) / $2::numeric, 2)::numeric(12,2)::text
+           ELSE '0' END AS normalized_unit_cost`,
+      [quantity, String(conversionFactor), providedUnitCost, String(item.unit_cost || 0)]
+    );
+    const normalizedQuantity = amountResult.rows[0].normalized_quantity;
+    const lineTotal = amountResult.rows[0].line_total;
+    const purchaseUnitCost = amountResult.rows[0].purchase_unit_cost;
+    const normalizedUnitCost = amountResult.rows[0].normalized_unit_cost;
+    if (Number(purchaseUnitCost) <= 0 || Number(normalizedQuantity) <= 0) {
+      throw new UnitConversionError('Purchase quantity and unit cost must produce positive stock and value amounts.');
+    }
+    const updatedTotalResult = await client.query(
+      `SELECT ROUND($1::numeric - $2::numeric + $3::numeric, 2)::numeric(12,2)::text AS amount`,
+      [String(receipt.total_amount || 0), String(receiptItem.total_cost || 0), lineTotal]
+    );
+    const totalAmount = updatedTotalResult.rows[0].amount;
+
+    const locationId = Number(row.location_id || receiptItem.location_id || item.location_id);
+    if (!Number.isInteger(locationId) || locationId < 1) {
+      throw new UnitConversionError('Choose a valid inventory location.');
+    }
+    const locationResult = await client.query(
+      'SELECT id FROM public.inventory_locations WHERE id = $1',
+      [locationId]
+    );
+    if (!locationResult.rows.length) {
+      throw new UnitConversionError('Choose a valid inventory location.');
+    }
+
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `supplier-name:${supplierName.toLowerCase()}`,
+    ]);
+    let supplierResult = await client.query(
+      'SELECT id FROM public.suppliers WHERE LOWER(name) = LOWER($1) ORDER BY id LIMIT 1',
+      [supplierName]
+    );
+    if (!supplierResult.rows.length) {
+      supplierResult = await client.query(
+        `INSERT INTO public.suppliers (name) VALUES ($1)
+         ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+         RETURNING id`,
+        [supplierName]
+      );
+    }
+    const supplierId = supplierResult.rows[0]?.id;
+    if (!supplierId) throw new Error('Could not resolve the purchase supplier.');
+
+    const blocker = getInventoryPurchaseEditBlocker({
+      isActive: oldItem.is_active,
+      availableQuantity: oldItem.current_quantity,
+      receiptQuantity: oldQuantity,
+      amountPaid: receipt.amount_paid,
+      updatedTotal: totalAmount,
+      supplierChanged: Number(receipt.supplier_id) !== Number(supplierId),
+      updatedPaymentMethod: paymentMethod,
+    });
+    if (blocker) throw Object.assign(new Error(blocker), { statusCode: 409 });
+
+    const actor = req.inventoryActor;
+    const reversal = await reverseJournalEntry({
+      journalEntryId: originalJournal.id,
+      reversalDate: req.businessDate || currentBusinessDate(),
+      reason: `Inventory purchase edited: ${reason}`,
+      actor: actor.name,
+      actorStaffId: actor.id,
+      queryable: client,
+    });
+    const editReference = `INV-PUR-${purchaseId}-EDIT-${randomUUID()}`;
+    const purchaseTransactionReference = `PUR-${purchaseId}-${itemId}-${Date.now()}-${randomUUID()}`;
+
+    if (Number(oldItem.id) === Number(item.id)) {
+      await client.query(
+        `UPDATE public.inventory_items
+         SET current_quantity = current_quantity - $1::numeric + $2::numeric,
+             unit_cost = $3::numeric,
+             inventory_value = (current_quantity - $1::numeric + $2::numeric) * $3::numeric,
+             purchase_unit = $4,
+             purchase_conversion_factor = $5,
+             supplier_id = COALESCE(supplier_id, $6),
+             updated_by = $7,
+             updated_at = NOW()
+         WHERE id = $8`,
+        [oldQuantity, normalizedQuantity, normalizedUnitCost, purchaseUnit, conversionFactor, supplierId, actor.name, item.id]
+      );
+    } else {
+      await client.query(
+        `UPDATE public.inventory_items
+         SET current_quantity = CASE WHEN current_quantity - $1::numeric <= 0.0001 THEN 0 ELSE current_quantity - $1::numeric END,
+             inventory_value = CASE WHEN current_quantity - $1::numeric <= 0.0001 THEN 0 ELSE (current_quantity - $1::numeric) * unit_cost END,
+             is_active = CASE WHEN current_quantity - $1::numeric <= 0.0001 THEN false ELSE is_active END,
+             updated_by = $2,
+             updated_at = NOW()
+         WHERE id = $3`,
+        [oldQuantity, actor.name, oldItem.id]
+      );
+      await client.query(
+        `UPDATE public.inventory_items
+         SET current_quantity = current_quantity + $1::numeric,
+             unit_cost = $2::numeric,
+             inventory_value = (current_quantity + $1::numeric) * $2::numeric,
+             purchase_unit = $3,
+             purchase_conversion_factor = $4,
+             supplier_id = COALESCE(supplier_id, $5),
+             updated_by = $6,
+             updated_at = NOW()
+         WHERE id = $7`,
+        [normalizedQuantity, normalizedUnitCost, purchaseUnit, conversionFactor, supplierId, actor.name, item.id]
+      );
+    }
+
+    const editStockReference = `REV-PUR-${purchaseId}-${Date.now()}`;
+    await client.query(
+      `INSERT INTO public.inventory_transactions
+         (item_id, reference_number, transaction_type, quantity, unit, unit_cost, total_value,
+          source_location_id, station, supplier_id, business_date, created_by, notes)
+       VALUES ($1, $2, 'RETURN_TO_SUPPLIER', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [
+        oldItem.id,
+        editStockReference,
+        oldQuantity,
+        normalizeUnit(oldItem.unit),
+        oldItem.unit_cost,
+        receiptItem.total_cost,
+        receiptItem.location_id || oldItem.location_id,
+        oldItem.station,
+        receipt.supplier_id,
+        reversal.effectiveDate,
+        actor.name,
+        `Stock reversal for edited purchase receipt ${receipt.receipt_number || purchaseId}: ${reason}`,
+      ]
+    );
+    const newTransactionResult = await client.query(
+      `INSERT INTO public.inventory_transactions
+         (item_id, reference_number, transaction_type, quantity, unit, unit_cost, total_value,
+          destination_location_id, station, supplier_id, business_date, created_by, notes)
+       VALUES ($1, $2, 'PURCHASE', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING reference_number`,
+      [
+        item.id,
+        purchaseTransactionReference,
+        normalizedQuantity,
+        stockUnit,
+        normalizedUnitCost,
+        lineTotal,
+        locationId,
+        station,
+        supplierId,
+        reversal.effectiveDate,
+        actor.name,
+        `Corrected purchase receipt ${receipt.receipt_number || purchaseId}: ${reason}`,
+      ]
+    );
+
+    await client.query(
+      `UPDATE public.purchase_receipts
+       SET supplier_id = $2, receipt_number = $3, payment_method = $4,
+           total_amount = $5, notes = $6
+       WHERE id = $1`,
+      [purchaseId, supplierId, payload.receipt_number || `PUR-${purchaseId}`, paymentMethod, totalAmount, payload.notes || '']
+    );
+    await client.query(
+      `UPDATE public.purchase_receipt_items
+       SET item_id = $2, quantity = $3, unit = $4, unit_cost = $5,
+           total_cost = $6, location_id = $7, normalized_stock_quantity = $8,
+           conversion_factor = $9, transaction_reference = $10
+       WHERE id = $1`,
+      [
+        receiptItem.id,
+        item.id,
+        quantity,
+        purchaseUnit,
+        purchaseUnitCost,
+        lineTotal,
+        locationId,
+        normalizedQuantity,
+        conversionFactor,
+        newTransactionResult.rows[0].reference_number,
+      ]
+    );
+    const replacementJournal = await createJournalEntry({
+      entryDate: reversal.effectiveDate,
+      description: `Edited inventory purchase from ${supplierName}`,
+      sourceTransaction: `PUR-${purchaseId}`,
+      postedBy: actor.name,
+      postedByStaffId: actor.id,
+      reference: editReference,
+      queryable: client,
+      lines: [
+        { accountCode: '1201', accountName: 'Inventory', debit: totalAmount },
+        { accountCode: getPaymentAccount(paymentMethod), accountName: 'Cash / Bank / AP', credit: totalAmount },
+      ],
+    });
+    await client.query(
+      `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
+       VALUES ('purchase_receipt', $1, 'edited', $2, $3)`,
+      [purchaseId, actor.name, JSON.stringify({
+        reason,
+        before: {
+          supplier: receipt.supplier_name,
+          receipt_number: receipt.receipt_number,
+          payment_method: receipt.payment_method,
+          total_amount: Number(receipt.total_amount),
+          line_total: Number(receiptItem.total_cost || 0),
+          receipt_item_id: Number(receiptItem.id),
+          item_id: Number(receiptItem.item_id),
+          quantity: Number(receiptItem.quantity),
+          unit: receiptItem.unit,
+          unit_cost: Number(receiptItem.unit_cost),
+        },
+        after: {
+          supplier: supplierName,
+          receipt_number: payload.receipt_number || `PUR-${purchaseId}`,
+          payment_method: paymentMethod,
+          total_amount: Number(totalAmount),
+          line_total: Number(lineTotal),
+          receipt_item_id: Number(receiptItem.id),
+          item_id: Number(item.id),
+          quantity: Number(quantity),
+          unit: purchaseUnit,
+          unit_cost: Number(purchaseUnitCost),
+        },
+        amount_paid_preserved: Number(receipt.amount_paid || 0),
+        reversal_reference: reversal.reversal.reference,
+        replacement_reference: replacementJournal.reference,
+      })]
+    );
+    await enqueueInventoryInvalidation(client, 'purchase-edit', purchaseId);
+    await client.query('COMMIT');
+    await invalidateInventoryCaches();
+    return res.json({
+      success: true,
+      purchase_id: purchaseId,
+      receipt_item_id: Number(receiptItem.id),
+      total_amount: Number(totalAmount),
+      reversal_reference: reversal.reversal.reference,
+      replacement_reference: replacementJournal.reference,
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Inventory purchase edit error:', error.message);
+    return res.status(error.statusCode || (error instanceof UnitConversionError ? 400 : 500)).json({
+      error: error.message || 'Could not edit purchase receipt.',
+    });
+  } finally {
+    client.release();
+  }
+});
+
 router.post('/purchases/:id/reverse', authenticateAccountant, async (req, res) => {
   const purchaseId = Number(req.params.id);
   const reason = String(req.body?.reason || '').trim();
@@ -1056,8 +1429,10 @@ router.post('/purchases/:id/reverse', authenticateAccountant, async (req, res) =
     }
 
     const originalResult = await client.query(
-      `SELECT * FROM public.journal_entries WHERE reference = $1 FOR UPDATE`,
-      [`INV-PUR-${purchaseId}`]
+      `SELECT * FROM public.journal_entries
+       WHERE source_transaction = $1 AND status = 'Posted' AND reversal_of IS NULL
+       ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+      [`PUR-${purchaseId}`]
     );
     const original = originalResult.rows[0];
     if (!original) {
@@ -1264,8 +1639,10 @@ router.post('/purchases/:id/reconcile-reversed-stock', authenticateAccountant, a
     }
 
     const originalResult = await client.query(
-      `SELECT * FROM public.journal_entries WHERE reference = $1 FOR UPDATE`,
-      [`INV-PUR-${purchaseId}`]
+      `SELECT * FROM public.journal_entries
+       WHERE source_transaction = $1 AND reversal_of IS NULL
+       ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+      [`PUR-${purchaseId}`]
     );
     const original = originalResult.rows[0];
     if (!original || original.status !== 'Reversed' || original.reversal_of) {
@@ -1424,13 +1801,22 @@ router.get('/purchases', async (req, res) => {
               reversal.reference AS reversal_reference,
               reversal.reversal_reason,
               COALESCE((SELECT json_agg(row_to_json(pi)) FROM (
-                SELECT pri.*, ii.item_name, ii.unit AS normalized_stock_unit FROM public.purchase_receipt_items pri
+                SELECT pri.*, ii.item_name, ii.unit AS normalized_stock_unit,
+                       ii.station, ii.category, ii.minimum_stock_level
+                FROM public.purchase_receipt_items pri
                 JOIN public.inventory_items ii ON ii.id = pri.item_id
                 WHERE pri.purchase_id = pr.id
               ) pi), '[]'::json) AS items
        FROM public.purchase_receipts pr
        LEFT JOIN public.suppliers s ON s.id = pr.supplier_id
-       LEFT JOIN public.journal_entries je ON je.reference = 'INV-PUR-' || pr.id::text
+       LEFT JOIN LATERAL (
+         SELECT entry.id, entry.status
+         FROM public.journal_entries entry
+         WHERE entry.source_transaction = 'PUR-' || pr.id::text
+           AND entry.reversal_of IS NULL
+         ORDER BY entry.id DESC
+         LIMIT 1
+       ) je ON true
        LEFT JOIN public.journal_entries reversal ON reversal.reversal_of = je.id
        WHERE pr.purchase_type = 'INVENTORY'
        ORDER BY pr.business_date DESC, pr.id DESC`
@@ -2273,7 +2659,14 @@ router.get('/dashboard', async (req, res) => {
         const purchaseTotal = await pool.query(
           `SELECT COALESCE(SUM(pr.total_amount) FILTER (WHERE je.status IS DISTINCT FROM 'Reversed'), 0) AS total_purchases
            FROM public.purchase_receipts pr
-           LEFT JOIN public.journal_entries je ON je.reference = 'INV-PUR-' || pr.id::text
+           LEFT JOIN LATERAL (
+             SELECT entry.status
+             FROM public.journal_entries entry
+             WHERE entry.source_transaction = 'PUR-' || pr.id::text
+               AND entry.reversal_of IS NULL
+             ORDER BY entry.id DESC
+             LIMIT 1
+           ) je ON true
            WHERE pr.purchase_type = 'INVENTORY'`
         );
         const consumptionTotal = await pool.query(`SELECT COALESCE(SUM(quantity * unit_cost), 0) AS total_consumption FROM public.inventory_transactions WHERE transaction_type = 'CONSUMPTION'`);
@@ -2298,7 +2691,7 @@ router.get('/reports/inventory-activity', cacheSuccessfulResponse({
   ttlSeconds: 120,
   groups: ['inventory-reports', 'inventory-dashboard'],
 }), async (req, res) => {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+  const today = req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
   const startDate = req.query.startDate || today;
   const endDate = req.query.endDate || today;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate) || startDate > endDate) {
@@ -2317,37 +2710,31 @@ router.get('/reports/inventory-activity', cacheSuccessfulResponse({
                 CASE
                   WHEN it.transaction_type = 'PURCHASE' THEN EXISTS (
                     SELECT 1
-                    FROM public.purchase_receipt_items pri
-                    JOIN public.journal_entries purchase_je
-                      ON purchase_je.reference = 'INV-PUR-' || pri.purchase_id::text
-                    WHERE (
-                      pri.transaction_reference = it.reference_number
-                      OR (
-                        pri.transaction_reference IS NULL
-                        AND it.reference_number LIKE 'PUR-' || pri.purchase_id::text || '-' || pri.item_id::text || '-%'
-                      )
-                    )
-                    AND (
-                      purchase_je.status = 'Reversed'
-                      OR EXISTS (
-                        SELECT 1 FROM public.journal_entries reversal
-                        WHERE reversal.reversal_of = purchase_je.id
-                      )
-                    )
+                    FROM public.purchase_receipts pr
+                    JOIN LATERAL (
+                      SELECT entry.status
+                      FROM public.journal_entries entry
+                      WHERE entry.source_transaction = 'PUR-' || pr.id::text
+                        AND entry.reversal_of IS NULL
+                      ORDER BY entry.id DESC
+                      LIMIT 1
+                    ) purchase_entry ON true
+                    WHERE it.reference_number LIKE 'PUR-' || pr.id::text || '-' || it.item_id::text || '-%'
+                      AND purchase_entry.status = 'Reversed'
                   )
                   WHEN it.transaction_type = 'RETURN_TO_SUPPLIER' THEN EXISTS (
                     SELECT 1
                     FROM public.purchase_receipts pr
-                    JOIN public.journal_entries purchase_je
-                      ON purchase_je.reference = 'INV-PUR-' || pr.id::text
+                    JOIN LATERAL (
+                      SELECT entry.status
+                      FROM public.journal_entries entry
+                      WHERE entry.source_transaction = 'PUR-' || pr.id::text
+                        AND entry.reversal_of IS NULL
+                      ORDER BY entry.id DESC
+                      LIMIT 1
+                    ) purchase_entry ON true
                     WHERE it.reference_number LIKE 'REV-PUR-' || pr.id::text || '-%'
-                      AND (
-                        purchase_je.status = 'Reversed'
-                        OR EXISTS (
-                          SELECT 1 FROM public.journal_entries reversal
-                          WHERE reversal.reversal_of = purchase_je.id
-                        )
-                      )
+                      AND purchase_entry.status = 'Reversed'
                   )
                   ELSE false
                 END AS is_reversed_purchase_activity
@@ -2423,7 +2810,7 @@ router.get('/reports/cogs', cacheSuccessfulResponse({
   ttlSeconds: 120,
   groups: ['inventory-reports', 'inventory-dashboard'],
 }), async (req, res) => {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+  const today = req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
   const startDate = req.query.startDate || `${today.slice(0, 7)}-01`;
   const endDate = req.query.endDate || today;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate) || startDate > endDate) {
@@ -2491,10 +2878,10 @@ router.get('/reports/cogs', cacheSuccessfulResponse({
            ORDER BY c.approved_at DESC NULLS LAST, c.created_at DESC LIMIT 1
          ) approved_credit ON true
          WHERE (UPPER(COALESCE(item->>'station', '')) NOT LIKE '%SHISHA%' AND UPPER(COALESCE(item->>'category', '')) NOT LIKE '%SHISHA%')
-           AND ((approved_credit.id IS NOT NULL AND (COALESCE(approved_credit.approved_at, approved_credit.created_at) AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date)
+           AND ((approved_credit.id IS NOT NULL AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date) BETWEEN $1::date AND $2::date)
              OR (approved_credit.id IS NULL AND COALESCE(item->>'_rowPaid', 'false') = 'true'
                  AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%'
-                 AND (COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at) AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date))
+                 AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date) BETWEEN $1::date AND $2::date))
            AND ($3::text IS NULL OR CASE
              WHEN UPPER(COALESCE(item->>'station', '')) IN ('BAR', 'BARMAN') OR LOWER(COALESCE(item->>'category', '')) ~ 'barman|bar|cocktail|drink|beer' THEN 'BAR'
              WHEN UPPER(COALESCE(item->>'station', '')) = 'BARISTA' OR LOWER(COALESCE(item->>'category', '')) ~ 'barista|coffee|tea' THEN 'BARISTA'
@@ -2529,7 +2916,10 @@ router.get('/reports/cogs', cacheSuccessfulResponse({
            AND LOWER(BTRIM(COALESCE(item->>'name', ''))) = LOWER(BTRIM(vr.item_name))
            AND (COALESCE(item->>'voidProcessed', 'false') = 'true' OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED')
            AND (approved_credit.id IS NOT NULL OR (COALESCE(item->>'_rowPaid', 'false') = 'true' AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%'))
-           AND (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+           AND COALESCE(
+             o.business_date,
+             (COALESCE(o.timestamp, o.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+           ) BETWEEN $1::date AND $2::date
            AND ($3::text IS NULL OR CASE
              WHEN UPPER(COALESCE(item->>'station', '')) IN ('BAR', 'BARMAN') OR LOWER(COALESCE(item->>'category', '')) ~ 'barman|bar|cocktail|drink|beer' THEN 'BAR'
              WHEN UPPER(COALESCE(item->>'station', '')) = 'BARISTA' OR LOWER(COALESCE(item->>'category', '')) ~ 'barista|coffee|tea' THEN 'BARISTA'

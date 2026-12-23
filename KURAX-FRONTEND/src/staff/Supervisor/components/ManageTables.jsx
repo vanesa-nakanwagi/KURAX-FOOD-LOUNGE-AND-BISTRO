@@ -13,10 +13,14 @@ import { filterCreditsForStaff } from "../../../utils/creditSummary";
 import {
   getActiveOrderItems,
   getPaidOrderItems,
+  getOrderItemsWithPaymentState,
+  getOrderServiceState,
+  getReadyOrderItemLines,
+  getServiceTabItems,
   hasOutstandingCreditItems,
   hasReadyForServiceItems,
   isItemFullyPaid,
-  isItemReadyForService,
+  isOrderItemServed,
 } from "../../../utils/paymentStatus";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
 import OrderBillPreview from "../../components/OrderBillPreview";
@@ -95,7 +99,7 @@ function getCreditStatusDisplay(credit) {
 
 // ─── SUPERVISOR ORDER CARD (read‑only) ─────────────────────────────────────
 function SupervisorOrderCard({
-  order, theme, onServeItem, onPayTable, tablePaymentPending, isPaying,
+  order, theme, onServeItem, onServeAllItems, onPayTable, tablePaymentPending, isPaying, isServing,
   onAddItems, onComplimentaryUpdated, readOnlyDate,
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -105,6 +109,7 @@ function SupervisorOrderCard({
 
   const allNonVoidedItems = (order.items || []).filter(i => i.status !== "VOIDED" && !i.voidProcessed);
   const nonVoidedItems = getActiveOrderItems(order.items || []);
+  const readyItems = getReadyOrderItemLines(nonVoidedItems);
   const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemPayableAmount(item), 0);
   const hasUnpricedMeasuredPour = nonVoidedItems.some(item => (
     !item._rowPaid && isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
@@ -114,10 +119,10 @@ function SupervisorOrderCard({
     : fmtUGX(remainingTotal);
   const allItemsPaid = allNonVoidedItems.length > 0 && allNonVoidedItems.every(item => item._rowPaid === true);
   const allItemsServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item =>
-    item.served === true || isItemFullyPaid(item)
+    isOrderItemServed(item) || isItemFullyPaid(item)
   );
-  const hasServedItems = nonVoidedItems.some(item => item.served === true);
-  const hasReadyItems = nonVoidedItems.some(item => item.readyForService && !item.served);
+  const hasServedItems = order.hasServedItems === true || nonVoidedItems.some(isOrderItemServed);
+  const hasReadyItems = readyItems.length > 0;
   const hasPendingVoid = allNonVoidedItems.some(item => item.voidRequested === true && item.voidProcessed !== true);
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
   const hasPendingCompRequests = allNonVoidedItems.some(item => item.complimentaryRequestPending === true);
@@ -191,6 +196,15 @@ function SupervisorOrderCard({
             ${isDark ? "bg-white/5 text-zinc-400" : "bg-zinc-50 text-yellow-900"}`}>
           <Utensils size={10} /> {expanded ? "Hide Items" : "View Items"} {expanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
         </button>
+        {!readOnlyDate && readyItems.length > 1 && (
+          <button
+            onClick={() => onServeAllItems?.(readyItems)}
+            disabled={isServing}
+            className="mt-2 w-full rounded-lg bg-emerald-500/10 py-2 text-[8px] font-black uppercase tracking-widest text-emerald-600 transition-all hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:text-[9px]"
+          >
+            {isServing ? "Serving..." : `Serve all (${readyItems.length})`}
+          </button>
+        )}
         {!readOnlyDate && (
           <div className="mt-2 flex justify-center">
             <OrderBillPreview tableName={order.tableName} items={order.items} theme={theme} />
@@ -240,8 +254,8 @@ function SupervisorOrderCard({
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    {item.served && <span className="px-2 py-1 bg-blue-500/10 text-blue-500 rounded-lg text-[8px] font-black uppercase">Served</span>}
-                    {!readOnlyDate && item.readyForService && !item.served && !isPaid && !isVoidRequested && item.status !== "VOIDED" && !item.voidProcessed && (
+                    {isOrderItemServed(item) && <span className="px-2 py-1 bg-blue-500/10 text-blue-500 rounded-lg text-[8px] font-black uppercase">Served</span>}
+                    {!readOnlyDate && item.readyForService && !isOrderItemServed(item) && !isPaid && !isVoidRequested && !item.paymentRequested && !item.creditRequested && !item.complimentaryRequestPending && item.status !== "VOIDED" && !item.voidProcessed && !isServing && (
                       <button onClick={() => onServeItem && onServeItem(item)}
                         className="px-2 py-1 bg-emerald-500/10 text-emerald-600 rounded-lg hover:bg-emerald-500/20 text-[8px] font-black uppercase" title="Serve this ready item">
                         Serve
@@ -523,6 +537,7 @@ export default function SupervisorDashboard({ onAddItems }) {
   const [ownedOrders, setOwnedOrders] = useState([]);
   const [payTarget, setPayTarget] = useState(null);
   const [isPaying, setIsPaying] = useState(false);
+  const [isServing, setIsServing] = useState(false);
   const [pendingPayments, setPendingPayments] = useState(() => loadPendingFromLS());
   const [loading, setLoading] = useState(false);
 
@@ -646,8 +661,19 @@ export default function SupervisorDashboard({ onAddItems }) {
   }, [staffUser?.token, savedUser?.token, currentStaffId, selectedBusinessDate]);
 
   useEffect(() => {
+    const refreshVisibleOrders = () => {
+      if (document.visibilityState === "visible") fetchOwnedOrders();
+    };
     fetchOwnedOrders();
-  }, [fetchOwnedOrders, refreshData]);
+    const interval = window.setInterval(refreshVisibleOrders, 30000);
+    window.addEventListener("focus", refreshVisibleOrders);
+    document.addEventListener("visibilitychange", refreshVisibleOrders);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshVisibleOrders);
+      document.removeEventListener("visibilitychange", refreshVisibleOrders);
+    };
+  }, [fetchOwnedOrders]);
 
   // ── Approval handlers ──
   const handleApprove = async (type, id) => {
@@ -694,6 +720,8 @@ export default function SupervisorDashboard({ onAddItems }) {
   };
 
   const handleServeItem = async (item) => {
+    if (isServing) return;
+    setIsServing(true);
     try {
       const response = await fetch(`${API_URL}/api/orders/${item._orderId}/items/${item._orderItemIndex}/serve`, {
         method: "PATCH",
@@ -705,9 +733,47 @@ export default function SupervisorDashboard({ onAddItems }) {
         alert(result.error || "Could not serve this item.");
         return;
       }
-      refreshData?.();
+      await Promise.all([refreshData?.(), fetchOwnedOrders()]);
     } catch (err) {
       alert(`Could not serve item: ${err.message}`);
+    } finally {
+      setIsServing(false);
+    }
+  };
+
+  const handleServeAllItems = async (items) => {
+    if (isServing) return;
+    setIsServing(true);
+    let servedCount = 0;
+    const failures = [];
+    try {
+      for (const item of items) {
+        try {
+          const response = await fetch(`${API_URL}/api/orders/${item._orderId}/items/${item._orderItemIndex}/serve`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (!response.ok) {
+            const result = await response.json().catch(() => ({}));
+            failures.push(`${item.name}: ${result.error || "Could not serve item."}`);
+          } else {
+            servedCount += 1;
+          }
+        } catch (err) {
+          failures.push(`${item.name}: ${err.message}`);
+        }
+      }
+      if (servedCount > 0) {
+        await Promise.all([refreshData?.(), fetchOwnedOrders()]);
+      }
+      if (failures.length > 0) {
+        alert(`Served ${servedCount} of ${items.length} items. ${failures.slice(0, 3).join(" ")}`);
+      }
+    } catch (err) {
+      alert(`Could not refresh served items: ${err.message}`);
+    } finally {
+      setIsServing(false);
     }
   };
 
@@ -784,13 +850,13 @@ export default function SupervisorDashboard({ onAddItems }) {
       g.total += Number(order.total) || 0;
       g.tablePaymentPending = g.tablePaymentPending || order.sent_to_cashier === true;
       g.orderIds.push(order.id);
-      g._rows.push({ id: order.id, paid: order.status === "Paid" || order.is_paid });
-      (order.items || []).forEach((item, orderItemIndex) => {
-        const row = {
-          ...item,
-          _rowPaid: isItemFullyPaid(item)
-            || ((order.status === "Paid" || order.is_paid) && item.creditRequested !== true),
-        };
+      const orderItems = getOrderItemsWithPaymentState(order);
+      g._rows.push({
+        id: order.id,
+        paid: orderItems.length > 0 && orderItems.every(item => isItemFullyPaid(item)),
+      });
+      orderItems.forEach((item, orderItemIndex) => {
+        const row = item;
         expandOrderItemUnits(row, {
           _orderId: order.id,
           _orderItemIndex: item._orderItemIndex ?? orderItemIndex,
@@ -820,12 +886,7 @@ export default function SupervisorDashboard({ onAddItems }) {
     const allGroups = Object.values(groupedTableOrders);
     return allGroups.filter(g => {
       const matchSearch = g.tableName.toLowerCase().includes(searchQuery.toLowerCase());
-      const activeItems = getActiveOrderItems(g.items || []);
-      const hasReadyItems = activeItems.some(isItemReadyForService);
-      const isServed = activeItems.length > 0 && activeItems.every(item =>
-        item.served === true || isItemFullyPaid(item)
-      );
-      const isLive = hasReadyItems || (activeItems.length > 0 && !isServed);
+      const { isLive, isServed } = getOrderServiceState(g.items || []);
       let matchTab = false;
       switch (activeTab) {
         case "Live": matchTab = isLive; break;
@@ -833,7 +894,11 @@ export default function SupervisorDashboard({ onAddItems }) {
         default: matchTab = false;
       }
       return matchSearch && matchTab;
-    });
+    }).map(g => ({
+      ...g,
+      hasServedItems: getOrderServiceState(g.items || []).hasServedItems,
+      items: getServiceTabItems(g.items || [], activeTab),
+    }));
   }, [groupedTableOrders, searchQuery, activeTab]);
 
   // ── Counts for tabs ──
@@ -852,12 +917,7 @@ export default function SupervisorDashboard({ onAddItems }) {
     };
     const allGroups = Object.values(groupedTableOrders);
     allGroups.forEach(g => {
-      const activeItems = getActiveOrderItems(g.items || []);
-      const hasReadyItems = activeItems.some(isItemReadyForService);
-      const isServed = activeItems.length > 0 && activeItems.every(item =>
-        item.served === true || isItemFullyPaid(item)
-      );
-      const isLive = hasReadyItems || (activeItems.length > 0 && !isServed);
+      const { isLive, isServed } = getOrderServiceState(g.items || []);
       if (isLive) acc.Live++;
       if (isServed) acc.Served++;
     });
@@ -975,7 +1035,9 @@ export default function SupervisorDashboard({ onAddItems }) {
                       pendingPayments[pendingTableKey(order.tableName)] || order.tablePaymentPending
                     )}
                     isPaying={isPaying}
+                    isServing={isServing}
                     onServeItem={handleServeItem}
+                    onServeAllItems={handleServeAllItems}
                     onPayTable={(tableOrder, payableItems) => {
                       if (isPaying || isReadOnlyDate) return;
                       const lsKey = pendingTableKey(tableOrder.tableName);

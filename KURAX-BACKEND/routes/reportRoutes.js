@@ -129,9 +129,8 @@ async function getSalesRows(startDate, endDate, category, menuName, search) {
       AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
       AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
       AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
-      AND (
-        COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at) AT TIME ZONE 'Africa/Kampala'
-      )::date BETWEEN $1::date AND $2::date
+      AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+            BETWEEN $1::date AND $2::date
       AND ($3::text = '' OR LOWER(COALESCE(item->>'category', '')) = LOWER($3))
       AND ($4::text = '' OR
            LOWER(REGEXP_REPLACE(BTRIM(COALESCE(item->>'name', '')), '[[:space:]]+', ' ', 'g'))
@@ -220,11 +219,8 @@ async function getCogsRows(startDate, endDate, menuName, category, salesRows = [
                   THEN (item->>'bottle_volume_ml')::numeric END AS bottle_volume_ml,
                 CASE WHEN COALESCE(item->>'inventory_item_id', '') ~ '^[0-9]+$'
                   THEN (item->>'inventory_item_id')::integer END AS inventory_item_id,
-                COALESCE(
-                  NULLIF(item->>'paid_at', '')::timestamptz,
-                  o.paid_at,
-                  o.created_at
-                ) AS sold_at
+                COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+                  AS business_date
          FROM public.orders o
          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb))
            WITH ORDINALITY AS order_item(item, item_ordinal)
@@ -235,10 +231,8 @@ async function getCogsRows(startDate, endDate, menuName, category, salesRows = [
            AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
            AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
            AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
-           AND (
-             COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at)
-               AT TIME ZONE 'Africa/Kampala'
-           )::date BETWEEN $1::date AND $2::date
+           AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+                 BETWEEN $1::date AND $2::date
            AND ($3::text = '' OR
                 LOWER(REGEXP_REPLACE(BTRIM(COALESCE(item->>'name', '')), '[[:space:]]+', ' ', 'g'))
                   = LOWER(REGEXP_REPLACE(BTRIM($3), '[[:space:]]+', ' ', 'g')))
@@ -294,7 +288,7 @@ async function getCogsRows(startDate, endDate, menuName, category, salesRows = [
              FROM public.inventory_transactions purchase_tx
              WHERE purchase_tx.item_id = stock.id
                AND purchase_tx.transaction_type = 'PURCHASE'
-               AND purchase_tx.business_date <= (sold.sold_at AT TIME ZONE 'Africa/Kampala')::date
+               AND purchase_tx.business_date <= sold.business_date
              ORDER BY purchase_tx.business_date DESC, purchase_tx.id DESC
              LIMIT 1
            ),
@@ -479,8 +473,8 @@ router.get('/discount-audit', async (req, res) => {
          WHERE (${orderItemSalesRecognizedSql('item')}
                 OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true))
            AND ${hasNoPopulatedPaymentMirror('o')}
-           AND (COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at)
-                 AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date`,
+           AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+                 BETWEEN $1::date AND $2::date`,
         [startDate, endDate]
       ),
       pool.query(
@@ -492,7 +486,10 @@ router.get('/discount-audit', async (req, res) => {
                 o.table_name, o.staff_name
          FROM public.special_bill_discount_audit audit
          JOIN public.orders o ON o.id = audit.order_id
-         WHERE (audit.applied_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+         WHERE COALESCE(
+           o.business_date,
+           (COALESCE(o.timestamp, o.created_at, audit.applied_at) AT TIME ZONE 'Africa/Kampala')::date
+         ) BETWEEN $1::date AND $2::date
          ORDER BY audit.applied_at DESC, audit.id DESC`,
         [startDate, endDate]
       ),
@@ -511,8 +508,8 @@ router.get('/discount-audit', async (req, res) => {
                 OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true))
            AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
            AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
-           AND (COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at)
-                 AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+           AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+                 BETWEEN $1::date AND $2::date
          ORDER BY sold_at DESC, o.id DESC`,
         [startDate, endDate]
       ),
@@ -533,7 +530,10 @@ router.get('/discount-audit', async (req, res) => {
          FROM public.void_requests vr
          LEFT JOIN public.orders o ON o.id = vr.order_id
          WHERE vr.status = 'Approved'
-           AND (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+           AND COALESCE(
+             o.business_date,
+             (COALESCE(o.timestamp, o.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+           ) BETWEEN $1::date AND $2::date
          ORDER BY vr.resolved_at DESC, vr.id DESC`,
         [startDate, endDate]
       ),
@@ -605,6 +605,8 @@ router.get('/complimentary-items', async (req, res) => {
                 COALESCE(NULLIF(item->>'complimentaryApprovedByName', ''), approver.name) AS approved_by,
                 COALESCE(item->>'complimentaryReason', '') AS reason,
                 o.created_at,
+                COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+                  AS business_date,
                 o.public_order_ref,
                 item->>'_rowPaid' AS row_paid,
                 item->>'complimentaryBy' AS marked_by_id,
@@ -658,7 +660,7 @@ router.get('/complimentary-items', async (req, res) => {
            )
        ) consumption ON true
        WHERE line.waived_amount > 0
-         AND (line.complimentary_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+         AND line.business_date BETWEEN $1::date AND $2::date
        ORDER BY line.complimentary_at DESC, line.order_id DESC, line.item_index ASC`,
       [startDate, endDate]
     );
@@ -706,7 +708,10 @@ router.get('/complimentary-items', async (req, res) => {
 router.get('/profitability-analytics', async (req, res) => {
   try {
     const startDate = parseDate(req.query.startDate, '2025-01-01');
-    const endDate = parseDate(req.query.endDate, new Date().toISOString().slice(0, 10));
+    const endDate = parseDate(
+      req.query.endDate,
+      req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date()),
+    );
     const category = normalizeString(req.query.category);
     const selectedCategory = category && category.toUpperCase() !== 'ALL' ? category : '';
     const department = normalizeString(req.query.department);
@@ -756,7 +761,10 @@ router.get('/profitability-analytics', async (req, res) => {
 router.get('/menu-profitability', async (req, res) => {
   try {
     const startDate = parseDate(req.query.startDate, '2025-01-01');
-    const endDate = parseDate(req.query.endDate, new Date().toISOString().slice(0, 10));
+    const endDate = parseDate(
+      req.query.endDate,
+      req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date()),
+    );
     const category = normalizeString(req.query.category);
     const selectedCategory = category && category.toUpperCase() !== 'ALL' ? category : '';
     const menuName = normalizeString(req.query.menuItem || req.query.menu_name || req.query.item);
@@ -835,9 +843,11 @@ router.get('/menu-profitability/:menuItemId', async (req, res) => {
     const context = await getMenuContext(menuItemId);
     if (!context || !context.menu) return res.status(404).json({ error: 'Menu item not found.' });
 
-    const salesRows = await getSalesRows('2000-01-01', new Date().toISOString().slice(0, 10), '', context.menu.name, '');
+    const activeBusinessDate = req.businessDate
+      || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+    const salesRows = await getSalesRows('2000-01-01', activeBusinessDate, '', context.menu.name, '');
     const itemSales = salesRows.filter((row) => String(row.menu_name || '').toLowerCase() === String(context.menu.name || '').toLowerCase());
-    const cogsRows = await getCogsRows('2000-01-01', new Date().toISOString().slice(0, 10), context.menu.name, '', itemSales);
+    const cogsRows = await getCogsRows('2000-01-01', activeBusinessDate, context.menu.name, '', itemSales);
     const profitabilityRow = mergeMenuRows(itemSales, cogsRows)
       .find((row) => String(row.menu_name || '').toLowerCase() === String(context.menu.name || '').toLowerCase())
       || buildMenuProfitabilityRow({
@@ -893,7 +903,10 @@ router.get('/menu-profitability/:menuItemId/sales', async (req, res) => {
     const context = await getMenuContext(req.params.menuItemId);
     if (!context || !context.menu) return res.status(404).json({ error: 'Menu item not found.' });
     const startDate = parseDate(req.query.startDate, '2000-01-01');
-    const endDate = parseDate(req.query.endDate, new Date().toISOString().slice(0, 10));
+    const endDate = parseDate(
+      req.query.endDate,
+      req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date()),
+    );
     const salesRows = await getSalesRows(startDate, endDate, '', context.menu.name, '');
     return res.json({ menu: context.menu, sales: salesRows.filter((row) => String(row.menu_name || '').toLowerCase() === String(context.menu.name || '').toLowerCase()) });
   } catch (error) {
@@ -906,7 +919,10 @@ router.get('/menu-profitability/:menuItemId/variance', async (req, res) => {
     const context = await getMenuContext(req.params.menuItemId);
     if (!context || !context.menu) return res.status(404).json({ error: 'Menu item not found.' });
     const startDate = parseDate(req.query.startDate, '2000-01-01');
-    const endDate = parseDate(req.query.endDate, new Date().toISOString().slice(0, 10));
+    const endDate = parseDate(
+      req.query.endDate,
+      req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date()),
+    );
     const salesRows = await getSalesRows(startDate, endDate, '', context.menu.name, '');
     const quantitySold = salesRows.reduce((sum, row) => sum + Number(row.quantity_sold || 0), 0);
     const expectedUsage = (context.ingredients || []).reduce((sum, ingredient) => {

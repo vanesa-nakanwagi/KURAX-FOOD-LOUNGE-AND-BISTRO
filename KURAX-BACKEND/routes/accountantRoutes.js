@@ -1,9 +1,13 @@
 import express from 'express';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import pool from '../db.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import logActivity, { registerSSEClient, removeSSEClient } from '../utils/logsActivity.js';
-import { createPettyExpense, getCounterCash } from '../helpers/pettyCash.js';
+import {
+  createPettyExpense,
+  getAvailablePaymentBalances,
+  getCounterCash,
+} from '../helpers/pettyCash.js';
 import { getPageWindow, parsePagination, toSearchPattern } from '../helpers/pagination.js';
 import {
 
@@ -89,8 +93,14 @@ async function authenticateCashbookActor(req, res, next) {
     if (!actor || actor.is_active === false || actor.role !== session.role) {
       return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
     }
-    if (!['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(actor.role)) {
-      return res.status(403).json({ error: 'Accounting Centre access is required.' });
+    const canReadCashbook = actor.role === 'CASHIER' && req.method === 'GET';
+    const canPostCashbook = actor.role === 'CASHIER' && req.method === 'POST';
+    if (!['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(actor.role) && !canReadCashbook && !canPostCashbook) {
+      return res.status(403).json({
+        error: actor.role === 'CASHIER'
+          ? 'Cashier cashbook access is limited to reading and posting transactions.'
+          : 'Accounting Centre access is required.',
+      });
     }
     req.cashbookActor = {
       id: Number(actor.id),
@@ -206,15 +216,22 @@ router.get('/today', async (req, res) => {
         );
 
         const daily = summaryRes.rows[0] || {};
-        const { cashOnCounter } = await getCounterCash(pool, businessDate);
+        const [{ cashOnCounter, cashOnCounterToday }, paymentBalances] = await Promise.all([
+          getCounterCash(pool, businessDate),
+          getAvailablePaymentBalances(pool, businessDate),
+        ]);
         return {
           summary_date: businessDate,
           total_gross: Number(daily.total_gross) || 0,
           total_cash: Number(daily.total_cash) || 0,
           cash_on_counter: cashOnCounter,
+          cash_on_counter_today: cashOnCounterToday,
           total_card: Number(daily.total_card) || 0,
           total_mtn: Number(daily.total_mtn) || 0,
           total_airtel: Number(daily.total_airtel) || 0,
+          bank_card_available_balance: paymentBalances.bankCardAvailableBalance,
+          mtn_available_balance: paymentBalances.mtnAvailableBalance,
+          airtel_available_balance: paymentBalances.airtelAvailableBalance,
           order_count: Number(daily.order_count) || 0,
           total_settled_credits: Number(daily.total_settled_credits) || 0,
           day_closed: Boolean(daily.day_closed),
@@ -449,11 +466,12 @@ router.get('/petty-cash', async (req, res) => {
 
     const entries   = result.rows;
     const total_out = entries.reduce((sum, entry) => sum + Number(entry.amount), 0);
-    const { cashOnCounter } = await getCounterCash(pool, today);
+    const { cashOnCounter, cashOnCounterToday } = await getCounterCash(pool, today);
 
     res.json({
       total_out,
       cash_on_counter: cashOnCounter,
+      cash_on_counter_today: cashOnCounterToday,
       entries,
     });
   } catch (err) {
@@ -588,7 +606,10 @@ router.get('/director/daily-summary', async (req, res) => {
     const settleRes = await pool.query(
       `SELECT COALESCE(SUM(cs.amount_paid), 0) AS total_settled
        FROM credit_settlements cs
-       WHERE (cs.created_at AT TIME ZONE 'Africa/Nairobi')::date = $1`,
+       WHERE COALESCE(
+         cs.business_date,
+         (cs.created_at AT TIME ZONE 'Africa/Kampala')::date
+       ) = $1::date`,
       [today]
     );
 
@@ -652,6 +673,7 @@ router.get('/director/daily-summary', async (req, res) => {
 router.get('/physical-count', async (req, res) => {
   console.log(' GET /physical-count called');
   try {
+    const countDate = req.businessDate || req.query.date || kampalaDate();
     const result = await pool.query(
           `SELECT cash,
             COALESCE(NULLIF(mtn, 0), momo_mtn, 0) AS mtn,
@@ -659,6 +681,7 @@ router.get('/physical-count', async (req, res) => {
             card, notes,
               credit_settled_today, credit_outstanding_today
        FROM physical_counts
+       WHERE count_date = $1
        ORDER BY CASE WHEN
          COALESCE(cash, 0) <> 0 OR
          COALESCE(mtn, 0) <> 0 OR
@@ -670,7 +693,8 @@ router.get('/physical-count', async (req, res) => {
          COALESCE(credit_outstanding_today, 0) <> 0
          THEN 0 ELSE 1 END,
          created_at DESC
-       LIMIT 1`
+       LIMIT 1`,
+      [countDate]
     );
     if (result.rows.length === 0) {
       return res.json({
@@ -705,6 +729,7 @@ router.post('/physical-count', async (req, res) => {
     cash, mtn, airtel, card, notes,
     creditSettledToday, creditOutstandingToday
   } = req.body;
+  const countDate = req.businessDate || kampalaDate();
 
   console.log(` POST /physical-count – cash: ${cash}, settled: ${creditSettledToday}`);
 
@@ -714,15 +739,29 @@ router.post('/physical-count', async (req, res) => {
 
   try {
     
-    await pool.query(`UPDATE physical_counts SET saved = true WHERE saved = false`);
+    await pool.query(
+      `UPDATE physical_counts SET saved = true WHERE count_date = $1 AND saved = false`,
+      [countDate]
+    );
 
     const result = await pool.query(
       `INSERT INTO physical_counts
-         (cash, mtn, airtel, card, notes,
+         (count_date, cash, mtn, airtel, card, notes,
           credit_settled_today, credit_outstanding_today, saved, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true, NOW())
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, NOW())
+       ON CONFLICT (count_date) DO UPDATE SET
+         cash = EXCLUDED.cash,
+         mtn = EXCLUDED.mtn,
+         airtel = EXCLUDED.airtel,
+         card = EXCLUDED.card,
+         notes = EXCLUDED.notes,
+         credit_settled_today = EXCLUDED.credit_settled_today,
+         credit_outstanding_today = EXCLUDED.credit_outstanding_today,
+         saved = true,
+         created_at = NOW()
        RETURNING id`,
       [
+        countDate,
         Number(cash),
         Number(mtn),
         Number(airtel),
@@ -944,7 +983,297 @@ router.post('/purchases', authenticateCashbookActor, async (req, res) => {
   }
 });
 
+router.put('/purchases/:id', authenticateCashbookActor, async (req, res) => {
+  if (!getCashbookActorCapabilities(req.cashbookActor).can_create) {
+    return res.status(403).json({ error: 'You do not have permission to edit purchases.' });
+  }
+  const purchaseId = Number(req.params.id);
+  if (!Number.isSafeInteger(purchaseId) || purchaseId <= 0) {
+    return res.status(400).json({ error: 'Choose a valid purchase record.' });
+  }
+
+  let purchase;
+  try {
+    purchase = normalizeAccountantPurchaseInput({ ...req.body, payments: [] });
+    if (purchase.purchase_date > kampalaDate()) {
+      return res.status(400).json({ error: 'A purchase cannot be dated in the future.' });
+    }
+    const [categoryAccount, payableAccount] = await Promise.all([
+      getAccountByCode(purchase.accounting_category_code),
+      getAccountByCode('2001'),
+    ]);
+    const validCategoryAccount = categoryAccount
+      && categoryAccount.is_postable !== false
+      && (categoryAccount.category === 'Expense'
+        || (categoryAccount.category === 'Asset'
+          && categoryAccount.code !== '1201'
+          && !isCashbookCashAccount(categoryAccount)));
+    if (!validCategoryAccount) {
+      return res.status(400).json({ error: 'Choose an active expense or non-cash asset purchase category.' });
+    }
+    if (!payableAccount || payableAccount.is_postable === false || payableAccount.category !== 'Liability'
+      || !/payable/i.test(String(payableAccount.account_type || ''))) {
+      throw new Error('Chart of Accounts code 2001 must be an active Accounts Payable account.');
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const currentResult = await client.query(
+        `SELECT pr.*, s.name AS supplier_name
+         FROM public.purchase_receipts pr
+         LEFT JOIN public.suppliers s ON s.id = pr.supplier_id
+         WHERE pr.id = $1 AND pr.purchase_type = 'ACCOUNTING'
+         FOR UPDATE OF pr`,
+        [purchaseId]
+      );
+      const current = currentResult.rows[0];
+      if (!current) {
+        throw Object.assign(new Error('Accountant purchase record not found.'), { statusCode: 404 });
+      }
+      if (purchase.total_amount_cents < Math.round(Number(current.amount_paid || 0) * 100)) {
+        throw Object.assign(new Error('The purchase total cannot be lower than the amount already paid.'), { statusCode: 409 });
+      }
+
+      const journalResult = await client.query(
+        `SELECT id FROM public.journal_entries
+         WHERE source_transaction = $1 AND status = 'Posted' AND reversal_of IS NULL
+         ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+        [`ACCOUNTANT-PUR-${purchaseId}`]
+      );
+      const originalJournal = journalResult.rows[0];
+      if (!originalJournal) {
+        throw Object.assign(new Error('The purchase has no active posted journal entry and cannot be edited.'), { statusCode: 409 });
+      }
+
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `supplier-name:${purchase.supplier.toLowerCase()}`,
+      ]);
+      let supplierResult = await client.query(
+        'SELECT id FROM public.suppliers WHERE LOWER(name) = LOWER($1) ORDER BY id LIMIT 1',
+        [purchase.supplier]
+      );
+      if (!supplierResult.rows.length) {
+        supplierResult = await client.query(
+          `INSERT INTO public.suppliers (name) VALUES ($1)
+           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+           RETURNING id`,
+          [purchase.supplier]
+        );
+      }
+
+      const actor = req.cashbookActor;
+      const reversalDate = kampalaDate();
+      const reason = `Accountant purchase edited (${purchase.request_key}).`;
+      const reversal = await reverseJournalEntry({
+        journalEntryId: originalJournal.id,
+        reversalDate,
+        reason,
+        actor: actor.name,
+        actorStaffId: actor.id,
+        queryable: client,
+      });
+
+      await client.query(
+        `UPDATE public.purchase_receipts
+         SET supplier_id = $2, receipt_number = $3, total_amount = $4,
+             business_date = $5, notes = $6, description = $7,
+             accounting_category_code = $8
+         WHERE id = $1`,
+        [
+          purchaseId,
+          supplierResult.rows[0].id,
+          purchase.invoice_number,
+          purchase.total_amount_cents / 100,
+          purchase.purchase_date,
+          purchase.notes,
+          purchase.description,
+          purchase.accounting_category_code,
+        ]
+      );
+      const replacementJournal = await createJournalEntry({
+        entryDate: reversal.effectiveDate,
+        description: `Purchase from ${purchase.supplier}: ${purchase.description}`,
+        sourceTransaction: `ACCOUNTANT-PUR-${purchaseId}`,
+        postedBy: actor.name,
+        postedByStaffId: actor.id,
+        reference: `INV-PUR-${purchaseId}-EDIT-${randomUUID()}`,
+        lines: buildAccountantPurchaseJournalLines(
+          purchase.total_amount_cents / 100,
+          categoryAccount,
+          payableAccount
+        ),
+        queryable: client,
+      });
+      await client.query(
+        `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
+         VALUES ('accountant_purchase', $1, 'edited', $2, $3)`,
+        [purchaseId, actor.name, JSON.stringify({
+          before: {
+            supplier: current.supplier_name,
+            receipt_number: current.receipt_number,
+            total_amount: Number(current.total_amount),
+            business_date: current.business_date,
+            description: current.description,
+            accounting_category_code: current.accounting_category_code,
+          },
+          after: {
+            supplier: purchase.supplier,
+            receipt_number: purchase.invoice_number,
+            total_amount: purchase.total_amount_cents / 100,
+            business_date: purchase.purchase_date,
+            description: purchase.description,
+            accounting_category_code: purchase.accounting_category_code,
+          },
+          amount_paid_preserved: Number(current.amount_paid || 0),
+          reversal_reference: reversal.reversal.reference,
+          replacement_reference: replacementJournal.reference,
+        })]
+      );
+      await enqueueCacheInvalidation({
+        queryable: client,
+        groups: ['accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today', 'monthly-profit'],
+        payload: { source: 'accountant-purchase-edit', purchaseId },
+        eventKey: `accountant-purchase-edit:${purchaseId}:${replacementJournal.id}`,
+      });
+      await client.query('COMMIT');
+      const amountPaid = Number(current.amount_paid || 0);
+      res.json({
+        success: true,
+        purchase: {
+          id: purchaseId,
+          total_amount: purchase.total_amount_cents / 100,
+          amount_paid: amountPaid,
+          outstanding_balance: Math.max(0, purchase.total_amount_cents / 100 - amountPaid),
+          status: accountantPurchasePaymentStatus(purchase.total_amount_cents / 100, amountPaid),
+        },
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    sendCashbookError(res, error, 'Could not edit the purchase.');
+  }
+});
+
+router.delete('/purchases/:id', authenticateCashbookActor, async (req, res) => {
+  if (!getCashbookActorCapabilities(req.cashbookActor).can_create) {
+    return res.status(403).json({ error: 'You do not have permission to delete purchases.' });
+  }
+  const purchaseId = Number(req.params.id);
+  const reason = String(req.body?.reason || '').trim();
+  if (!Number.isSafeInteger(purchaseId) || purchaseId <= 0) {
+    return res.status(400).json({ error: 'Choose a valid purchase record.' });
+  }
+  if (!reason || reason.length > 1000) {
+    return res.status(400).json({ error: 'A deletion reason of 1000 characters or fewer is required.' });
+  }
+
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const currentResult = await client.query(
+      `SELECT pr.*, s.name AS supplier_name
+       FROM public.purchase_receipts pr
+       LEFT JOIN public.suppliers s ON s.id = pr.supplier_id
+       WHERE pr.id = $1 AND pr.purchase_type = 'ACCOUNTING'
+       FOR UPDATE OF pr`,
+      [purchaseId]
+    );
+    const current = currentResult.rows[0];
+    if (!current) {
+      throw Object.assign(new Error('Accountant purchase record not found.'), { statusCode: 404 });
+    }
+    const unhandledPayments = await client.query(
+      `SELECT id FROM public.cashbook_transactions
+       WHERE purchase_receipt_id = $1
+         AND status NOT IN ('Posted', 'Approved', 'Reversed', 'Rejected')
+       FOR UPDATE`,
+      [purchaseId]
+    );
+    if (unhandledPayments.rows.length) {
+      throw Object.assign(new Error('This purchase has a payment awaiting processing. Resolve it before deleting the purchase.'), { statusCode: 409 });
+    }
+    const journalResult = await client.query(
+      `SELECT id FROM public.journal_entries
+       WHERE source_transaction = $1 AND status = 'Posted' AND reversal_of IS NULL
+       ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+      [`ACCOUNTANT-PUR-${purchaseId}`]
+    );
+    const originalJournal = journalResult.rows[0];
+    if (!originalJournal) {
+      throw Object.assign(new Error('The purchase has no active posted journal entry and cannot be deleted.'), { statusCode: 409 });
+    }
+
+    const actor = req.cashbookActor;
+    const reversalDate = kampalaDate();
+    const paymentResult = await client.query(
+      `SELECT id FROM public.cashbook_transactions
+       WHERE purchase_receipt_id = $1 AND status IN ('Posted', 'Approved')
+       ORDER BY id FOR UPDATE`,
+      [purchaseId]
+    );
+    const paymentReversals = [];
+    for (const payment of paymentResult.rows) {
+      const paymentReversal = await reverseCashbookTransaction(
+        payment.id,
+        reversalDate,
+        `Purchase voided: ${reason}`,
+        actor,
+        client
+      );
+      paymentReversals.push({
+        transaction_id: payment.id,
+        reversal_reference: paymentReversal.reversal.reference,
+      });
+    }
+    const purchaseReversal = await reverseJournalEntry({
+      journalEntryId: originalJournal.id,
+      reversalDate,
+      reason: `Accountant purchase voided: ${reason}`,
+      actor: actor.name,
+      actorStaffId: actor.id,
+      queryable: client,
+    });
+    await client.query(
+      `UPDATE public.purchase_receipts
+       SET purchase_type = 'ACCOUNTING_VOIDED', amount_paid = 0
+       WHERE id = $1`,
+      [purchaseId]
+    );
+    await client.query(
+      `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
+       VALUES ('accountant_purchase', $1, 'voided', $2, $3)`,
+      [purchaseId, actor.name, JSON.stringify({
+        supplier: current.supplier_name,
+        total_amount: Number(current.total_amount),
+        reason,
+        reversal_reference: purchaseReversal.reversal.reference,
+        payment_reversals: paymentReversals,
+      })]
+    );
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['accounting-reports', 'historical-summary', 'daily-summary', 'accountant-today', 'monthly-profit'],
+      payload: { source: 'accountant-purchase-void', purchaseId },
+      eventKey: `accountant-purchase-void:${purchaseId}:${purchaseReversal.reversal.id}`,
+    });
+    await client.query('COMMIT');
+    res.json({ success: true, id: purchaseId });
+  } catch (error) {
+    if (client) await client.query('ROLLBACK');
+    sendCashbookError(res, error, 'Could not delete the purchase.');
+  } finally {
+    if (client) client.release();
+  }
+});
+
 router.get('/purchases', authenticateCashbookActor, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const start = req.query.start ? String(req.query.start) : null;
   const end = req.query.end ? String(req.query.end) : null;
   if ((start && !isValidAccountingDate(start)) || (end && !isValidAccountingDate(end)) || (start && end && start > end)) {
@@ -1144,11 +1473,16 @@ router.get('/accounting/cashbook', async (req, res) => {
 });
 
 router.post('/accounting/cashbook', async (req, res) => {
-  if (!getCashbookActorCapabilities(req.cashbookActor).can_create) {
+  if (!getCashbookActorCapabilities(req.cashbookActor).can_post_cashbook) {
     return res.status(403).json({ error: 'You do not have permission to create cashbook transactions.' });
   }
   try {
-    const result = await createCashbookTransaction(req.body || {}, req.cashbookActor);
+    const result = await createCashbookTransaction(
+      req.body || {},
+      req.cashbookActor,
+      null,
+      { cashbookOnly: true }
+    );
     res.status(result.duplicate ? 200 : 201).json(result);
   } catch (error) {
     sendCashbookError(res, error, 'Could not create the cashbook transaction.');
@@ -1177,7 +1511,12 @@ router.put('/accounting/cashbook/:id', async (req, res) => {
   const id = cashbookTransactionId(req.params.id);
   if (!id) return res.status(400).json({ error: 'A valid cashbook transaction is required.' });
   try {
-    const transaction = await updateCashbookTransaction(id, req.body || {}, req.cashbookActor);
+    const transaction = await updateCashbookTransaction(
+      id,
+      req.body || {},
+      req.cashbookActor,
+      { cashbookOnly: true }
+    );
     res.json({ transaction });
   } catch (error) {
     sendCashbookError(res, error, 'Could not update the cashbook transaction.');
@@ -1455,7 +1794,7 @@ router.get('/accounting/historical-summary', async (req, res) => {
 
   try {
     const key = buildCacheKey({
-      resource: 'accountant-historical-summary',
+      resource: 'accountant-historical-summary-business-date-v2',
       businessDate: endDate,
       authorization: authorizationContext(req),
       filters: { startDate, endDate, startTime: startTime || null, endTime: endTime || null },
@@ -1506,8 +1845,8 @@ router.get('/accounting/historical-summary', async (req, res) => {
                 o.payment_method, o.payment_confirmed,
                 COALESCE(o.timestamp, o.created_at) AS transaction_at
          FROM public.orders o
-         WHERE COALESCE(o.timestamp, o.created_at) >= ($1::date::timestamp AT TIME ZONE 'Africa/Kampala')
-           AND COALESCE(o.timestamp, o.created_at) < (($2::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Kampala')
+         WHERE COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+             BETWEEN $1::date AND $2::date
            AND ($3::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
            AND ($4::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
          ORDER BY transaction_at DESC LIMIT 500`,
@@ -1516,7 +1855,7 @@ router.get('/accounting/historical-summary', async (req, res) => {
       pool.query(
         `SELECT id, client_name, amount, amount_paid, status, created_at, paid_at, pay_by
          FROM public.credits
-         WHERE (created_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1 AND $2
+         WHERE COALESCE(business_date, (created_at AT TIME ZONE 'Africa/Kampala')::date) BETWEEN $1::date AND $2::date
            AND ($3::time IS NULL OR (created_at AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
            AND ($4::time IS NULL OR (created_at AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
          ORDER BY created_at DESC LIMIT 500`,
@@ -1526,7 +1865,7 @@ router.get('/accounting/historical-summary', async (req, res) => {
         `SELECT cs.id, cs.credit_id, cs.amount_paid, cs.method, cs.created_at, c.client_name
          FROM public.credit_settlements cs
          JOIN public.credits c ON c.id = cs.credit_id
-         WHERE (cs.created_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1 AND $2
+         WHERE COALESCE(cs.business_date, (cs.created_at AT TIME ZONE 'Africa/Kampala')::date) BETWEEN $1::date AND $2::date
            AND ($3::time IS NULL OR (cs.created_at AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
            AND ($4::time IS NULL OR (cs.created_at AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
          ORDER BY cs.created_at DESC LIMIT 500`,
@@ -1563,7 +1902,7 @@ router.get('/accounting/historical-summary', async (req, res) => {
         `SELECT id, total_amount, amount_paid, outstanding_amount, order_status, created_at,
                 shisha_waiter_id, assigned_chef_id
          FROM public.shisha_orders
-         WHERE (created_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1 AND $2
+         WHERE business_date BETWEEN $1::date AND $2::date
            AND ($3::time IS NULL OR (created_at AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
            AND ($4::time IS NULL OR (created_at AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
          ORDER BY created_at DESC LIMIT 500`,
@@ -1578,7 +1917,7 @@ router.get('/accounting/historical-summary', async (req, res) => {
        JOIN public.shisha_orders o ON o.id=p.order_id
        JOIN public.shisha_staff w ON w.id=o.shisha_waiter_id
        LEFT JOIN public.shisha_payment_requests r ON r.id=p.payment_request_id
-       WHERE (p.confirmed_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1 AND $2
+       WHERE p.business_date BETWEEN $1::date AND $2::date
          AND ($3::time IS NULL OR (p.confirmed_at AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
          AND ($4::time IS NULL OR (p.confirmed_at AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
        ORDER BY p.confirmed_at DESC LIMIT 500`,
@@ -1746,8 +2085,14 @@ router.get('/accounting/accounts-receivable', async (req, res) => {
   const { startDate, endDate } = req.query;
   try {
     const params = [];
-    const dateFilter = startDate && endDate ? ` WHERE c.created_at::date BETWEEN $1 AND $2` : '';
-    const creditDateFilter = startDate && endDate ? ` AND c.created_at::date BETWEEN $1 AND $2` : '';
+    const dateFilter = startDate && endDate
+      ? ` WHERE COALESCE(c.business_date, (c.created_at AT TIME ZONE 'Africa/Kampala')::date)
+          BETWEEN $1::date AND $2::date`
+      : '';
+    const creditDateFilter = startDate && endDate
+      ? ` AND COALESCE(c.business_date, (c.created_at AT TIME ZONE 'Africa/Kampala')::date)
+          BETWEEN $1::date AND $2::date`
+      : '';
     if (startDate && endDate) params.push(startDate, endDate);
     const rows = await pool.query(
       `SELECT
@@ -1783,7 +2128,10 @@ router.get('/accounting/accounts-payable', async (req, res) => {
   const { startDate, endDate } = req.query;
   try {
     const params = [];
-    const dateFilter = startDate && endDate ? `WHERE c.created_at::date BETWEEN $1 AND $2` : '';
+    const dateFilter = startDate && endDate
+      ? `WHERE COALESCE(c.business_date, (c.created_at AT TIME ZONE 'Africa/Kampala')::date)
+          BETWEEN $1::date AND $2::date`
+      : '';
     const purchaseDateFilter = startDate && endDate ? `AND pr.business_date BETWEEN $1 AND $2` : '';
     if (startDate && endDate) params.push(startDate, endDate);
     const rows = await pool.query(
@@ -1800,7 +2148,17 @@ router.get('/accounting/accounts-payable', async (req, res) => {
               pr.created_at, pr.created_at AS updated_at
        FROM public.purchase_receipts pr
        LEFT JOIN public.suppliers s ON s.id = pr.supplier_id
-       LEFT JOIN public.journal_entries purchase_entry ON purchase_entry.reference = 'INV-PUR-' || pr.id::text
+       LEFT JOIN LATERAL (
+         SELECT je.id, je.status
+         FROM public.journal_entries je
+         WHERE je.reversal_of IS NULL
+           AND (
+             (pr.purchase_type = 'ACCOUNTING' AND je.source_transaction = 'ACCOUNTANT-PUR-' || pr.id::text)
+             OR (pr.purchase_type = 'INVENTORY' AND je.source_transaction = 'PUR-' || pr.id::text)
+           )
+         ORDER BY je.id DESC
+         LIMIT 1
+       ) purchase_entry ON true
        WHERE pr.total_amount > 0
          AND purchase_entry.status IS DISTINCT FROM 'Reversed'
          AND (

@@ -113,6 +113,7 @@ const dateAwareApiPrefixes = [
   '/manager',
   '/overview',
   '/orders',
+  '/shisha',
   '/summaries',
   '/waiter',
 ];
@@ -121,8 +122,7 @@ app.use('/api', async (req, res, next) => {
   if (
     req.path === '/health'
     || req.path === '/staff/login'
-    || req.path === '/shisha'
-    || req.path.startsWith('/shisha/')
+    || req.path === '/shisha/login'
     || req.path === '/system/business-date'
     || req.path.startsWith('/system/business-date/')
   ) {

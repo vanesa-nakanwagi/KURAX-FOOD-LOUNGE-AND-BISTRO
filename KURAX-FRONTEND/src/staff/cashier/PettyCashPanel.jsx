@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import API_URL from "../../config/api";
 import { cashierAuthHeaders } from "./cashierApi";
+import { useData } from "../../customer/components/context/DataContext";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 function kampalaToday() {
@@ -43,7 +44,8 @@ export default function PettyCashPanel({
 }) {
   const isDark = theme === "dark";
   const isCashier = role === "CASHIER";
-  const today = kampalaToday();
+  const { businessDate } = useData();
+  const today = businessDate || kampalaToday();
 
   // ── State ─────────────────────────────────────────────────────────────────
   const [entries, setEntries] = useState([]);
@@ -91,11 +93,17 @@ export default function PettyCashPanel({
       
       const logs = data.entries || [];
       const outSum = Number(data.total_out) || 0;
+      const dailyCounterCash = data.cash_on_counter_today;
       setEntries(logs);
       setTotalOut(outSum);
-      setCounterCash(Number.isFinite(Number(data.cash_on_counter)) ? Number(data.cash_on_counter) : null);
+      setCounterCash(
+        dailyCounterCash !== null && dailyCounterCash !== undefined
+          && Number.isFinite(Number(dailyCounterCash))
+          ? Number(dailyCounterCash)
+          : null
+      );
 
-      if (onTotalChange) onTotalChange(outSum, data.cash_on_counter);
+      if (onTotalChange) onTotalChange(outSum, dailyCounterCash);
       
     } catch (e) {
       setError("Could not load petty cash data.");

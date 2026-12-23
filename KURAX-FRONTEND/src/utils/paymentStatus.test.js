@@ -1,11 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  getOrderServiceState,
+  getOrderBusinessDate,
+  getOrderItemsWithPaymentState,
   getPaidOrderItems,
+  getReadyOrderItemLines,
+  getServiceTabItems,
   hasReadyForServiceItems,
+  isPaymentMirrorOrder,
   isOrderOwnedByStaff,
   isItemReadyForService,
 } from "./paymentStatus.js";
+
+test("order business dates normalize PostgreSQL ISO timestamps to calendar dates", () => {
+  assert.equal(getOrderBusinessDate({
+    business_date: "2026-12-22T00:00:00.000Z",
+    timestamp: "2026-12-23T08:34:11.307Z",
+  }), "2026-12-22");
+  assert.equal(getOrderBusinessDate({
+    timestamp: "2026-12-23T00:30:00.000Z",
+  }), "2026-12-23");
+});
 
 test("paid item history does not count source orders duplicated by cashier payment copies", () => {
   const paidItems = [
@@ -23,6 +39,14 @@ test("paid item history does not count source orders duplicated by cashier payme
   ];
 
   assert.equal(getPaidOrderItems(orders).length, 3);
+});
+
+test("payment mirror orders are excluded from floor transaction lists", () => {
+  assert.equal(isPaymentMirrorOrder({ original_order_ids: [161] }), true);
+  assert.equal(isPaymentMirrorOrder({ original_order_ids: "[161]" }), true);
+  assert.equal(isPaymentMirrorOrder({ original_order_ids: [] }), false);
+  assert.equal(isPaymentMirrorOrder({ original_order_ids: null }), false);
+  assert.equal(isPaymentMirrorOrder({ original_order_ids: "invalid" }), false);
 });
 
 test("paid item history ignores unpaid items and preserves standalone paid items", () => {
@@ -51,6 +75,101 @@ test("ready items remain available for service unless served, paid, voided, or n
   assert.equal(
     hasReadyForServiceItems({ items: JSON.stringify([{ readyForService: true }]) }),
     true,
+  );
+});
+
+test("served but unpaid items remain visible in Live and Served tabs", () => {
+  const items = [
+    { name: "Served meal", served: true, _orderId: 1, _orderItemIndex: 0 },
+    { name: "Ready meal", readyForService: true, _orderId: 1, _orderItemIndex: 1 },
+  ];
+
+  assert.deepEqual(getOrderServiceState(items), {
+    hasServedItems: true,
+    isLive: true,
+    isServed: true,
+  });
+  assert.deepEqual(
+    getServiceTabItems(items, "Live").map(item => item.name),
+    ["Served meal", "Ready meal"],
+  );
+  assert.deepEqual(getServiceTabItems(items, "Served").map(item => item.name), ["Served meal"]);
+});
+
+test("a paid order status does not hide an unpaid sibling when item-level payment exists", () => {
+  const items = getOrderItemsWithPaymentState({
+    status: "Paid",
+    is_paid: true,
+    items: [
+      { name: "Paid item", _rowPaid: true, paidAmount: 12000 },
+      { name: "Unpaid served item", served: true },
+    ],
+  });
+
+  assert.equal(items[0]._rowPaid, true);
+  assert.equal(items[1]._rowPaid, false);
+  assert.deepEqual(getOrderServiceState(items), {
+    hasServedItems: true,
+    isLive: true,
+    isServed: true,
+  });
+  assert.deepEqual(
+    getServiceTabItems(items, "Served").map(item => item.name),
+    ["Unpaid served item"],
+  );
+});
+
+test("legacy paid orders without item payment details remain treated as paid", () => {
+  const items = getOrderItemsWithPaymentState({
+    status: "Paid",
+    items: [{ name: "Legacy paid item" }],
+  });
+
+  assert.equal(items[0]._rowPaid, true);
+});
+
+test("a fully served table with unpaid items remains visible in Live", () => {
+  const items = [
+    { name: "Sent item", served: true, paymentRequested: true },
+    { name: "Unsent item", served: true },
+  ];
+
+  assert.deepEqual(getOrderServiceState(items), {
+    hasServedItems: true,
+    isLive: true,
+    isServed: true,
+  });
+  assert.deepEqual(
+    getServiceTabItems(items, "Live").map(item => item.name),
+    ["Sent item", "Unsent item"],
+  );
+});
+
+test("paid-only tables stay out of service tabs", () => {
+  const items = [{ name: "Paid meal", _rowPaid: true }];
+
+  assert.deepEqual(getOrderServiceState(items), {
+    hasServedItems: false,
+    isLive: false,
+    isServed: false,
+  });
+  assert.deepEqual(getServiceTabItems(items, "Served"), []);
+});
+
+test("bulk serving returns unique eligible ready order lines", () => {
+  const items = [
+    { name: "Meal", readyForService: true, _orderId: 1, _orderItemIndex: 0, _unitIndex: 0 },
+    { name: "Meal", readyForService: true, _orderId: 1, _orderItemIndex: 0, _unitIndex: 1 },
+    { name: "Drink", readyForService: true, _orderId: 1, _orderItemIndex: 1, paymentRequested: true },
+    { name: "Credit", readyForService: true, _orderId: 1, _orderItemIndex: 2, creditRequested: true },
+    { name: "Served", readyForService: true, served: true, _orderId: 1, _orderItemIndex: 3 },
+    { name: "Void", readyForService: true, voidRequested: true, _orderId: 1, _orderItemIndex: 4 },
+    { name: "Comp", readyForService: true, complimentaryRequestPending: true, _orderId: 1, _orderItemIndex: 5 },
+  ];
+
+  assert.deepEqual(
+    getReadyOrderItemLines(items).map(item => item._orderItemIndex),
+    [0],
   );
 });
 

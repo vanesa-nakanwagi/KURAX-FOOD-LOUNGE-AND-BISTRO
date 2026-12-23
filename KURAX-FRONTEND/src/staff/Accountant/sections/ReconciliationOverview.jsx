@@ -131,9 +131,6 @@ export default function ReconciliationOverview({
   useEffect(() => {
     let active = true;
     const loadFinancialSummary = async () => {
-      setFinancialSummary(null);
-      setFinancialSummaryError("");
-      setFinancialSummaryLoading(true);
       try {
         const periodQuery = chartPeriodMode === "day"
           ? `day=${encodeURIComponent(selectedDay)}`
@@ -146,7 +143,10 @@ export default function ReconciliationOverview({
         );
         if (!response.ok) throw new Error(`Financial summary request failed (${response.status}).`);
         const data = await response.json();
-        if (active) setFinancialSummary(data);
+        if (active) {
+          setFinancialSummary(data);
+          setFinancialSummaryError("");
+        }
       } catch (requestError) {
         console.error("Failed to load accountant financial chart:", requestError);
         if (active) {
@@ -159,9 +159,19 @@ export default function ReconciliationOverview({
       }
     };
 
+    setFinancialSummary(null);
+    setFinancialSummaryError("");
+    setFinancialSummaryLoading(true);
     loadFinancialSummary();
+    const refreshOnFocus = () => loadFinancialSummary();
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) loadFinancialSummary();
+    }, 30_000);
+    window.addEventListener("focus", refreshOnFocus);
     return () => {
       active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", refreshOnFocus);
     };
   }, [chartPeriodMode, selectedDay, selectedMonth]);
 
@@ -263,7 +273,10 @@ export default function ReconciliationOverview({
           creditSettlements={financialSummary.creditSettlements}
           creditBalance={financialSummary.creditBalance}
           expenses={financialSummary.expenses}
-          currentCash={financialSummary.currentCash}
+          inventoryPurchases={financialSummary.inventoryPurchases}
+          inventoryPurchaseBreakdown={financialSummary.inventoryPurchaseBreakdown}
+          cashBalance={financialSummary.cashBalance}
+          bankBalance={financialSummary.bankBalance}
           remaining={financialSummary.remaining}
           percentage={financialSummary.percentage}
           periodMode={chartPeriodMode}
@@ -324,9 +337,24 @@ export default function ReconciliationOverview({
         </Panel>
 
         <Panel className="p-5 sm:p-6 xl:col-span-2">
-          <SectionHeader eyebrow="Profitability" title="Revenue and expense impact" detail={`Existing monthly source: ${selectedMonth || "Not available"}`} action={<select value={selectedMonth} onChange={event => setSelectedMonth(event.target.value)} className="border border-gray-200 rounded-lg px-2 py-2 text-[9px] font-bold text-gray-700 bg-white"><option value={selectedMonth}>{selectedMonth}</option><option value={`${new Date().getFullYear()}-${String(new Date().getMonth()).padStart(2, "0")}`}>{`${new Date().getFullYear()}-${String(new Date().getMonth()).padStart(2, "0")}`}</option></select>} />
+          <SectionHeader
+            eyebrow="Profitability"
+            title="Revenue and expense impact"
+            detail={`Existing monthly source: ${selectedMonth || "Not available"}`}
+            action={(
+              <input
+                type="month"
+                aria-label="Select reporting month"
+                value={selectedMonth}
+                onChange={event => {
+                  if (event.target.value) setSelectedMonth(event.target.value);
+                }}
+                className="border border-gray-200 rounded-lg px-2 py-2 text-[9px] font-bold text-gray-700 bg-white"
+              />
+            )}
+          />
           <div className="space-y-3">
-            {[["Revenue", monthlyRevenue, "text-emerald-700"], ["Expenses", monthlyExpenses, "text-red-700"], ["Petty cash outflow", pettyCashToday?.total_out, "text-orange-700"]].map(([label, value, color]) => <div key={label} className="flex items-center justify-between gap-3 border-b border-gray-100 pb-3"><span className="text-[10px] font-bold text-gray-600">{label}</span><span className={`font-black ${color}`}>{amount(value, label === "Petty cash outflow" ? pettyCashToday != null : hasMonthlyProfit)}</span></div>)}
+            {[["Revenue", monthlyRevenue, "text-emerald-700"], ["Expenses", monthlyExpenses, "text-red-700"]].map(([label, value, color]) => <div key={label} className="flex items-center justify-between gap-3 border-b border-gray-100 pb-3"><span className="text-[10px] font-bold text-gray-600">{label}</span><span className={`font-black ${color}`}>{amount(value, hasMonthlyProfit)}</span></div>)}
             <div className="rounded-xl p-4 mt-4" style={{ backgroundColor: `${MAROON}0d`, border: `1px solid ${MAROON}26` }}><p className="text-[8px] font-black uppercase tracking-widest" style={{ color: MAROON }}>Net result</p><p className="text-xl font-black mt-1" style={{ color: MAROON }}>{amount(monthlyNet, hasMonthlyProfit)}</p><p className="text-[9px] text-gray-500 mt-2">Estimated COGS: Not available</p></div>
             {profitLoad && <p className="text-[9px] text-gray-400">Refreshing monthly figures…</p>}
           </div>

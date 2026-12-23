@@ -505,9 +505,16 @@ export async function ensureDatabaseSchema() {
       rejected_by_staff_id INTEGER,
       rejected_at TIMESTAMPTZ,
       reject_reason TEXT,
+      business_date DATE NOT NULL,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS business_date DATE;`,
+    `UPDATE public.public_payment_requests p
+     SET business_date = COALESCE(cq.business_date, (COALESCE(p.rejected_at, p.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+     FROM public.cashier_queue cq
+     WHERE cq.id = p.cashier_queue_id AND p.business_date IS NULL;`,
+    `ALTER TABLE public.public_payment_requests ALTER COLUMN business_date SET NOT NULL;`,
     `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS request_key TEXT;`,
     `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS preparation_status TEXT NOT NULL DEFAULT 'NotSent';`,
     `ALTER TABLE IF EXISTS public.public_payment_requests ADD COLUMN IF NOT EXISTS confirmed_by_staff_id INTEGER;`,
@@ -519,6 +526,8 @@ export async function ensureDatabaseSchema() {
        ON public.public_payment_requests (LOWER(transaction_id)) WHERE transaction_id IS NOT NULL;`,
     `CREATE INDEX IF NOT EXISTS public_payment_requests_status_idx
        ON public.public_payment_requests (status, created_at DESC);`,
+    `CREATE INDEX IF NOT EXISTS public_payment_requests_business_date_idx
+       ON public.public_payment_requests (business_date, status);`,
 
     `CREATE TABLE IF NOT EXISTS public.credits (
       id SERIAL PRIMARY KEY,
@@ -600,9 +609,11 @@ export async function ensureDatabaseSchema() {
       airtel NUMERIC DEFAULT 0,
       card NUMERIC DEFAULT 0,
       credit NUMERIC DEFAULT 0,
+      cash_on_counter NUMERIC DEFAULT 0,
       order_count INTEGER DEFAULT 0,
       closed_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE IF EXISTS public.day_closings ADD COLUMN IF NOT EXISTS cash_on_counter NUMERIC DEFAULT 0;`,
     `ALTER TABLE IF EXISTS public.day_closings ADD COLUMN IF NOT EXISTS final_cash NUMERIC DEFAULT 0;`,
     `ALTER TABLE IF EXISTS public.day_closings ADD COLUMN IF NOT EXISTS final_card NUMERIC DEFAULT 0;`,
     `ALTER TABLE IF EXISTS public.day_closings ADD COLUMN IF NOT EXISTS final_mtn NUMERIC DEFAULT 0;`,
@@ -1073,9 +1084,13 @@ export async function ensureDatabaseSchema() {
       status TEXT NOT NULL DEFAULT 'Outstanding' CHECK (status IN ('Outstanding', 'Partially Paid', 'Fully Settled')),
       payment_method TEXT,
       settlement_date DATE,
+      business_date DATE,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE IF EXISTS public.accounts_receivable ADD COLUMN IF NOT EXISTS business_date DATE;`,
+    `CREATE INDEX IF NOT EXISTS accounts_receivable_business_date_idx
+       ON public.accounts_receivable (business_date);`,
 
     `CREATE TABLE IF NOT EXISTS public.accounts_payable (
       id SERIAL PRIMARY KEY,
@@ -1088,9 +1103,13 @@ export async function ensureDatabaseSchema() {
       due_date DATE,
       payment_method TEXT,
       paid_at TIMESTAMPTZ,
+      business_date DATE,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE IF EXISTS public.accounts_payable ADD COLUMN IF NOT EXISTS business_date DATE;`,
+    `CREATE INDEX IF NOT EXISTS accounts_payable_business_date_idx
+       ON public.accounts_payable (business_date);`,
     `UPDATE public.menus SET category = 'Fast Foods'
       WHERE LOWER(BTRIM(category)) = 'starters';`,
     `UPDATE public.combos SET category = 'Fast Foods'
@@ -1151,6 +1170,8 @@ export async function ensureDatabaseSchema() {
     'inventory_waste',
     'stock_counts',
     'inventory_adjustments',
+    'accounts_receivable',
+    'accounts_payable',
   ];
   for (const tableName of businessDateTables) {
     await pool.query(`DO $$

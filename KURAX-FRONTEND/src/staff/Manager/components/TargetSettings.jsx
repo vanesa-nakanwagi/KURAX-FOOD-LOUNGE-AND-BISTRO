@@ -151,11 +151,21 @@ export default function TargetSettings() {
   const [targetProgress, setTargetProgress] = useState({
     target: 7000000,
     grossSales: 0,
+    collectedSales: 0,
+    outstandingBalance: 0,
+    voidedSales: 0,
+    cancelledSales: 0,
+    salesBreakdown: {},
+    settlementBreakdown: {},
     complimentaryPaid: 0,
     complimentaryWaived: 0,
     creditSettlements: 0,
+    creditBalance: 0,
     expenses: 0,
-    currentCash: 0,
+    inventoryPurchases: 0,
+    inventoryPurchaseBreakdown: {},
+    cashBalance: 0,
+    bankBalance: 0,
     remaining: 7000000,
     percentage: 0,
     cash_on_counter: 0,
@@ -208,11 +218,21 @@ export default function TargetSettings() {
         setTargetProgress({
           target: Number(data.target) || 7000000,
           grossSales: Number(data.grossSales) || 0,
+          collectedSales: Number(data.collectedSales) || 0,
+          outstandingBalance: Number(data.outstandingBalance) || 0,
+          voidedSales: Number(data.voidedSales) || 0,
+          cancelledSales: Number(data.cancelledSales) || 0,
+          salesBreakdown: data.salesBreakdown || {},
+          settlementBreakdown: data.settlementBreakdown || {},
           complimentaryPaid: Number(data.complimentaryPaid) || 0,
           complimentaryWaived: Number(data.complimentaryWaived) || 0,
           creditSettlements: Number(data.creditSettlements) || 0,
+          creditBalance: Number(data.creditBalance) || 0,
           expenses: Number(data.expenses) || 0,
-          currentCash: Number(data.currentCash) || 0,
+          inventoryPurchases: Number(data.inventoryPurchases) || 0,
+          inventoryPurchaseBreakdown: data.inventoryPurchaseBreakdown || {},
+          cashBalance: Number(data.cashBalance) || 0,
+          bankBalance: Number(data.bankBalance) || 0,
           remaining: Number(data.remaining) || 0,
           percentage: data.percentage || 0,
           cash_on_counter: Number(data.cash_on_counter) || 0,
@@ -334,6 +354,14 @@ export default function TargetSettings() {
 
   useEffect(() => {
     fetchTargetProgress();
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) fetchTargetProgress();
+    }, 30_000);
+    window.addEventListener("focus", fetchTargetProgress);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", fetchTargetProgress);
+    };
   }, [fetchTargetProgress]);
 
   useEffect(() => {
@@ -346,16 +374,16 @@ export default function TargetSettings() {
 
     let active = true;
     const fetchDailyChart = async () => {
-      setDailyChartProgress(null);
-      setDailyChartError("");
-      setDailyChartLoading(true);
       try {
         const response = await fetch(
           `${API_URL}/api/manager/target-progress?day=${encodeURIComponent(selectedChartDay)}`
         );
         if (!response.ok) throw new Error(`Daily financial summary request failed (${response.status}).`);
         const data = await response.json();
-        if (active) setDailyChartProgress(data);
+        if (active) {
+          setDailyChartProgress(data);
+          setDailyChartError("");
+        }
       } catch (requestError) {
         console.error("Failed to load manager daily financial chart:", requestError);
         if (active) setDailyChartError("Unable to load the daily financial chart.");
@@ -364,9 +392,19 @@ export default function TargetSettings() {
       }
     };
 
+    setDailyChartProgress(null);
+    setDailyChartError("");
+    setDailyChartLoading(true);
     fetchDailyChart();
+    const refreshOnFocus = () => fetchDailyChart();
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) fetchDailyChart();
+    }, 30_000);
+    window.addEventListener("focus", refreshOnFocus);
     return () => {
       active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", refreshOnFocus);
     };
   }, [chartPeriodMode, selectedChartDay, chartRefreshKey]);
 
@@ -677,11 +715,14 @@ export default function TargetSettings() {
               cancelledSales={chartProgress.cancelledSales}
               salesBreakdown={chartProgress.salesBreakdown}
               settlementBreakdown={chartProgress.settlementBreakdown}
+              inventoryPurchases={chartProgress.inventoryPurchases}
+              inventoryPurchaseBreakdown={chartProgress.inventoryPurchaseBreakdown}
               complimentaryPaid={chartProgress.complimentaryPaid}
               complimentaryWaived={chartProgress.complimentaryWaived}
               creditSettlements={chartProgress.creditSettlements}
               expenses={chartProgress.expenses}
-              currentCash={chartProgress.currentCash}
+              cashBalance={chartProgress.cashBalance}
+              bankBalance={chartProgress.bankBalance}
               remaining={chartProgress.remaining}
               percentage={chartProgress.percentage}
               isDark={isDark}

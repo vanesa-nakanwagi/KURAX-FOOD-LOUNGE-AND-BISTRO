@@ -11,6 +11,7 @@ import {
   calculateCashFlowTotals,
   DEFAULT_ACCOUNTS,
   getAccountTransactionOptions,
+  getAuditTrail,
   getIncomeStatement,
   resolveAccountTransferTargets,
   resolveIncomeStatementRevenueCode,
@@ -42,6 +43,25 @@ test('accounting entry groups distinguish COGS journals, sales journals, and oth
   assert.match(entryTypeSql, /account_code = '5010'/);
   assert.match(entryTypeSql, /sales_account\.category = 'Revenue'/);
   assert.match(entryTypeSql, /ELSE 'other'/);
+});
+
+test('audit trail date filters use the journal business date and local business dates', async (t) => {
+  const queries = [];
+  t.mock.method(pool, 'query', async (sql) => {
+    queries.push(sql);
+    return { rows: [{ total_records: '0' }] };
+  });
+
+  await getAuditTrail({
+    startDate: '2026-12-22',
+    endDate: '2026-12-22',
+    limit: 20,
+  });
+
+  assert.match(queries[0], /FROM dated_audit_entries/);
+  assert.match(queries[0], /entry_date::date FROM public\.journal_entries/);
+  assert.match(queries[0], /details->>'business_date'/);
+  assert.match(queries[0], /audit_date BETWEEN \$1::date AND \$2::date/);
 });
 
 test('sales are posted to the revenue account for their department', () => {

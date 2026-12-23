@@ -3,7 +3,12 @@ import express      from 'express';
 import pool         from '../db.js';
 import logActivity  from '../utils/logsActivity.js';
 import PDFDocument  from 'pdfkit';
-import { createPettyExpense, getCounterCash, updatePettyExpense } from '../helpers/pettyCash.js';
+import {
+  createPettyExpense,
+  getAvailablePaymentBalances,
+  getCounterCash,
+  updatePettyExpense,
+} from '../helpers/pettyCash.js';
 import { getMonthlyFinancials } from '../helpers/monthlyFinancials.js';
 import { createExpenseJournalEntry, createReceivableSettlementJournalEntry, reverseJournalEntry } from '../helpers/accounting.js';
 import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
@@ -100,6 +105,7 @@ router.get('/today', async (req, res) => {
     const settled = Number(row.total_settled_credits || 0);
 
     const calculatedGross = Number(row.total_gross ?? (cash + card + mtn + airtel));
+    const paymentBalances = await getAvailablePaymentBalances(pool, today);
 
     res.json({
       summary_date:   today,
@@ -108,6 +114,9 @@ router.get('/today', async (req, res) => {
       total_card:     card,
       total_mtn:      mtn,
       total_airtel:   airtel,
+      bank_card_available_balance: paymentBalances.bankCardAvailableBalance,
+      mtn_available_balance: paymentBalances.mtnAvailableBalance,
+      airtel_available_balance: paymentBalances.airtelAvailableBalance,
       total_credit:   Number(row.total_credit  || 0),
       total_mixed:    Number(row.total_mixed   || 0),
       order_count:    Number(row.order_count   || 0),
@@ -180,8 +189,20 @@ router.get('/petty-cash', requireCashier, async (req, res) => {
       [date]
     );
     const total_out = result.rows.reduce((sum, row) => sum + Number(row.amount), 0);
-    const { cashOnCounter } = await getCounterCash(pool, date);
-    res.json({ date, total_out, cash_on_counter: cashOnCounter, entries: result.rows });
+    const [{ cashOnCounter, cashOnCounterToday }, paymentBalances] = await Promise.all([
+      getCounterCash(pool, date),
+      getAvailablePaymentBalances(pool, date),
+    ]);
+    res.json({
+      date,
+      total_out,
+      cash_on_counter: cashOnCounter,
+      cash_on_counter_today: cashOnCounterToday,
+      bank_card_available_balance: paymentBalances.bankCardAvailableBalance,
+      mtn_available_balance: paymentBalances.mtnAvailableBalance,
+      airtel_available_balance: paymentBalances.airtelAvailableBalance,
+      entries: result.rows,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

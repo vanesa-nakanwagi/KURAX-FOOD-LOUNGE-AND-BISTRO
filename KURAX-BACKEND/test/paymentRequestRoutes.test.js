@@ -72,6 +72,9 @@ function makeRequestHarness({
       if (sql.includes('INSERT INTO public.orders')) {
         return { rows: [{ id: calls.length }] };
       }
+      if (sql.includes('INSERT INTO cashier_queue')) {
+        return { rows: [{ id: 56 }] };
+      }
       if (sql.includes('INSERT INTO public.journal_entries')) {
         return { rows: [{ id: calls.length }] };
       }
@@ -151,6 +154,10 @@ function makeRequestHarness({
 
   const app = express();
   app.use(express.json());
+  app.use((req, res, next) => {
+    req.businessDate = '2026-12-22';
+    next();
+  });
   app.use('/api/cashier-ops', paymentRoutes);
   return { app, calls, queue, order };
 }
@@ -182,6 +189,22 @@ test('cashier can load rejected public requests for a validated reporting period
     const reportQuery = calls.find((call) => call.sql.includes('FROM public.public_payment_requests p'));
     assert.deepEqual(reportQuery.params, ['2026-12-01', '2026-12-15']);
     assert.match(reportQuery.sql, /p\.status = 'Rejected'/);
+    assert.match(reportQuery.sql, /p\.business_date/);
+  });
+});
+
+test('cashier rejected public request report defaults to the active business date', async () => {
+  const { app, calls } = makeRequestHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/rejected-public-requests`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    assert.equal(response.status, 200);
+    const reportQuery = calls.find((call) => call.sql.includes('FROM public.public_payment_requests p'));
+    assert.deepEqual(reportQuery.params, ['2026-12-22', '2026-12-22']);
   });
 });
 
@@ -274,7 +297,14 @@ test('staff request method is ignored and split allocation must wait for cashier
 });
 
 test('zero-value cashier requests are allowed only for measured pours awaiting pricing', async () => {
-  const { app, calls } = makeRequestHarness();
+  const { app, calls, order } = makeRequestHarness({
+    orderItems: [{
+      name: 'Wine',
+      quantity: 1,
+      serving_volume_ml: 50,
+      drink_serving: { volume_ml: 50, unit_selling_price: 0 },
+    }],
+  });
 
   await withServer(app, async (url) => {
     const response = await fetch(`${url}/api/cashier-ops/send-to-cashier`, {
@@ -298,6 +328,7 @@ test('zero-value cashier requests are allowed only for measured pours awaiting p
     assert.equal(response.status, 200);
     assert.equal(calls.find(call => call.sql.includes('INSERT INTO cashier_queue')).params[3], 0);
 
+    order.items = [{ name: 'Mojito', quantity: 1, price: 15000 }];
     const rejected = await fetch(`${url}/api/cashier-ops/send-to-cashier`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -309,6 +340,38 @@ test('zero-value cashier requests are allowed only for measured pours awaiting p
     });
     assert.equal(rejected.status, 409);
     assert.equal(calls.filter(call => call.sql.includes('INSERT INTO cashier_queue')).length, 1);
+  });
+});
+
+test('sending one single-quantity item marks only that item as pending', async () => {
+  const { app, calls, order } = makeRequestHarness({
+    orderItems: [
+      { name: 'Tea', quantity: 1, price: 5000 },
+      { name: 'Cake', quantity: 1, price: 7000 },
+    ],
+  });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/send-to-cashier`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_ids: [1],
+        table_name: 'TABLE 1',
+        amount: 5000,
+        is_item: true,
+        item: { name: 'Tea', _orderId: 1, _orderItemIndex: 0 },
+      }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(order.items[0].paymentRequested, true);
+    assert.equal(order.items[0].cashierQueueId, 56);
+    assert.equal(order.items[1].paymentRequested, undefined);
+    assert.equal(order.items[1].name, 'Cake');
+    assert.ok(calls.some(call =>
+      call.sql.includes('UPDATE public.orders SET items = $1::jsonb, sent_to_cashier = true')
+    ));
   });
 });
 

@@ -22,6 +22,38 @@ export function isOrderOwnedByStaff(order, staffId, staffName) {
   return Boolean(currentName && currentName !== "staff member" && ownerName === currentName);
 }
 
+export function getOrderBusinessDate(order) {
+  const businessDate = order?.business_date;
+  if (typeof businessDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(businessDate)) {
+    return businessDate.slice(0, 10);
+  }
+
+  const dateValue = businessDate || order?.timestamp || order?.created_at;
+  if (!dateValue) return null;
+  const date = dateValue instanceof Date ? dateValue : new Date(dateValue);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Africa/Kampala",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+export function isPaymentMirrorOrder(order) {
+  let sourceOrderIds = order?.original_order_ids;
+  if (typeof sourceOrderIds === "string") {
+    try {
+      sourceOrderIds = JSON.parse(sourceOrderIds);
+    } catch {
+      return false;
+    }
+  }
+  return Array.isArray(sourceOrderIds) && sourceOrderIds.length > 0;
+}
+
 export function isItemFullyPaid(item) {
   if (!item) return false;
 
@@ -34,6 +66,27 @@ export function isItemFullyPaid(item) {
     return activeStates.length > 0 && activeStates.every(state => state?.paid === true);
   }
   return item._rowPaid === true || item.status === "Paid" || Boolean(item.paid_at);
+}
+
+export function getOrderItemsWithPaymentState(order) {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  const orderMarkedPaid = order?.status === "Paid" || order?.is_paid === true || order?.isPaid === true;
+  const hasItemPaymentState = items.some(item =>
+    isItemFullyPaid(item)
+    || Number(item?.paidAmount) > 0
+    || item?.payment_confirmed === true
+    || (Array.isArray(item?.unitStates) && item.unitStates.some(state =>
+      state?.paid === true || Number(state?.paidAmount) > 0
+    ))
+  );
+  const useOrderPaymentFallback = orderMarkedPaid && !hasItemPaymentState;
+
+  return items.map(item => ({
+    ...item,
+    _orderStatus: order?.status,
+    _rowPaid: isItemFullyPaid(item)
+      || (useOrderPaymentFallback && item.complimentary !== true && item.creditRequested !== true),
+  }));
 }
 
 export function getActiveOrderItems(items = []) {
@@ -51,6 +104,53 @@ export function isItemReadyForService(item) {
     && String(item.status || "").toUpperCase() !== "VOIDED"
     && item.voidProcessed !== true
     && String(item.voidProcessed || "").toLowerCase() !== "true";
+}
+
+export function isOrderItemServed(item) {
+  return item?.served === true || String(item?._orderStatus || "").toLowerCase() === "served";
+}
+
+export function getOrderServiceState(items = []) {
+  const activeItems = (Array.isArray(items) ? items : []).filter(item =>
+    item && item.status !== "VOIDED" && item.voidProcessed !== true
+  );
+  const hasServedItems = activeItems.some(isOrderItemServed);
+  const hasOutstandingItems = activeItems.some(item => !isItemFullyPaid(item));
+
+  return {
+    hasServedItems,
+    isLive: hasOutstandingItems,
+    isServed: hasServedItems,
+  };
+}
+
+export function getServiceTabItems(items = [], tab) {
+  const rows = Array.isArray(items) ? items : [];
+  if (tab === "Served") {
+    return rows.filter(isOrderItemServed);
+  }
+  if (tab === "Live") {
+    return rows.filter(item => !isItemFullyPaid(item));
+  }
+  return rows;
+}
+
+export function getReadyOrderItemLines(items = []) {
+  const uniqueLines = new Map();
+  (Array.isArray(items) ? items : []).forEach(item => {
+    if (!isItemReadyForService(item) || isOrderItemServed(item)) return;
+    if (item._orderId == null || item._orderItemIndex == null) return;
+    if (
+      item.voidRequested === true
+      || item.paymentRequested === true
+      || (item.creditRequested === true && item.creditRejected !== true)
+      || item.complimentaryRequestPending === true
+    ) return;
+
+    const key = `${item._orderId}:${item._orderItemIndex}`;
+    if (!uniqueLines.has(key)) uniqueLines.set(key, item);
+  });
+  return Array.from(uniqueLines.values());
 }
 
 export function hasReadyForServiceItems(order) {
