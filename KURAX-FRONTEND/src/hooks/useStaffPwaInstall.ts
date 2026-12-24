@@ -26,7 +26,7 @@ function isIosSafari() {
   return isAppleMobile && isSafari;
 }
 
-export function useStaffPwaInstall(isStaff: boolean) {
+export function usePwaInstall(isEligible: boolean, installContext: string) {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState(isStandaloneMode);
   const [isIos, setIsIos] = useState(() => isIosSafari() && !isStandaloneMode());
@@ -46,7 +46,7 @@ export function useStaffPwaInstall(isStaff: boolean) {
 
   useEffect(() => {
     setDeferredPrompt(null);
-    if (!isStaff) return undefined;
+    if (!isEligible) return undefined;
 
     const handleBeforeInstallPrompt = (event: Event) => {
       event.preventDefault();
@@ -64,10 +64,10 @@ export function useStaffPwaInstall(isStaff: boolean) {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
-  }, [isStaff]);
+  }, [installContext, isEligible]);
 
   const installApp = useCallback(async () => {
-    if (!isStaff || !deferredPrompt) return;
+    if (!isEligible || !deferredPrompt) return;
     const prompt = deferredPrompt;
     try {
       await prompt.prompt();
@@ -75,12 +75,16 @@ export function useStaffPwaInstall(isStaff: boolean) {
     } finally {
       setDeferredPrompt(current => current === prompt ? null : current);
     }
-  }, [deferredPrompt, isStaff]);
+  }, [deferredPrompt, isEligible]);
 
   return {
-    canInstall: isStaff && Boolean(deferredPrompt) && !isStandalone,
+    canInstall: isEligible && Boolean(deferredPrompt) && !isStandalone,
     isIos,
     isStandalone,
     installApp,
   };
+}
+
+export function useStaffPwaInstall(isStaff: boolean) {
+  return usePwaInstall(isStaff, 'staff');
 }

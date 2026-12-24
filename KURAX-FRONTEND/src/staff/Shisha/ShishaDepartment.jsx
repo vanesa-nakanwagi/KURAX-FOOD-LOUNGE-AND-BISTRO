@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import {
-  ArrowLeft, ArrowRight, Ban, BellRing, Check, ChefHat, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, ShoppingCart, Trash2, X,
+  ArrowLeft, ArrowRight, Ban, BellRing, Check, ChefHat, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, Menu, ShoppingCart, Trash2, X,
   Download, Package, Plus, RefreshCw, Search, TrendingUp, Users, Wallet,
 } from 'lucide-react';
 import API_URL from '../../config/api';
@@ -189,6 +189,20 @@ export default function ShishaDepartment({ requiredRole = null }) {
     }
   }, [reportBusinessDate, reportMode, reportMonth]);
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    setIsMobileNavOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!isMobileNavOpen) return undefined;
+    const closeOnEscape = event => {
+      if (event.key === 'Escape') setIsMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [isMobileNavOpen]);
 
   useEffect(() => {
     const refreshSession = () => setSession(() => readShishaSession());
@@ -759,13 +773,27 @@ export default function ShishaDepartment({ requiredRole = null }) {
         </div>
 
         <div className={isSidebarNav ? 'grid items-start gap-5 md:grid-cols-[200px_minmax(0,1fr)]' : ''}>
+          {isSidebarNav && (
+            <button
+              type="button"
+              aria-expanded={isMobileNavOpen}
+              aria-controls="shisha-workspace-navigation"
+              aria-label={isMobileNavOpen ? 'Close Shisha navigation' : 'Open Shisha navigation'}
+              onClick={() => setIsMobileNavOpen(open => !open)}
+              className="mb-3 inline-flex w-full items-center justify-between rounded-lg border border-zinc-200 bg-white px-4 py-3 text-sm font-bold text-zinc-800 shadow-sm md:hidden"
+            >
+              <span className="inline-flex items-center gap-2">{isMobileNavOpen ? <X size={18} /> : <Menu size={18} />}{isMobileNavOpen ? 'Close menu' : 'Menu'}</span>
+              <span className="text-xs font-semibold text-zinc-500">{navItems.find(([key]) => key === tab)?.[1]}</span>
+            </button>
+          )}
           <nav
+            id="shisha-workspace-navigation"
             className={`mb-6 ${isSidebarNav
-              ? 'grid grid-cols-2 gap-1 border-b border-zinc-200 pb-3 sm:grid-cols-3 md:sticky md:top-4 md:mb-0 md:flex md:flex-col md:border-b-0 md:border-r md:pr-3 md:pb-0'
+              ? `${isMobileNavOpen ? 'grid' : 'hidden'} grid-cols-1 gap-1 border-b border-zinc-200 pb-3 md:sticky md:top-4 md:mb-0 md:flex md:flex-col md:border-b-0 md:border-r md:pr-3 md:pb-0`
               : 'flex gap-1 overflow-x-auto border-b border-zinc-200'}`}
             aria-label="Shisha workspace"
           >
-            {navItems.map(([key, label, Icon]) => <NavLink key={key} to={getShishaTabUrl(role, key)} end aria-label={key === 'voids' && voidRequests.length ? `${label}, ${voidRequests.length} pending` : label} className={`flex items-center gap-2 text-sm font-bold transition ${isSidebarNav
+            {navItems.map(([key, label, Icon]) => <NavLink key={key} to={getShishaTabUrl(role, key)} end onClick={() => setIsMobileNavOpen(false)} aria-label={key === 'voids' && voidRequests.length ? `${label}, ${voidRequests.length} pending` : label} className={`flex items-center gap-2 text-sm font-bold transition ${isSidebarNav
               ? `w-full rounded-lg border-l-4 px-3 py-3 text-left ${tab === key ? 'border-amber-600 bg-amber-50 text-zinc-950' : 'border-transparent text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'}`
               : `shrink-0 border-b-2 px-4 py-3 ${tab === key ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}`}><Icon size={16} />{label}{key === 'voids' && voidRequests.length > 0 && <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-black leading-none text-white">{voidRequests.length > 99 ? '99+' : voidRequests.length}</span>}</NavLink>)}
           </nav>
