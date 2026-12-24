@@ -926,7 +926,7 @@ export default function SupervisorDashboard({ onAddItems }) {
 
   // ── Render ──
   return (
-    <div className={`min-h-screen min-w-0 w-full max-w-full overflow-x-hidden pb-6 font-[Outfit] sm:pb-8 ${isDark ? "bg-zinc-950 text-white" : "bg-zinc-50 text-zinc-900"}`}>
+    <div className={`min-h-full min-w-0 w-full max-w-full overflow-x-hidden pb-6 font-[Outfit] sm:pb-8 ${isDark ? "bg-zinc-950 text-white" : "bg-zinc-50 text-zinc-900"}`}>
       {/* Header */}
       <div className={`sticky top-16 z-20 w-full border-b px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between lg:top-0
         ${isDark ? "bg-zinc-950/80 backdrop-blur-xl border-white/5" : "bg-white/80 backdrop-blur-xl border-black/5"}`}>
@@ -958,7 +958,7 @@ export default function SupervisorDashboard({ onAddItems }) {
           </div>
         )}
         {/* Tabs */}
-        <div className="flex flex-wrap gap-1 p-1 bg-white/5 rounded-xl sm:rounded-2xl border border-white/5 w-fit mb-4">
+        <div className={`mb-4 flex w-full max-w-full flex-nowrap gap-1 overflow-x-auto overscroll-x-contain rounded-xl border p-1 sm:w-fit sm:rounded-2xl ${isDark ? "border-white/5 bg-white/5" : "border-zinc-200 bg-white"}`}>
           {["Live", "Served", "Paid", "Credits", "Approvals", "Voided"].map(tab => {
             const isActive = activeTab === tab;
             const count = counts[tab] || 0;
@@ -972,8 +972,8 @@ export default function SupervisorDashboard({ onAddItems }) {
               : isDark ? "bg-white/10 text-zinc-400" : "bg-black/5 text-zinc-500";
             return (
               <button key={tab} onClick={() => setActiveTab(tab)}
-                className={`px-3 sm:px-5 py-2 rounded-lg sm:rounded-xl text-[9px] sm:text-[11px] font-black uppercase tracking-widest transition-all flex items-center gap-1.5 sm:gap-2
-                  ${isActive ? `${activeStyles} shadow-lg scale-[1.02]` : "text-zinc-500 hover:text-zinc-300"}`}>
+                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-[9px] font-black uppercase tracking-widest transition-all sm:gap-2 sm:rounded-xl sm:px-5 sm:text-[11px]
+                  ${isActive ? `${activeStyles} shadow-lg scale-[1.02]` : isDark ? "text-zinc-500 hover:text-zinc-300" : "text-zinc-500 hover:text-zinc-900"}`}>
                 {tab}
                 {count > 0 && <span className={`px-1 py-0.5 rounded-md text-[7px] sm:text-[9px] font-black leading-none ${badgeStyles}`}>{count}</span>}
               </button>
@@ -989,7 +989,7 @@ export default function SupervisorDashboard({ onAddItems }) {
             placeholder="Search table name..."
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
-            className="w-full bg-white/5 border border-white/10 rounded-xl sm:rounded-2xl py-2 sm:py-3 pl-9 sm:pl-12 pr-3 sm:pr-4 text-xs sm:text-sm outline-none focus:border-yellow-500/50 transition-all text-white placeholder-zinc-500"
+            className={`w-full rounded-xl border py-2 pl-9 pr-3 text-xs outline-none transition-all focus:border-yellow-500/50 sm:rounded-2xl sm:py-3 sm:pl-12 sm:pr-4 sm:text-sm ${isDark ? "border-white/10 bg-white/5 text-white placeholder-zinc-500" : "border-zinc-200 bg-white text-zinc-900 placeholder-zinc-400"}`}
           />
         </div>
 
@@ -1064,7 +1064,7 @@ export default function SupervisorDashboard({ onAddItems }) {
                   />
                 ))}
                 {filteredOrders.length === 0 && (
-                  <div className="col-span-full py-20 sm:py-32 text-center opacity-30">
+                  <div className="col-span-full py-12 text-center opacity-40 sm:py-32">
                     <div className="flex justify-center mb-3 sm:mb-4"><Utensils size={36} className="sm:w-12 sm:h-12" /></div>
                     <p className="font-black uppercase tracking-[0.3em] text-[10px] sm:text-xs">No {activeTab} Orders</p>
                   </div>

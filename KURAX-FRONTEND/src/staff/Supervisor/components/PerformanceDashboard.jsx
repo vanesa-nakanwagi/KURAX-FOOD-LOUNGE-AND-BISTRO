@@ -36,7 +36,7 @@ function formatOrderDate(dateStr) {
 }
 
 function fmtUGX(n) {
-  return `UGX ${Number(n || 0).toLocaleString()}`;
+  return `UGX ${Number(n || 0).toLocaleString("en-US")}`;
 }
 
 function isReportableOrder(order) {
@@ -47,10 +47,7 @@ function isReportableOrder(order) {
 }
 
 function fmtLargeNumber(n) {
-  const num = Number(n || 0);
-  if (num >= 1_000_000) return `UGX ${(num / 1_000_000).toFixed(1)}M`;
-  if (num >= 1_000) return `UGX ${(num / 1_000).toFixed(0)}K`;
-  return `UGX ${num.toLocaleString()}`;
+  return fmtUGX(n);
 }
 
 function getItemCount(items) {
@@ -634,7 +631,7 @@ export default function PerformanceDashboard({ theme = "light" }) {
             <LineChart data={creditChartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f4f4f5" vertical={false} />
               <XAxis dataKey="date" tick={{ fontSize: 9, fill: "#a1a1aa", fontFamily: "Outfit, sans-serif" }} tickLine={false} axisLine={false} />
-              <YAxis tick={{ fontSize: 9, fill: "#a1a1aa", fontFamily: "Outfit, sans-serif" }} tickLine={false} axisLine={false} tickFormatter={v => fmtLargeNumber(v).replace("UGX ", "")} width={45} />
+              <YAxis tick={{ fontSize: 9, fill: "#a1a1aa", fontFamily: "Outfit, sans-serif" }} tickLine={false} axisLine={false} tickFormatter={v => fmtLargeNumber(v).replace("UGX ", "")} width={68} />
               <Tooltip content={<CreditChartTooltip />} />
               <Line type="monotone" dataKey="Settled" stroke="#10b981" strokeWidth={2} dot={{ r: 2 }} activeDot={{ r: 4 }} />
               <Line type="monotone" dataKey="Approved" stroke="#3b82f6" strokeWidth={2} dot={{ r: 2 }} activeDot={{ r: 4 }} />

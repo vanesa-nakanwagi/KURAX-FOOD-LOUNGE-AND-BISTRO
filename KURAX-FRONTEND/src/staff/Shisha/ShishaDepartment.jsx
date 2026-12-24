@@ -760,7 +760,99 @@ export default function ShishaDepartment({ requiredRole = null }) {
         onCancel={() => setShowLogoutDialog(false)}
       />
       <main className="min-h-screen bg-[#f4f3ef] text-zinc-900">
-      <header className="border-b border-zinc-200 bg-white">
+      {isSidebarNav && (
+        <>
+          <div className="fixed left-0 right-0 top-0 z-[60] flex h-16 items-center justify-between bg-transparent px-4 sm:px-6 md:hidden">
+            <button
+              type="button"
+              onClick={() => setIsMobileNavOpen(true)}
+              aria-expanded={isMobileNavOpen}
+              aria-controls="shisha-mobile-navigation"
+              aria-label="Open Shisha navigation"
+              className="rounded-xl bg-amber-400 p-2.5 text-zinc-950 shadow-lg transition-all active:scale-90"
+            >
+              <Menu size={20} strokeWidth={3} />
+            </button>
+            <div className="flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-emerald-600 backdrop-blur-md">
+              <span className="h-1.5 w-1.5 animate-ping rounded-full bg-emerald-500" />
+              <span className="text-[9px] font-black uppercase leading-none tracking-widest">Online</span>
+            </div>
+          </div>
+
+          <div
+            className={`fixed inset-0 z-[65] bg-black/80 backdrop-blur-sm transition-opacity duration-500 md:hidden ${isMobileNavOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+            onClick={() => setIsMobileNavOpen(false)}
+          />
+
+          <aside
+            id="shisha-mobile-navigation"
+            className={`fixed inset-y-0 left-0 z-[70] flex h-dvh min-h-0 w-72 max-w-[85vw] transform flex-col border-r border-zinc-200 bg-white shadow-2xl transition-all duration-500 ease-in-out md:hidden ${isMobileNavOpen ? 'translate-x-0' : '-translate-x-full'}`}
+          >
+            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4">
+              <div className="flex min-w-0 items-center gap-3">
+                <img src={kuraxLogo} alt="Kurax" className="h-10 w-10 shrink-0 rounded-xl border border-amber-400/40 object-cover" />
+                <div className="min-w-0">
+                  <p className="truncate text-[11px] font-black uppercase leading-none tracking-tight text-zinc-900">KURAX SHISHA</p>
+                  <p className="mt-1 text-[8px] font-bold uppercase tracking-widest text-amber-700">Department panel</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMobileNavOpen(false)}
+                aria-label="Close Shisha navigation"
+                className="rounded-xl p-2 text-zinc-500 transition hover:bg-zinc-100"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="mx-4 mb-2 mt-5 flex items-center gap-3 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3">
+              <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-amber-400 text-base font-black text-zinc-950">
+                {session.name?.trim()?.[0]?.toUpperCase() || 'S'}
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-black uppercase leading-none text-zinc-900">{session.name}</p>
+                <p className="mt-1 text-[9px] font-bold uppercase tracking-widest text-zinc-500">{role.replaceAll('_', ' ')}</p>
+              </div>
+            </div>
+
+            <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-4 py-3" aria-label="Shisha mobile workspace">
+              {navItems.map(([key, label, Icon]) => (
+                <NavLink
+                  key={key}
+                  to={getShishaTabUrl(role, key)}
+                  end
+                  onClick={() => setIsMobileNavOpen(false)}
+                  aria-label={key === 'voids' && voidRequests.length ? `${label}, ${voidRequests.length} pending` : label}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold transition-all ${tab === key ? 'bg-amber-400 text-zinc-950 shadow-sm shadow-amber-500/20' : 'text-zinc-600 hover:bg-zinc-100'}`}
+                >
+                  <Icon size={18} className={tab === key ? 'text-zinc-950' : 'text-amber-600'} />
+                  <span className="truncate">{label}</span>
+                  {key === 'voids' && voidRequests.length > 0 && (
+                    <span className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[8px] font-black ${tab === key ? 'bg-zinc-950 text-amber-400' : 'bg-red-600 text-white'}`}>
+                      {voidRequests.length > 99 ? '99+' : voidRequests.length}
+                    </span>
+                  )}
+                </NavLink>
+              ))}
+            </nav>
+
+            <div className="shrink-0 border-t border-zinc-200 px-4 pb-6 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileNavOpen(false);
+                  signOut();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm font-bold text-zinc-500 transition hover:bg-zinc-100 hover:text-red-600"
+              >
+                <LogOut size={18} /> Sign out
+              </button>
+            </div>
+          </aside>
+        </>
+      )}
+      <header className="border-b border-zinc-200 bg-white pt-16 md:pt-0">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-4 sm:gap-4 sm:px-5 md:px-8">
           <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-zinc-900 text-amber-300"><Flame size={21} /></span><div><p className="text-xs font-black uppercase tracking-[0.18em]">Kurax · Internal</p><p className="text-xs text-zinc-500">Shisha Department</p></div></div>
           <div className="flex items-center gap-3"><span className="hidden text-right sm:block"><span className="block text-sm font-bold">{session.name}</span><span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{role.replaceAll('_', ' ')}</span></span><Button tone="quiet" onClick={loadData}><RefreshCw size={15} /> Refresh</Button><Button tone="quiet" onClick={signOut}><LogOut size={15} /> Sign out</Button></div>
@@ -773,23 +865,10 @@ export default function ShishaDepartment({ requiredRole = null }) {
         </div>
 
         <div className={isSidebarNav ? 'grid items-start gap-5 md:grid-cols-[200px_minmax(0,1fr)]' : ''}>
-          {isSidebarNav && (
-            <button
-              type="button"
-              aria-expanded={isMobileNavOpen}
-              aria-controls="shisha-workspace-navigation"
-              aria-label={isMobileNavOpen ? 'Close Shisha navigation' : 'Open Shisha navigation'}
-              onClick={() => setIsMobileNavOpen(open => !open)}
-              className="mb-3 inline-flex w-full items-center justify-between rounded-lg border border-zinc-200 bg-white px-4 py-3 text-sm font-bold text-zinc-800 shadow-sm md:hidden"
-            >
-              <span className="inline-flex items-center gap-2">{isMobileNavOpen ? <X size={18} /> : <Menu size={18} />}{isMobileNavOpen ? 'Close menu' : 'Menu'}</span>
-              <span className="text-xs font-semibold text-zinc-500">{navItems.find(([key]) => key === tab)?.[1]}</span>
-            </button>
-          )}
           <nav
             id="shisha-workspace-navigation"
             className={`mb-6 ${isSidebarNav
-              ? `${isMobileNavOpen ? 'grid' : 'hidden'} grid-cols-1 gap-1 border-b border-zinc-200 pb-3 md:sticky md:top-4 md:mb-0 md:flex md:flex-col md:border-b-0 md:border-r md:pr-3 md:pb-0`
+              ? 'hidden border-r border-zinc-200 md:sticky md:top-4 md:mb-0 md:flex md:flex-col md:pb-0 md:pr-3'
               : 'flex gap-1 overflow-x-auto border-b border-zinc-200'}`}
             aria-label="Shisha workspace"
           >

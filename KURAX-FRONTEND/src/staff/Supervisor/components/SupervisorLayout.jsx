@@ -22,7 +22,7 @@ import { getValidStaffSession } from "../../utils/staffSession";
 // ── MENU CONFIGURATION (Shift Removed) ──────────────────────────────────────
 const SUPERVISOR_MENU = [
   { id: "order",   label: "Take Order",        path: "/supervisor/take-order", icon: ClipboardList },
-  { id: "manage",  label: "Manage Order",       path: "/supervisor/manage-order", icon: History },
+  { id: "manage",  label: "Performance Hub",    path: "/supervisor/manage-order", icon: History },
   { id: "tables",  label: "Manage Table",       path: "/supervisor/manage-table", icon: LayoutGrid },
   { id: "status",  label: "View Order Status",  path: "/supervisor/view-order-status", icon: Clock },
   { id: "targets", label: "Staff Targets",      path: "/supervisor/staff-targets", icon: Target },
