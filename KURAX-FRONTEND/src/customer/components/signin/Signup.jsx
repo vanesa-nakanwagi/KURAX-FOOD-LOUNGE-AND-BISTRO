@@ -5,8 +5,8 @@ import { Link } from "react-router-dom";
 const navLinks = [
   { name: "Home", path: "/home" },
   { name: "Menu", path: "/menus" },
+  { name: "Pastries", path: "/menus?category=Pastries" },
   { name: "Events", path: "/events" },
-  { name: "Reservations", path: "/reservations" },
   { name: "Booking Services", path: "/services" },
   { name: "About", path: "/about" },
   { name: "Location", path: "/location" },

@@ -1,4 +1,5 @@
 import { getEffectiveMenuPrice, snapshotMenuPromotion } from './menuPromotions.js';
+import { getMenuOrderStation } from './menuOrderRouting.js';
 
 const MAX_ITEM_QUANTITY = 50;
 
@@ -91,7 +92,7 @@ export async function buildPublicOrderItems(items, findCatalogItem) {
       name: catalogItem.name,
       price,
       quantity,
-      station: catalogItem.station || 'Kitchen',
+      station: getMenuOrderStation(catalogItem.category, catalogItem.station),
       category: catalogItem.category || '',
       instructions: String(item?.instructions || '').trim().slice(0, 500),
       status: 'Pending',

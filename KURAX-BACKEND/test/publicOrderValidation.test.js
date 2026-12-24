@@ -48,6 +48,25 @@ test('menu items and combos share the same catalog-priced order flow', async () 
   assert.equal(calculatePublicOrderTotal(items), 49000);
 });
 
+test('pastry website orders are always routed to the kitchen', async () => {
+  const [pastry] = await buildPublicOrderItems(
+    [{ id: 8, quantity: 1 }],
+    async () => ({
+      id: 8,
+      name: 'Chocolate Croissant',
+      price: 8000,
+      category: 'Pastries',
+      station: 'Barman',
+    })
+  );
+  const paidPastry = markPublicOrderItemsPaid([pastry], 'Momo-MTN')[0];
+  const groupedOrders = groupPublicOrderItemsByStation([paidPastry]);
+
+  assert.equal(pastry.station, 'Kitchen');
+  assert.equal(groupedOrders.kitchen[0].name, 'Chocolate Croissant');
+  assert.equal(groupedOrders.barman.length, 0);
+});
+
 test('public menu checkout applies the active promotion to the server-priced order snapshot', async () => {
   const [item] = await buildPublicOrderItems(
     [{ id: 1, quantity: 2, price: 25000 }],

@@ -23,8 +23,8 @@ const navLinks = [
   { name: "Home", path: "/" },
   { name: "Our Offers", path: "/offers" },
   { name: "Menus", path: "/menus" },
+  { name: "Pastries", path: "/menus?category=Pastries" },
   { name: "Events", path: "/events" },
-  { name: "Reservations", path: "/reservations" },
 ];
 
 export default function TopSection({ searchPlaceholder, showSearch = true }) {
@@ -33,6 +33,10 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
+  const isNavLinkActive = (path) => {
+    if (path.includes("?")) return `${location.pathname}${location.search}` === path;
+    return location.pathname === path && !location.search;
+  };
 
   // Simple shadow intensity
   const headerShadow = useTransform(
@@ -157,7 +161,7 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
             {link.name}
             <span
               className="absolute -bottom-1 left-0 h-[2px] bg-yellow-500 transition-all duration-200"
-              style={{ width: location.pathname === link.path ? "100%" : "0%" }}
+              style={{ width: isNavLinkActive(link.path) ? "100%" : "0%" }}
             />
           </Link>
         ))}
@@ -265,7 +269,7 @@ export default function TopSection({ searchPlaceholder, showSearch = true }) {
               {link.name}
               <span
                 className="absolute -bottom-1 left-0 h-[2px] bg-yellow-500 transition-all duration-200"
-                style={{ width: location.pathname === link.path ? "100%" : "0%" }}
+                style={{ width: isNavLinkActive(link.path) ? "100%" : "0%" }}
               />
             </Link>
           ))}

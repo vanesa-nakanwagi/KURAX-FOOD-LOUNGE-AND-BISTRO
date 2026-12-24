@@ -131,8 +131,8 @@ export default function Events() {
           </div>
           <div className="text-right shrink-0">
             <p className="hidden sm:block text-[8px] md:text-[9px] uppercase tracking-widest text-zinc-700 leading-tight">
-              {isSearching 
-                ? `Matching "${searchQuery}"` 
+              {isSearching
+                ? `Matching "${searchQuery}"`
                 : "Live & Upcoming"}
             </p>
             <p className="text-base sm:text-lg md:text-2xl font-semibold leading-none">

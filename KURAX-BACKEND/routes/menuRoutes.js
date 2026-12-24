@@ -6,6 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import { getEffectiveMenuPrice, parsePromotionSettings } from '../helpers/menuPromotions.js';
+import { getMenuOrderStation } from '../helpers/menuOrderRouting.js';
 import { getMenuInventoryMatchFields } from '../helpers/menuInventoryMatch.js';
 import { parseBottleVolumeMl } from '../helpers/drinkServing.js';
 import { normalizeInventoryUnit } from '../helpers/inventoryUnits.js';
@@ -335,6 +336,7 @@ router.post('/', upload.single('image'), async (req, res) => {
       return res.status(400).json({ error: efrisMapping.error });
     }
     const { name, description, price, category, station, published, website_published, website_extra_fee } = req.body;
+    const orderStation = getMenuOrderStation(category, station);
     const bottleVolumeMl = req.body.bottle_volume_ml === '' || req.body.bottle_volume_ml == null
       ? null
       : Number(req.body.bottle_volume_ml);
@@ -391,7 +393,7 @@ router.post('/', upload.single('image'), async (req, res) => {
     try {
       await client.query('BEGIN');
       result = await client.query(query, [
-      name, description, basePrice, category, station, imageUrl, isPublished,
+      name, description, basePrice, category, orderStation, imageUrl, isPublished,
       website_published === 'true' || website_published === true,
       website_published === 'true' || website_published === true,
       websiteExtraFee,
@@ -455,6 +457,7 @@ router.post('/', upload.single('image'), async (req, res) => {
 router.put('/:id', upload.single('image'), async (req, res) => {
   const { id } = req.params;
   const { name, description, price, category, station, published, website_published, website_extra_fee } = req.body;
+  const orderStation = getMenuOrderStation(category, station);
   const bottleVolumeMl = req.body.bottle_volume_ml === '' || req.body.bottle_volume_ml == null
     ? null
     : Number(req.body.bottle_volume_ml);
@@ -560,7 +563,7 @@ router.put('/:id', upload.single('image'), async (req, res) => {
     try {
       await client.query('BEGIN');
       result = await client.query(query, [
-      name, description, basePrice, category, station, isPublished, imageUrl,
+      name, description, basePrice, category, orderStation, isPublished, imageUrl,
       website_published === 'true' || website_published === true,
       website_published === 'true' || website_published === true,
       websiteExtraFee,

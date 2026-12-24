@@ -1,3 +1,5 @@
+import { getMenuOrderStation } from './menuOrderRouting.js';
+
 const MONEY_PRECISION = 100;
 
 export function roundMoney(value) {
@@ -120,7 +122,7 @@ export function snapshotMenuPromotion(item, menu, at = new Date(), basePrice = m
     id: Number(menu.id || item.id),
     name: menu.name || item.name,
     category: menu.category || item.category || '',
-    station: menu.station || item.station || 'Kitchen',
+    station: getMenuOrderStation(menu.category, menu.station || item.station),
     price: pricing.effectivePrice,
     unit_price: pricing.effectivePrice,
     originalUnitPrice: pricing.listPrice,

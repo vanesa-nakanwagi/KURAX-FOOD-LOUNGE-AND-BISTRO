@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { Plus, Sparkles, X, ZoomIn } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { useLocation } from "react-router-dom";
 import CartModal from "./cart/CartModal.jsx";
 import TopSection from "../common/topSection.jsx";
 import FooterGlobal from "../common/footer.jsx";
@@ -12,6 +13,8 @@ import { formatMenuName } from "../../../utils/menuName.js";
 import API_URL from "../../../config/api";
 import MenuImageViewer from "./MenuImageViewer.jsx";
 import ExpandableDescription from "./ExpandableDescription.jsx";
+
+const MENU_CATEGORIES = ["Modern Dishes", "Local Foods", "Drinks & Cocktails", "Pastries"];
 
 /* =========================
    CONSISTENT MENU CARD COMPONENT
@@ -110,10 +113,14 @@ export function MenuCard({ item, onOrder, onViewImage, isNew, badgeLabel = "NEW"
    MAIN MENU COMPONENT
 ========================= */
 export default function Menu() {
+  const location = useLocation();
+  const requestedCategory = new URLSearchParams(location.search).get("category");
   const [dbMenus, setDbMenus] = useState([]);
   const [filteredMenus, setFilteredMenus] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedCategory, setSelectedCategory] = useState("Modern Dishes");
+  const [selectedCategory, setSelectedCategory] = useState(() => (
+    MENU_CATEGORIES.includes(requestedCategory) ? requestedCategory : "Modern Dishes"
+  ));
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [selectedImage, setSelectedImage] = useState(null);
@@ -123,6 +130,13 @@ export default function Menu() {
     handleAddToCart, handleRemoveFromCart, handleQuantityChange,
     totalAmount, checkoutStep, setCheckoutStep, customerDetails, setCustomerDetails,
   } = useCart();
+
+  useEffect(() => {
+    const category = new URLSearchParams(location.search).get("category");
+    setSelectedCategory(MENU_CATEGORIES.includes(category) ? category : "Modern Dishes");
+    setIsSearching(false);
+    setSearchQuery("");
+  }, [location.search]);
 
   // Helper: get effective category for display based on station
   const getEffectiveCategory = (item) => {
@@ -135,6 +149,8 @@ export default function Menu() {
       'fast foods': 'Modern Dishes',
       'local foods': 'Local Foods',
       'drinks & cocktails': 'Drinks & Cocktails',
+      'pastry': 'Pastries',
+      'pastries': 'Pastries',
     };
     return knownCategories[category.toLowerCase()] || category;
   };
@@ -177,6 +193,10 @@ export default function Menu() {
   // Check for search query on mount and when localStorage changes
   useEffect(() => {
     const checkForSearch = () => {
+      if (MENU_CATEGORIES.includes(new URLSearchParams(location.search).get("category"))) {
+        localStorage.removeItem("searchQuery");
+        return;
+      }
       const savedSearch = localStorage.getItem("searchQuery");
       if (savedSearch && savedSearch.trim()) {
         setSearchQuery(savedSearch);
@@ -187,7 +207,7 @@ export default function Menu() {
     checkForSearch();
     window.addEventListener("storage", checkForSearch);
     return () => window.removeEventListener("storage", checkForSearch);
-  }, []);
+  }, [location.search]);
 
   // Listen for custom search event from TopSection
   useEffect(() => {
@@ -235,8 +255,6 @@ export default function Menu() {
     setFilteredMenus(results);
   }, [dbMenus, selectedCategory, searchQuery, isSearching]);
 
-  const categories = ["Modern Dishes", "Local Foods", "Drinks & Cocktails"];
-
   const handleCategoryChange = (cat) => {
     setSelectedCategory(cat);
     setIsSearching(false);
@@ -267,7 +285,7 @@ export default function Menu() {
         <div className="flex-shrink-0 bg-[#f4f3ef]/95 backdrop-blur-xl border-b border-zinc-200 z-40">
           <div className="w-full flex justify-start sm:justify-center overflow-x-auto no-scrollbar">
             <div className="flex justify-start sm:justify-center gap-4 md:gap-8 lg:gap-16 px-4 md:px-6 py-3 md:py-4 min-w-max mx-0 sm:mx-auto">
-              {categories.map((cat) => (
+              {MENU_CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   onClick={() => handleCategoryChange(cat)}

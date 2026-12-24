@@ -108,7 +108,8 @@ function isBarInventoryItem(item) {
   return ['bar', 'barman'].includes(category) || ['bar', 'barman'].includes(station);
 }
 
-const CATEGORIES = ["Fast Foods", "Local Foods", "Drinks & Cocktails"];
+const CATEGORIES = ["Fast Foods", "Local Foods", "Drinks & Cocktails", "Pastries"];
+const isPastryCategory = category => ['pastry', 'pastries'].includes(String(category || '').trim().toLowerCase());
 
 // Station routing options
 const STATIONS = [
@@ -207,6 +208,12 @@ export default function Menus() {
     } else if (name === 'price') {
       const cleanValue = value.replace(/\D/g, '')
       setFormData(prev => ({ ...prev, [name]: cleanValue }))
+    } else if (name === 'category') {
+      setFormData(prev => ({
+        ...prev,
+        category: value,
+        ...(isPastryCategory(value) ? { station: 'Kitchen' } : {}),
+      }))
     } else {
       setFormData(prev => ({
         ...prev,
@@ -348,8 +355,8 @@ export default function Menus() {
       promotion_starts_at: dateTimeLocalValue(menu.promotion_starts_at),
       promotion_ends_at: dateTimeLocalValue(menu.promotion_ends_at),
       website_extra_fee: String(menu.website_extra_fee || 0),
-      category: menu.category,
-      station: menu.station,
+      category: isPastryCategory(menu.category) ? 'Pastries' : menu.category,
+      station: isPastryCategory(menu.category) ? 'Kitchen' : menu.station,
       shot_inventory_item_id: menu.shot_inventory_item_id || '',
       shot_volume_ml: menu.shot_volume_ml || '',
       shot_price: menu.shot_price || '',
@@ -546,16 +553,22 @@ export default function Menus() {
                           key={station.id}
                           type="button"
                           onClick={() => setFormData(prev => ({ ...prev, station: station.id }))}
+                          disabled={isPastryCategory(formData.category) && station.id !== 'Kitchen'}
                           className={`flex items-center justify-center gap-2 py-3 rounded-xl text-[10px] font-bold uppercase transition-all border ${
                             formData.station === station.id
                               ? 'bg-yellow-500 text-black border-yellow-500'
                               : 'bg-gray-100 text-gray-500 border-gray-200 hover:border-yellow-300 hover:bg-yellow-50'
-                          }`}
+                          } ${isPastryCategory(formData.category) && station.id !== 'Kitchen' ? 'cursor-not-allowed opacity-50' : ''}`}
                         >
                           {station.icon} {station.label}
                         </button>
                       ))}
                     </div>
+                    {isPastryCategory(formData.category) && (
+                      <p className="mt-2 text-xs text-gray-500">
+                        Pastries are sent to the kitchen after the cashier confirms the website order payment.
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
