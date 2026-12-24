@@ -272,7 +272,7 @@ function PwaInstallControls() {
   const isCustomer = !isStaff && isCustomerInstallRoute(pathname);
   const installContext = isStaff ? (isShishaStaff ? 'shisha' : 'staff') : isCustomer ? 'customer' : 'disabled';
   const isInstallEligible = isStaff || isCustomer;
-  const { canInstall, isIos, isStandalone, installApp } = usePwaInstall(isInstallEligible, installContext);
+  const { canInstall, isIos, isInstalled, installApp } = usePwaInstall(isInstallEligible, installContext);
 
   useEffect(() => {
     const refresh = () => refreshSession(value => value + 1);
@@ -323,7 +323,7 @@ function PwaInstallControls() {
 
   return (
     <>
-      {isInstallEligible && !isStandalone && (canInstall || installError) && (
+      {isInstallEligible && !isInstalled && (canInstall || installError) && (
         <div className="fixed bottom-20 right-4 z-[1200] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
           {installError && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 shadow-lg">{installError}</p>}
           {canInstall && <button
@@ -336,7 +336,7 @@ function PwaInstallControls() {
           </button>}
         </div>
       )}
-      {isInstallEligible && isIos && !isStandalone && !dismissedIosHint && (
+      {isInstallEligible && isIos && !isInstalled && !dismissedIosHint && (
         <div role="status" className="fixed bottom-20 right-4 z-[1200] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950 shadow-lg">
           <span>{isCustomer ? 'Tap Share → Add to Home Screen to install Kurax.' : isShishaStaff ? 'Tap Share → Add to Home Screen to add Kurax Shisha.' : 'Tap Share → Add to Home Screen.'}</span>
           <button type="button" aria-label="Dismiss install instructions" onClick={() => setDismissedIosHint(true)} className="text-lg leading-none text-amber-800">×</button>

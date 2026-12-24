@@ -5,6 +5,31 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+function getInstalledStorageKey(installContext: string) {
+  return `kurax:pwa-installed:${installContext}`;
+}
+
+function isInstallationRemembered(installContext: string) {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(getInstalledStorageKey(installContext)) === 'true';
+  } catch (error) {
+    console.warn('Could not read the PWA installation state.', error);
+    return false;
+  }
+}
+
+function rememberInstallation(installContext: string, installed: boolean) {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = getInstalledStorageKey(installContext);
+    if (installed) window.localStorage.setItem(key, 'true');
+    else window.localStorage.removeItem(key);
+  } catch (error) {
+    console.warn('Could not save the PWA installation state.', error);
+  }
+}
+
 function isBeforeInstallPromptEvent(event: Event): event is BeforeInstallPromptEvent {
   const candidate = event as Event & Partial<BeforeInstallPromptEvent>;
   return typeof candidate.prompt === 'function' && candidate.userChoice !== undefined;
@@ -29,20 +54,25 @@ function isIosSafari() {
 export function usePwaInstall(isEligible: boolean, installContext: string) {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState(isStandaloneMode);
+  const [isInstalled, setIsInstalled] = useState(
+    () => isStandaloneMode() || isInstallationRemembered(installContext)
+  );
   const [isIos, setIsIos] = useState(() => isIosSafari() && !isStandaloneMode());
 
   useEffect(() => {
     const displayMode = window.matchMedia('(display-mode: standalone)');
     const updateDisplayMode = () => {
       const standalone = isStandaloneMode();
+      if (standalone) rememberInstallation(installContext, true);
       setIsStandalone(standalone);
+      setIsInstalled(standalone || isInstallationRemembered(installContext));
       setIsIos(isIosSafari() && !standalone);
     };
 
     updateDisplayMode();
     displayMode.addEventListener('change', updateDisplayMode);
     return () => displayMode.removeEventListener('change', updateDisplayMode);
-  }, []);
+  }, [installContext]);
 
   useEffect(() => {
     setDeferredPrompt(null);
@@ -50,11 +80,16 @@ export function usePwaInstall(isEligible: boolean, installContext: string) {
 
     const handleBeforeInstallPrompt = (event: Event) => {
       event.preventDefault();
-      if (isBeforeInstallPromptEvent(event)) setDeferredPrompt(event);
+      if (!isBeforeInstallPromptEvent(event) || isStandaloneMode()) return;
+      rememberInstallation(installContext, false);
+      setIsInstalled(false);
+      setDeferredPrompt(event);
     };
     const handleAppInstalled = () => {
+      rememberInstallation(installContext, true);
       setDeferredPrompt(null);
       setIsStandalone(true);
+      setIsInstalled(true);
       setIsIos(false);
     };
 
@@ -71,16 +106,21 @@ export function usePwaInstall(isEligible: boolean, installContext: string) {
     const prompt = deferredPrompt;
     try {
       await prompt.prompt();
-      await prompt.userChoice;
+      const choice = await prompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        rememberInstallation(installContext, true);
+        setIsInstalled(true);
+      }
     } finally {
       setDeferredPrompt(current => current === prompt ? null : current);
     }
-  }, [deferredPrompt, isEligible]);
+  }, [deferredPrompt, installContext, isEligible]);
 
   return {
-    canInstall: isEligible && Boolean(deferredPrompt) && !isStandalone,
+    canInstall: isEligible && Boolean(deferredPrompt) && !isInstalled,
     isIos,
     isStandalone,
+    isInstalled,
     installApp,
   };
 }
