@@ -385,7 +385,7 @@ export default function StaffNotificationControl({ isShisha = false }) {
         type="button"
         onClick={enabled ? handleDisable : handleEnable}
         disabled={loading}
-        className={`pointer-events-auto flex h-11 items-center justify-center gap-2 border border-zinc-700 bg-zinc-950 px-3 text-white shadow-xl transition-colors hover:border-yellow-500 hover:text-yellow-400 disabled:cursor-not-allowed disabled:opacity-60 ${isShisha ? 'rounded-xl text-xs font-bold' : 'w-11 rounded-full'}`}
+        className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border border-zinc-700 bg-zinc-950 text-white shadow-xl transition-colors hover:border-yellow-500 hover:text-yellow-400 disabled:cursor-not-allowed disabled:opacity-60"
         aria-label={enabled
           ? `Disable ${isShisha ? 'Shisha ' : ''}notifications on this device`
           : `Enable ${isShisha ? 'Shisha ' : 'staff '}notifications`}
@@ -395,7 +395,6 @@ export default function StaffNotificationControl({ isShisha = false }) {
           : enabled
             ? <BellOff size={18} />
             : <Bell size={18} />}
-        {isShisha && (loading ? 'Registering…' : enabled ? 'Shisha notifications on' : 'Enable Shisha notifications')}
       </button>
     </div>
   );

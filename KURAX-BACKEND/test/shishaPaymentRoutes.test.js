@@ -1,0 +1,292 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { once } from 'node:events';
+
+process.env.DATABASE_URL = 'postgres://test:test@127.0.0.1:65432/shisha_payment_route_test';
+process.env.JWT_SECRET = 'shisha-payment-route-test-secret';
+const [{ default: pool }, { default: shishaRoutes }, { createSessionToken }, { default: notificationService }] = await Promise.all([
+  import('../db.js'),
+  import('../routes/shishaRoutes.js'),
+  import('../middleware/sessionTokens.js'),
+  import('../helpers/notificationService.js'),
+]);
+
+async function withServer(handler) {
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.businessDate = '2026-12-23';
+    next();
+  });
+  app.use('/api/shisha', shishaRoutes);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    await handler(`http://127.0.0.1:${address.port}`);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+function authToken(role, id) {
+  return createSessionToken({
+    id,
+    name: `Shisha ${role}`,
+    email: `${role.toLowerCase()}@kurax.test`,
+    role,
+    scope: 'shisha',
+  });
+}
+
+function mockAuth(actor) {
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    if (sql.includes('SELECT id, name, email, role FROM public.shisha_staff WHERE id = $1 AND is_active = true')) {
+      return { rows: [{ ...actor }] };
+    }
+    throw new Error(`Unexpected pool query: ${sql}`);
+  };
+  return () => { pool.query = originalQuery; };
+}
+
+test('Shisha waiter cannot submit a payment method in a payment request', async () => {
+  const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
+  const restoreAuth = mockAuth(actor);
+  const originalConnect = pool.connect;
+  let connected = false;
+  pool.connect = async () => {
+    connected = true;
+    throw new Error('Payment requests with a selected method must not reach the database.');
+  };
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/orders/7/payment-request`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ payment_method: 'CASH' }),
+      });
+
+      assert.equal(response.status, 400);
+      assert.match((await response.json()).error, /without choosing a method/i);
+      assert.equal(connected, false);
+    });
+  } finally {
+    pool.connect = originalConnect;
+    restoreAuth();
+  }
+});
+
+test('Shisha waiter can send a method-free payment request to the HOD', async () => {
+  const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
+  const restoreAuth = mockAuth(actor);
+  const originalConnect = pool.connect;
+  const originalNotify = notificationService.sendToRoles;
+  const calls = [];
+  pool.connect = async () => ({
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (sql.includes('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE')) {
+        return { rows: [{
+          id: 7,
+          shisha_waiter_id: actor.id,
+          order_status: 'SERVED',
+          amount_paid: 0,
+          outstanding_amount: 50000,
+        }] };
+      }
+      if (sql.includes('SELECT id FROM public.shisha_payment_requests')) return { rows: [] };
+      if (sql.includes('INSERT INTO public.shisha_payment_requests')) return { rows: [{ id: 18 }] };
+      return { rows: [] };
+    },
+    release() {},
+  });
+  notificationService.sendToRoles = async () => ({ sent: 1, failed: 0 });
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/orders/7/payment-request`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({}),
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 201);
+      assert.equal(result.status, 'PENDING');
+      assert.equal(result.requested_amount, 50000);
+      assert.ok(calls.some(call => call.sql.includes("VALUES ($1, $2, 'PENDING', $3, 'PENDING'")));
+    });
+  } finally {
+    pool.connect = originalConnect;
+    notificationService.sendToRoles = originalNotify;
+    restoreAuth();
+  }
+});
+
+test('Shisha HOD can confirm a payment split across methods', async () => {
+  const actor = { id: 50, name: 'Shisha HOD', email: 'hod@kurax.test', role: 'SHISHA_HOD' };
+  const restoreAuth = mockAuth(actor);
+  const originalConnect = pool.connect;
+  const calls = [];
+  let paidTotal = 0;
+  const paymentRequest = {
+    id: 12,
+    order_id: 7,
+    requested_by: 21,
+    payment_method: 'PENDING',
+    amount: 50000,
+    status: 'PENDING',
+  };
+  const order = {
+    id: 7,
+    order_status: 'SERVED',
+    payment_status: 'PENDING',
+    total_amount: 50000,
+    amount_paid: 0,
+    outstanding_amount: 50000,
+  };
+  pool.connect = async () => ({
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (sql.includes('SELECT * FROM public.shisha_payment_requests WHERE id=$1 FOR UPDATE')) {
+        return { rows: [{ ...paymentRequest }] };
+      }
+      if (sql.includes('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE')) {
+        return { rows: [{ ...order }] };
+      }
+      if (sql.includes('INSERT INTO public.shisha_payments')) {
+        paidTotal += Number(params[3]);
+        return { rows: [{
+          id: calls.length,
+          order_id: params[0],
+          payment_request_id: params[1],
+          payment_method: params[2],
+          amount: params[3],
+          transaction_id: params[4],
+        }] };
+      }
+      if (sql.includes('SELECT COALESCE(SUM(amount),0) AS total FROM public.shisha_payments')) {
+        return { rows: [{ total: paidTotal }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  });
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/payments/12/confirm`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          payment_lines: [
+            { method: 'CASH', amount: 20000 },
+            { method: 'MTN_MOBILE_MONEY', amount: 30000, transaction_id: '1234' },
+          ],
+        }),
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.equal(result.payment_method, 'SPLIT');
+      assert.equal(result.amount_received, 50000);
+      assert.equal(result.amount_paid, 50000);
+      assert.equal(result.outstanding_amount, 0);
+      assert.deepEqual(
+        calls.filter(call => call.sql.includes('INSERT INTO public.shisha_payments')).map(call => [call.params[2], Number(call.params[3])]),
+        [['CASH', 20000], ['MTN_MOBILE_MONEY', 30000]]
+      );
+      assert.ok(calls.some(call => call.sql.includes("SET payment_method=$1, amount=$2, status='CONFIRMED'")));
+    });
+  } finally {
+    pool.connect = originalConnect;
+    restoreAuth();
+  }
+});
+
+test('Shisha waiter performance is scoped to the waiter and active business date', async () => {
+  const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
+  const originalQuery = pool.query;
+  const calls = [];
+  pool.query = async (sql, params = []) => {
+    if (sql.includes('SELECT id, name, email, role FROM public.shisha_staff WHERE id = $1 AND is_active = true')) {
+      return { rows: [{ ...actor }] };
+    }
+    if (sql.includes('WITH daily_orders AS')) {
+      calls.push({ sql, params });
+      return { rows: [{
+        daily_order_count: '2',
+        daily_sales: '80000',
+        daily_outstanding: '10000',
+        daily_collected: '70000',
+        daily_credit_received: '5000',
+        monthly_order_count: '7',
+        monthly_sales: '250000',
+        monthly_outstanding: '15000',
+        monthly_collected: '235000',
+        monthly_credit_received: '12000',
+        outstanding_count: '1',
+        outstanding_amount: '3000',
+      }] };
+    }
+    throw new Error(`Unexpected pool query: ${sql}`);
+  };
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/performance`, {
+        headers: { Authorization: `Bearer ${authToken(actor.role, actor.id)}` },
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.deepEqual(calls[0].params, [actor.id, '2026-12-23', '2026-12-01']);
+      assert.match(calls[0].sql, /shisha_waiter_id = \$1/);
+      assert.match(calls[0].sql, /business_date BETWEEN \$3::date AND \$2::date/);
+      assert.equal(result.business_date, '2026-12-23');
+      assert.equal(result.daily.sales, 80000);
+      assert.equal(result.daily.collected, 70000);
+      assert.equal(result.monthly.sales, 250000);
+      assert.equal(result.credit.outstanding_amount, 3000);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('Shisha performance endpoint denies HOD access', async () => {
+  const actor = { id: 50, name: 'Shisha HOD', email: 'hod@kurax.test', role: 'SHISHA_HOD' };
+  const originalQuery = pool.query;
+  let performanceQueryCalled = false;
+  pool.query = async sql => {
+    if (sql.includes('SELECT id, name, email, role FROM public.shisha_staff WHERE id = $1 AND is_active = true')) {
+      return { rows: [{ ...actor }] };
+    }
+    if (sql.includes('WITH daily_orders AS')) performanceQueryCalled = true;
+    throw new Error(`Unexpected pool query: ${sql}`);
+  };
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/performance`, {
+        headers: { Authorization: `Bearer ${authToken(actor.role, actor.id)}` },
+      });
+      assert.equal(response.status, 403);
+      assert.equal(performanceQueryCalled, false);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+});

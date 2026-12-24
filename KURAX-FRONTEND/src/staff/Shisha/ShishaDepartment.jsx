@@ -3,15 +3,16 @@ import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import {
   ArrowLeft, ArrowRight, Ban, BellRing, Check, ChefHat, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, ShoppingCart, Trash2, X,
-  Download, Package, Plus, RefreshCw, Search, Users, Wallet,
+  Download, Package, Plus, RefreshCw, Search, TrendingUp, Users, Wallet,
 } from 'lucide-react';
 import API_URL from '../../config/api';
 import { downloadReportPdf } from '../reportExport';
 import ReceiptPrint from '../components/ReceiptPrint';
 import kuraxLogo from '../../customer/assets/images/logo.jpeg';
 import { EyeOpen, EyeClosed, EnvelopeIcon, LockIcon, ImageCarousel, UnderlineInput } from '../StaffLogin.jsx';
-import { partitionShishaOrders } from './shishaOrderFilters.js';
+import { getOpenStationItems, partitionShishaOrders, partitionShishaWaiterOrders } from './shishaOrderFilters.js';
 import { getShishaHomeUrl, getShishaTabFromPath, getShishaTabUrl } from './shishaNavigation.js';
+import { readShishaSession } from './shishaSession.js';
 import { useData } from '../../customer/components/context/DataContext';
 import { notifyStationOrder } from '../../utils/stationAlert';
 
@@ -22,19 +23,6 @@ const METHODS = [
   ['CASH', 'Cash'],
   ['CREDIT', 'Credit'],
 ];
-
-function readSession(requiredRole) {
-  try {
-    const shisha = JSON.parse(localStorage.getItem('kurax_shisha_session') || 'null');
-    if (shisha?.token) return { ...shisha, scope: 'shisha' };
-    if (requiredRole) return null;
-    const staff = JSON.parse(localStorage.getItem('kurax_user') || 'null');
-    if (staff?.token) return { ...staff, scope: 'restaurant' };
-  } catch {
-    return null;
-  }
-  return null;
-}
 
 async function request(path, token, options = {}) {
   const headers = { Authorization: `Bearer ${token}`, ...options.headers };
@@ -139,13 +127,14 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const { setCurrentUser, businessDate: activeBusinessDate } = useData();
   const reportBusinessDate = activeBusinessDate || todayInKampala();
   const reportBusinessDateRef = useRef(reportBusinessDate);
-  const [session, setSession] = useState(() => readSession(requiredRole));
+  const [session, setSession] = useState(readShishaSession);
   const [email, setEmail] = useState('');
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [touchedEmail, setTouchedEmail] = useState(false);
   const [touchedPin, setTouchedPin] = useState(false);
   const [orderQueueFilter, setOrderQueueFilter] = useState('incoming');
+  const [waiterOrderFilter, setWaiterOrderFilter] = useState('live');
   const [packages, setPackages] = useState([]);
   const [packageSearch, setPackageSearch] = useState('');
   const [isCartOpen, setIsCartOpen] = useState(false);
@@ -155,9 +144,11 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [tableSearch, setTableSearch] = useState('');
   const [staff, setStaff] = useState([]);
   const [paymentRequests, setPaymentRequests] = useState([]);
+  const [performance, setPerformance] = useState(null);
   const [receipt, setReceipt] = useState(null);
   const [voidRequests, setVoidRequests] = useState([]);
   const [report, setReport] = useState(null);
+  const reportRequestSequence = useRef(0);
   const [productionHistory, setProductionHistory] = useState({ records: [], totals: {} });
   const [productionMode, setProductionMode] = useState('today');
   const [productionFrom, setProductionFrom] = useState(todayInKampala);
@@ -169,7 +160,6 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [cart, setCart] = useState([]);
   const [table, setTable] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
-  const [paymentMethods, setPaymentMethods] = useState({});
   const [paymentInputs, setPaymentInputs] = useState({});
   const [packageForm, setPackageForm] = useState(null);
   const [staffForm, setStaffForm] = useState({ name: '', email: '', pin: '', role: 'SHISHA_WAITER' });
@@ -201,10 +191,10 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
 
   useEffect(() => {
-    const refreshSession = () => setSession(readSession(requiredRole));
+    const refreshSession = () => setSession(() => readShishaSession());
     window.addEventListener('kurax:staff-session-changed', refreshSession);
     return () => window.removeEventListener('kurax:staff-session-changed', refreshSession);
-  }, [requiredRole]);
+  }, []);
 
   useEffect(() => {
     if (!selectedPackageImage) return undefined;
@@ -236,21 +226,31 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const isChef = role === 'SHISHA_CHEF';
   const isDirector = role === 'DIRECTOR';
   const canReport = isHod || ['DIRECTOR', 'MANAGER', 'ACCOUNTANT'].includes(role);
+  const isSidebarNav = isHod || isWaiter;
   const searchedOrders = isHod
     ? orders.filter(order => String(order.table_id ?? '').toLowerCase().includes(tableSearch.trim().toLowerCase()))
     : orders;
   const orderGroups = partitionShishaOrders(searchedOrders);
-  const isSidebarNav = isHod || isWaiter;
-  const visibleOrders = isSidebarNav
-    ? orderQueueFilter === 'fully-paid' ? orderGroups.fullyPaid : orderGroups.incoming
-    : orders;
-  const emptyOrdersMessage = !isSidebarNav
-    ? 'No Shisha orders yet.'
-    : orderQueueFilter === 'fully-paid'
-      ? 'No fully paid Shisha orders.'
-      : tableSearch.trim()
-        ? `No Shisha orders found for table "${tableSearch.trim()}".`
-        : 'No incoming Shisha orders.';
+  const waiterOrderGroups = partitionShishaWaiterOrders(orders);
+  const visibleOrders = isWaiter
+    ? waiterOrderGroups[waiterOrderFilter]
+    : isHod
+      ? orderQueueFilter === 'fully-paid' ? orderGroups.fullyPaid : orderGroups.incoming
+      : orders;
+  const emptyOrdersMessage = isWaiter
+    ? {
+      live: 'No live Shisha orders.',
+      served: 'No served Shisha orders.',
+      paid: 'No paid Shisha orders.',
+      credit: 'No Shisha credit orders.',
+    }[waiterOrderFilter]
+    : isHod
+      ? orderQueueFilter === 'fully-paid'
+        ? 'No fully paid Shisha orders.'
+        : tableSearch.trim()
+          ? `No Shisha orders found for table "${tableSearch.trim()}".`
+          : 'No incoming Shisha orders.'
+      : 'No Shisha orders yet.';
   const emailError = touchedEmail && !email.trim()
     ? 'Email is required'
     : touchedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
@@ -264,7 +264,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const navItems = isHod
     ? [['station', 'Open station', ClipboardList], ['production', 'Production history', ChefHat], ['voids', 'Voids', Ban], ['packages', 'Packages', Package], ['payments', 'Payments', Wallet], ['team', 'Team', Users], ['reports', 'Reports', CircleDollarSign]]
     : isWaiter
-      ? [['take-order', 'Take order', Plus], ['my-orders', 'My orders', ClipboardList]]
+      ? [['take-order', 'Take order', Plus], ['my-orders', 'My orders', ClipboardList], ['performance-hub', 'Performance Hub', TrendingUp]]
       : isChef
       ? [['production', 'Production history', ClipboardList]]
         : canReport
@@ -333,7 +333,13 @@ export default function ShishaDepartment({ requiredRole = null }) {
     }
     if (canReport) {
       const query = new URLSearchParams({ from: reportFrom, to: reportTo });
-      requests.push(request(`/reports?${query}`, session.token).then(setReport));
+      const requestSequence = ++reportRequestSequence.current;
+      requests.push(request(`/reports?${query}`, session.token).then(data => {
+        if (requestSequence === reportRequestSequence.current) setReport(data);
+      }));
+    }
+    if (tab === 'performance-hub' && isWaiter) {
+      requests.push(request('/performance', session.token).then(setPerformance));
     }
     if (tab === 'production' && (isChef || isHod || canReport)) {
       const query = new URLSearchParams({ from: productionFrom, to: productionTo });
@@ -834,9 +840,59 @@ export default function ShishaDepartment({ requiredRole = null }) {
           </div>
         )}
 
+        {tab === 'performance-hub' && isWaiter && <PerformanceHubPanel performance={performance} />}
+
         {(tab === 'station' || tab === 'my-orders') && (isHod || isWaiter || isChef) && (
-          <section><div className="mb-4 flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-lg font-black">{isHod ? 'My Production' : isWaiter ? 'Your Shisha orders' : 'My assigned production'}</h2><p className="text-sm text-zinc-500">Updates automatically every 12 seconds.</p></div><div className="flex flex-wrap items-center gap-3">{isHod && <label className="relative block"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" /><input aria-label="Search tables" type="search" placeholder="Search table..." value={tableSearch} onChange={event => setTableSearch(event.target.value)} className="w-full rounded-lg border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm sm:w-48" /></label>}{isHod || isWaiter ? <div className="inline-flex rounded-full bg-zinc-100 p-1" role="group" aria-label="Filter Shisha orders">{[['incoming', 'Incoming', orderGroups.incoming.length], ['fully-paid', 'Fully Paid', orderGroups.fullyPaid.length]].map(([key, label, count]) => <button key={key} type="button" aria-pressed={orderQueueFilter === key} onClick={() => setOrderQueueFilter(key)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition ${orderQueueFilter === key ? 'bg-white text-zinc-950 shadow-sm' : 'text-zinc-500 hover:text-zinc-900'}`}>{label}<span className="text-[10px] opacity-70">{count}</span></button>)}</div> : <span className="rounded-full bg-zinc-200 px-3 py-1 text-xs font-bold">{visibleOrders.length} orders</span>}</div></div>
-            {visibleOrders.length ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{visibleOrders.map(order => <OrderCard key={order.id} order={order} role={role} staffId={session.id} paymentMethods={paymentMethods} setPaymentMethods={setPaymentMethods} token={session.token} runAction={runAction} refreshData={loadData} error={error} busy={busy} />)}</div> : <Empty text={emptyOrdersMessage} />}
+          <section>
+            {isWaiter && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-black">Your Shisha orders</h2>
+                <div className="inline-flex flex-wrap gap-1 rounded-full bg-zinc-100 p-1" role="group" aria-label="Shisha waiter order status">
+                  {[
+                    ['live', 'Live', waiterOrderGroups.live.length, 'bg-amber-400 text-zinc-950'],
+                    ['served', 'Served', waiterOrderGroups.served.length, 'bg-blue-600 text-white'],
+                    ['paid', 'Paid', waiterOrderGroups.paid.length, 'bg-emerald-600 text-white'],
+                    ['credit', 'Credit', waiterOrderGroups.credit.length, 'bg-purple-600 text-white'],
+                  ].map(([key, label, count, activeStyle]) => {
+                    const isActive = waiterOrderFilter === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => setWaiterOrderFilter(key)}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition ${isActive ? `${activeStyle} shadow-sm` : 'text-zinc-500 hover:text-zinc-900'}`}
+                      >
+                        {label}
+                        {count > 0 && <span className={`text-[10px] ${isActive ? 'opacity-80' : 'opacity-70'}`}>{count}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                {!isWaiter && <h2 className="text-lg font-black">{isHod ? 'My Production' : 'My assigned production'}</h2>}
+                <p className="text-sm text-zinc-500">Updates automatically every 12 seconds.</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                {isHod && <label className="relative block"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" /><input aria-label="Search tables" type="search" placeholder="Search table..." value={tableSearch} onChange={event => setTableSearch(event.target.value)} className="w-full rounded-lg border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm sm:w-48" /></label>}
+                {isHod ? (
+                  <div className="inline-flex rounded-full bg-zinc-100 p-1" role="group" aria-label="Filter Shisha orders">
+                    {[
+                      ['incoming', 'Incoming', orderGroups.incoming.length],
+                      ['fully-paid', 'Fully Paid', orderGroups.fullyPaid.length],
+                    ].map(([key, label, count]) => (
+                      <button key={key} type="button" aria-pressed={orderQueueFilter === key} onClick={() => setOrderQueueFilter(key)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition ${orderQueueFilter === key ? 'bg-white text-zinc-950 shadow-sm' : 'text-zinc-500 hover:text-zinc-900'}`}>
+                        {label}<span className="text-[10px] opacity-70">{count}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : <span className="rounded-full bg-zinc-200 px-3 py-1 text-xs font-bold">{visibleOrders.length} orders</span>}
+              </div>
+            </div>
+            {visibleOrders.length ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{visibleOrders.map(order => <OrderCard key={order.id} order={order} role={role} staffId={session.id} token={session.token} runAction={runAction} refreshData={loadData} busy={busy} />)}</div> : <Empty text={emptyOrdersMessage} />}
           </section>
         )}
 
@@ -1092,51 +1148,26 @@ function Empty({ text }) {
   return <div className="rounded-xl border border-dashed border-zinc-300 bg-white/60 px-5 py-14 text-center text-sm font-medium text-zinc-500">{text}</div>;
 }
 
-function OrderCard({ order, role, staffId, paymentMethods, setPaymentMethods, token, runAction, refreshData, error, busy }) {
+function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }) {
   const [history, setHistory] = useState(null);
-  const [voidInputs, setVoidInputs] = useState({});
-  const [creditModalOpen, setCreditModalOpen] = useState(false);
-  const [creditDetails, setCreditDetails] = useState({ name: '', phone: '', expectedPaymentDate: '' });
+  const [voidReasons, setVoidReasons] = useState({});
   const [claimPin, setClaimPin] = useState('');
   const [claimingItemId, setClaimingItemId] = useState(null);
   const [orderClaimPin, setOrderClaimPin] = useState('');
   const doPost = (endpoint, body, message) => runAction(() => request(endpoint, token, { method: 'POST', body }), message);
-  const submitCreditRequest = async event => {
-    event.preventDefault();
-    const saved = await doPost(`/orders/${order.id}/payment-request`, {
-      payment_method: 'CREDIT',
-      client_name: creditDetails.name.trim(),
-      client_phone: creditDetails.phone.trim(),
-      expected_payment_date: creditDetails.expectedPaymentDate || null,
-    }, result => result.notification_sent
-      ? 'Credit details saved; the Shisha HOD was notified.'
-      : result.notification_no_recipients
-        ? 'Credit details saved, but no Shisha HOD device is registered with notifications enabled.'
-        : 'Credit details saved, but the Shisha HOD push could not be delivered.');
-    if (saved) {
-      setCreditModalOpen(false);
-      setCreditDetails({ name: '', phone: '', expectedPaymentDate: '' });
-      setPaymentMethods(current => ({ ...current, [order.id]: '' }));
-    }
-  };
-  const requestPayment = () => {
-    if (paymentMethods[order.id] === 'CREDIT') {
-      setCreditModalOpen(true);
-      return;
-    }
-    return doPost(`/orders/${order.id}/payment-request`, { payment_method: paymentMethods[order.id] }, result => result.notification_sent
-      ? 'Payment request sent; the Shisha HOD was notified.'
-      : result.notification_no_recipients
-        ? 'Payment request saved, but no Shisha HOD device is registered with notifications enabled.'
-        : 'Payment request saved, but the Shisha HOD push could not be delivered.');
-  };
+  const requestPayment = () => doPost(`/orders/${order.id}/payment-request`, {}, result => result.notification_sent
+    ? 'Payment request sent to the Shisha HOD.'
+    : result.notification_no_recipients
+      ? 'Payment request saved, but no Shisha HOD device is registered with notifications enabled.'
+      : 'Payment request saved, but the Shisha HOD push could not be delivered.');
   const claimOrder = async event => {
     event.preventDefault();
     const claimed = await doPost(`/orders/${order.id}/claim`, { pin: orderClaimPin }, 'PIN verified. Order claimed.');
     if (claimed) setOrderClaimPin('');
   };
   const hasAnyClaimedWork = (order.items || []).some(item => item.production_staff_id);
-  const itemsAwaitingNotification = (order.items || []).filter(item => {
+  const openStationItems = getOpenStationItems(order);
+  const itemsAwaitingNotification = openStationItems.filter(item => {
     const status = String(item.production_status || '').toLowerCase();
     const notificationStatus = String(item.notification_status || '').toLowerCase();
     return Boolean(item.production_work_id)
@@ -1188,6 +1219,7 @@ function OrderCard({ order, role, staffId, paymentMethods, setPaymentMethods, to
     }
     return notifiedCount;
   }, count => `Waiter notified for all ${count} Shisha items.`);
+  const displayedItems = role === 'SHISHA_HOD' ? openStationItems : (order.items || []);
   const total = money(order.total_amount);
   return (
     <article className="rounded-xl border border-zinc-200 bg-white p-5">
@@ -1203,11 +1235,11 @@ function OrderCard({ order, role, staffId, paymentMethods, setPaymentMethods, to
             </Button>
           </div>
         )}
-        {(order.items || []).map((item, index) => {
+        {displayedItems.map((item, index) => {
         const approvedQuantity = Number(item.approved_void_quantity || 0);
         const pendingQuantity = Number(item.pending_void_quantity || 0);
         const availableQuantity = Number(item.quantity) - approvedQuantity - pendingQuantity;
-        const input = voidInputs[item.id] || { quantity: '1', reason: '' };
+        const reason = voidReasons[item.id] || '';
         return <div key={item.id || index} className="border-b border-zinc-100 pb-3 last:border-0 last:pb-0">
           <div className="flex justify-between gap-3 text-sm"><span>{item.quantity} × {item.name}</span><span className="font-semibold">{money(item.line_total)}</span></div>
           {item.production_status && <p className="mt-1 text-xs text-zinc-500">
@@ -1247,17 +1279,17 @@ function OrderCard({ order, role, staffId, paymentMethods, setPaymentMethods, to
             event.preventDefault();
             doPost(`/orders/${order.id}/void-requests`, {
               item_id: item.id,
-              quantity: Number(input.quantity),
-              reason: input.reason,
+              quantity: availableQuantity,
+              reason,
             }, result => result.notification_sent
               ? 'Void request sent to the Shisha HOD.'
               : result.notification_no_recipients
                 ? 'Void request saved, but no Shisha HOD device is registered with notifications enabled.'
                 : 'Void request saved, but the Shisha HOD push could not be delivered.');
-          }} className="mt-2 grid gap-2 sm:grid-cols-[90px_1fr_auto]">
-            <input aria-label={`Void quantity for ${item.name}`} type="number" min="1" max={availableQuantity} step="1" required value={input.quantity} onChange={event => setVoidInputs(current => ({ ...current, [item.id]: { ...input, quantity: event.target.value } }))} className="w-full rounded-md border border-zinc-200 px-2 py-1.5 text-xs" />
-            <input aria-label={`Void reason for ${item.name}`} required maxLength="500" value={input.reason} onChange={event => setVoidInputs(current => ({ ...current, [item.id]: { ...input, reason: event.target.value } }))} placeholder="Reason for void" className="min-w-0 rounded-md border border-zinc-200 px-2 py-1.5 text-xs" />
+          }} className="mt-2 grid gap-2 sm:grid-cols-[1fr_auto]">
+            <input aria-label={`Void reason for ${item.name}`} required maxLength="500" value={reason} onChange={event => setVoidReasons(current => ({ ...current, [item.id]: event.target.value }))} placeholder="Reason for void" className="min-w-0 rounded-md border border-zinc-200 px-2 py-1.5 text-xs" />
             <Button type="submit" disabled={busy}><Ban size={14} /> Request void</Button>
+            <p className="text-[10px] text-zinc-500 sm:col-span-2">Request applies to all {availableQuantity} remaining {availableQuantity === 1 ? 'unit' : 'units'}.</p>
           </form>}
         </div>;
       })}
@@ -1267,37 +1299,12 @@ function OrderCard({ order, role, staffId, paymentMethods, setPaymentMethods, to
         {role === 'SHISHA_CHEF' && ((order.order_status === 'PENDING' && !order.assigned_chef_id && !hasAnyClaimedWork) || (order.order_status === 'ASSIGNED' && Number(order.assigned_chef_id) === Number(staffId))) && <form onSubmit={claimOrder} className="flex flex-wrap items-center gap-2"><input aria-label={`Mixer PIN to claim order ${order.reference || order.id}`} type="password" inputMode="numeric" pattern="[0-9]{4,8}" minLength={4} maxLength={8} required value={orderClaimPin} onChange={event => setOrderClaimPin(event.target.value.replace(/\D/g, ''))} placeholder="Mixer PIN" disabled={busy} className="w-32 rounded-lg border border-zinc-200 px-3 py-2 text-sm tracking-widest disabled:opacity-50" /><Button type="submit" tone="accent" disabled={busy}>Verify PIN</Button></form>}
         {role === 'SHISHA_CHEF' && ['ASSIGNED', 'PREPARING'].includes(order.order_status) && Number(order.assigned_chef_id) === Number(staffId) && <Button tone="accent" disabled={busy} onClick={() => doPost(`/orders/${order.id}/ready`, {}, result => result.notification_sent ? 'Shisha waiter notified; order marked ready.' : 'Order marked ready, but the waiter push was not delivered. Check that their device notifications are enabled.')}>Notify Shisha waiter</Button>}
         {role === 'SHISHA_WAITER' && order.order_status === 'READY' && <Button tone="accent" disabled={busy} onClick={() => doPost(`/orders/${order.id}/serve`, {}, 'Order marked served.')}>Serve <Check size={15} /></Button>}
-        {role === 'SHISHA_WAITER' && order.has_credit_request && Number(order.outstanding_amount) > 0 && <span className="self-center text-xs font-semibold text-amber-800">Credit details saved; the HOD can record payments.</span>}
-        {role === 'SHISHA_WAITER' && !order.has_credit_request && ['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING'].includes(order.order_status) && Number(order.outstanding_amount) > 0 && <><select aria-label="Payment method" value={paymentMethods[order.id] || ''} onChange={event => {
-          const method = event.target.value;
-          setPaymentMethods(current => ({ ...current, [order.id]: method }));
-          if (method === 'CREDIT') {
-            setCreditDetails({ name: '', phone: '', expectedPaymentDate: '' });
-            setCreditModalOpen(true);
-          }
-        }} className="rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm"><option value="">Payment method</option>{METHODS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><Button disabled={busy || !paymentMethods[order.id]} onClick={requestPayment}>{paymentMethods[order.id] === 'CREDIT' ? 'Enter credit details' : 'Request payment'}</Button></>}
+        {role === 'SHISHA_WAITER' && order.has_credit_request && Number(order.outstanding_amount) > 0 && <span className="self-center text-xs font-semibold text-amber-800">Credit details are with the Shisha HOD for settlement.</span>}
+        {role === 'SHISHA_WAITER' && order.has_pending_payment_request && <span className="self-center text-xs font-semibold text-amber-800">Payment request sent to the Shisha HOD.</span>}
+        {role === 'SHISHA_WAITER' && !order.has_credit_request && !order.has_pending_payment_request && ['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING'].includes(order.order_status) && Number(order.outstanding_amount) > 0 && <Button disabled={busy} onClick={requestPayment}>Send payment request to HOD</Button>}
         <button onClick={async () => { try { setHistory(await request(`/orders/${order.id}/history`, token)); } catch { setHistory([]); } }} className="px-2 text-xs font-bold text-zinc-500 underline">History</button>
       </div>
       {history && <div className="mt-4 border-t border-zinc-100 pt-3">{history.map(item => <p key={item.id} className="py-1 text-xs text-zinc-500"><strong className="text-zinc-800">{item.to_status.replaceAll('_', ' ')}</strong> · {item.actor_name} · {new Date(item.created_at).toLocaleString()}{item.notes ? ` · ${item.notes}` : ''}</p>)}</div>}
-      {creditModalOpen && <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/60 p-4" role="presentation">
-        <form onSubmit={submitCreditRequest} className="w-full max-w-md rounded-xl bg-white p-5 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby={`credit-title-${order.id}`}>
-          <h2 id={`credit-title-${order.id}`} className="text-lg font-black">Client credit details</h2>
-          <p className="mt-1 text-sm text-zinc-500">{order.reference || `SH-${String(order.id).padStart(4, '0')}`} · outstanding {money(order.outstanding_amount)}</p>
-          {error && <p className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800" role="alert">{error}</p>}
-          <div className="mt-4 grid gap-3">
-            <Field label="Client full name" value={creditDetails.name} onChange={event => setCreditDetails(current => ({ ...current, name: event.target.value }))} maxLength={120} required />
-            <Field label="Client phone number" type="tel" value={creditDetails.phone} onChange={event => setCreditDetails(current => ({ ...current, phone: event.target.value }))} maxLength={40} required />
-            <Field label="Expected payment date (optional)" type="date" value={creditDetails.expectedPaymentDate} onChange={event => setCreditDetails(current => ({ ...current, expectedPaymentDate: event.target.value }))} />
-          </div>
-          <div className="mt-5 flex justify-end gap-2">
-            <Button type="button" tone="quiet" disabled={busy} onClick={() => {
-              setCreditModalOpen(false);
-              setPaymentMethods(current => ({ ...current, [order.id]: '' }));
-            }}>Cancel</Button>
-            <Button type="submit" tone="accent" disabled={busy}>Save credit details</Button>
-          </div>
-        </form>
-      </div>}
     </article>
   );
 }
@@ -1330,55 +1337,156 @@ function VoidRequestsPanel({ requests, token, runAction, busy }) {
 
 function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, busy, confirmedBy, setReceipt }) {
   return (
-    <section><div className="mb-4"><h2 className="text-lg font-black">Payment requests</h2><p className="text-sm text-zinc-500">Confirm receipts here. Credit balances remain open until recorded payments settle them.</p></div>
+    <section><div className="mb-4"><h2 className="text-lg font-black">Payment requests</h2><p className="text-sm text-zinc-500">Shisha waiters send payment requests only. Select the method, record any split, and enter credit details here.</p></div>
       {requests.length ? <div className="grid gap-3">{requests.map(item => {
         const isCredit = item.payment_method === 'CREDIT' || item.status === 'OUTSTANDING';
         const pending = item.status === 'PENDING';
-        const input = inputs[item.id] || { amount: isCredit ? item.outstanding_amount : item.amount, transaction_id: '', notes: '', method: 'CASH' };
-        const transactionRequired = ['MTN_MOBILE_MONEY', 'AIRTEL_MONEY', 'CARD']
-          .includes(isCredit ? input.method : item.payment_method);
-        const update = patch => setInputs(current => ({ ...current, [item.id]: { ...input, ...patch } }));
-        const settle = async () => {
-          if (transactionRequired && !input.transaction_id.trim()) {
-            throw new Error('Transaction/reference ID is required for mobile money and card payments.');
+        const due = Number(item.outstanding_amount ?? item.amount);
+        const initialMethod = isCredit
+          ? 'CASH'
+          : ['CASH', 'CARD', 'MTN_MOBILE_MONEY', 'AIRTEL_MONEY'].includes(item.payment_method)
+            ? item.payment_method
+            : '';
+        const input = inputs[item.id] || {
+          payment_lines: [{ method: initialMethod, amount: String(isCredit ? due : item.amount), transaction_id: '' }],
+          credit_name: '',
+          credit_phone: '',
+          expected_payment_date: '',
+        };
+        const lines = input.payment_lines || [];
+        const creditLine = pending ? lines.find(line => line.method === 'CREDIT') : null;
+        const dueCents = Math.round(due * 100);
+        const totalCents = lines.reduce((total, line) => (
+          total + Math.round((Number(line.amount) || 0) * 100)
+        ), 0);
+        const usedMethods = lines.map(line => line.method).filter(Boolean);
+        const uniqueMethods = new Set(usedMethods).size === usedMethods.length;
+        const validLines = lines.length > 0
+          && lines.length <= 4
+          && uniqueMethods
+          && lines.every(line => {
+            const amountCents = Math.round(Number(line.amount) * 100);
+            return (pending ? METHODS.some(([method]) => method === line.method) : METHODS.some(([method]) => method === line.method && method !== 'CREDIT'))
+              && Number.isSafeInteger(amountCents)
+              && amountCents > 0
+              && (!['MTN_MOBILE_MONEY', 'AIRTEL_MONEY'].includes(line.method) || /^\d{4}$/.test(String(line.transaction_id || '').trim()));
+          })
+          && totalCents <= dueCents
+          && ((lines.length === 1 && !creditLine) || totalCents === dueCents)
+          && (!creditLine || (
+            input.credit_name.trim()
+            && input.credit_phone.trim()
+            && input.credit_name.trim().length <= 120
+            && input.credit_phone.trim().length <= 40
+          ));
+        const update = patch => setInputs(current => ({
+          ...current,
+          [item.id]: { ...input, ...patch },
+        }));
+        const updateLine = (index, patch) => update({
+          payment_lines: lines.map((line, lineIndex) => lineIndex === index ? { ...line, ...patch } : line),
+        });
+        const addLine = () => {
+          if (lines.length < 4) {
+            update({ payment_lines: [...lines, { method: '', amount: '', transaction_id: '' }] });
           }
+        };
+        const removeLine = index => update({
+          payment_lines: lines.filter((_, lineIndex) => lineIndex !== index),
+        });
+        const settle = async () => {
+          const paymentLines = lines.map(line => ({
+            method: line.method,
+            amount: Number(line.amount),
+            transaction_id: String(line.transaction_id || '').trim() || null,
+          }));
           const result = await request(isCredit ? `/orders/${item.order_id}/payments` : `/payments/${item.id}/confirm`, token, {
-            method: 'POST', body: isCredit
-              ? { amount: input.amount, payment_method: input.method, transaction_id: input.transaction_id, notes: input.notes }
-              : { amount: input.amount, transaction_id: input.transaction_id, notes: input.notes },
+            method: 'POST',
+            body: isCredit
+              ? { payment_lines: paymentLines }
+              : {
+                payment_lines: paymentLines,
+                credit_info: creditLine ? {
+                  client_name: input.credit_name.trim(),
+                  client_phone: input.credit_phone.trim(),
+                  expected_payment_date: input.expected_payment_date || null,
+                } : undefined,
+              },
           });
           const order = orders.find(candidate => Number(candidate.id) === Number(item.shisha_order_id));
-          setReceipt({
-            reference: item.reference,
-            date: new Date().toISOString(),
-            table: item.table_id,
-            staff: item.waiter_name,
-            items: (order?.items || []).map(line => ({
-              name: line.name,
-              quantity: line.quantity,
-              total: line.line_total,
-            })),
-            total: item.total_amount,
-            amountReceived: result.payment?.amount ?? input.amount,
-            amountPaid: result.amount_paid,
-            balance: result.outstanding_amount,
-            paymentMethod: isCredit ? input.method : item.payment_method,
-            transactionId: input.transaction_id,
-            confirmedBy,
-          });
-          if (isCredit) {
-            setInputs(current => ({
-              ...current,
-              [item.id]: {
-                ...input,
-                amount: result.outstanding_amount > 0 ? String(result.outstanding_amount) : '',
-              },
-            }));
+          if (Number(result.amount_received) > 0) {
+            setReceipt({
+              reference: item.reference,
+              date: new Date().toISOString(),
+              table: item.table_id,
+              staff: item.waiter_name,
+              items: (order?.items || []).map(line => ({
+                name: line.name,
+                quantity: line.quantity,
+                total: line.line_total,
+              })),
+              total: item.total_amount,
+              amountReceived: result.amount_received,
+              amountPaid: result.amount_paid,
+              balance: result.outstanding_amount,
+              paymentMethod: result.payment_method,
+              transactionId: paymentLines.map(line => line.transaction_id).filter(Boolean).join(', '),
+              confirmedBy,
+            });
           }
+          setInputs(current => {
+            const next = { ...current };
+            delete next[item.id];
+            return next;
+          });
           return result;
         };
-        return <article key={item.id} className="grid gap-4 rounded-xl border border-zinc-200 bg-white p-4 lg:grid-cols-[1fr_1.2fr] lg:items-center"><div><div className="flex flex-wrap items-center gap-2"><p className="font-black">{item.reference} · Table {item.table_id}</p><span className={`rounded-full px-2 py-1 text-[10px] font-black uppercase ${pending ? 'bg-amber-100 text-amber-900' : isCredit ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}`}>{item.status}</span></div><p className="mt-1 text-sm text-zinc-500">{item.waiter_name} · {item.payment_method.replaceAll('_', ' ')} · Requested {money(item.amount)}</p>{isCredit && <p className="mt-1 text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}{isCredit && item.expected_payment_date && <p className="mt-1 text-xs text-zinc-500">Expected payment: {item.expected_payment_date}</p>}<p className="mt-1 text-xs text-zinc-500">Paid {money(item.amount_paid)} · Outstanding {money(item.outstanding_amount)}</p></div>
-          {(pending || (isCredit && Number(item.outstanding_amount) > 0)) && <div className="grid gap-2 sm:grid-cols-2"><Field label={isCredit ? 'Payment amount' : 'Amount received'} type="number" min="0.01" max={item.outstanding_amount} step="0.01" value={input.amount} onChange={event => update({ amount: event.target.value })} /><label className="grid gap-1.5 text-xs font-semibold text-zinc-600">{isCredit ? 'Method received' : 'Transaction / reference ID'}{isCredit ? <select value={input.method} onChange={event => update({ method: event.target.value })} className="rounded-lg border border-zinc-200 bg-white px-3 py-2.5 text-sm">{METHODS.filter(([method]) => method !== 'CREDIT').map(([method, label]) => <option key={method} value={method}>{label}</option>)}</select> : <input value={input.transaction_id} onChange={event => update({ transaction_id: event.target.value })} required={transactionRequired} aria-required={transactionRequired} placeholder={transactionRequired ? 'Required' : 'Optional'} className="rounded-lg border border-zinc-200 px-3 py-2.5 text-sm" />}</label>{isCredit && ['MTN_MOBILE_MONEY', 'AIRTEL_MONEY', 'CARD'].includes(input.method) && <Field label="Transaction / reference ID" value={input.transaction_id} onChange={event => update({ transaction_id: event.target.value })} required />}<Field label="Confirmation note" value={input.notes} onChange={event => update({ notes: event.target.value })} /><div className="flex items-end"><Button tone="accent" disabled={busy || (transactionRequired && !input.transaction_id.trim())} onClick={() => runAction(settle, isCredit ? 'Credit settlement recorded.' : 'Payment confirmed.')}>{isCredit ? 'Record payment' : 'Confirm payment'}</Button></div></div>}
+        return <article key={item.id} className="grid gap-4 rounded-xl border border-zinc-200 bg-white p-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2"><p className="font-black">{item.reference} · Table {item.table_id}</p><span className={`rounded-full px-2 py-1 text-[10px] font-black uppercase ${pending ? 'bg-amber-100 text-amber-900' : isCredit ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}`}>{item.status}</span></div>
+            <p className="mt-1 text-sm text-zinc-500">{item.waiter_name} · {pending && item.payment_method === 'PENDING' ? 'Method to be entered by HOD' : item.payment_method.replaceAll('_', ' ')} · Requested {money(item.amount)}</p>
+            {isCredit && <p className="mt-1 text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}
+            {isCredit && item.expected_payment_date && <p className="mt-1 text-xs text-zinc-500">Expected payment: {item.expected_payment_date}</p>}
+            <p className="mt-1 text-xs text-zinc-500">Paid {money(item.amount_paid)} · Outstanding {money(item.outstanding_amount)}</p>
+          </div>
+          {(pending || (isCredit && Number(item.outstanding_amount) > 0)) && <div className="space-y-3">
+            {lines.map((line, index) => {
+              const methodsUsedElsewhere = new Set(lines.filter((_, lineIndex) => lineIndex !== index).map(other => other.method));
+              const availableMethods = METHODS.filter(([method]) => (
+                (!isCredit || method !== 'CREDIT')
+                && (!methodsUsedElsewhere.has(method) || method === line.method)
+              ));
+              const needsTransactionId = ['MTN_MOBILE_MONEY', 'AIRTEL_MONEY'].includes(line.method);
+              return <div key={`${item.id}-payment-${index}`} className="grid gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 sm:grid-cols-[1fr_1fr_auto]">
+                <label className="grid gap-1.5 text-xs font-semibold text-zinc-600">Method
+                  <select value={line.method} onChange={event => updateLine(index, { method: event.target.value, transaction_id: '' })} className="rounded-lg border border-zinc-200 bg-white px-3 py-2.5 text-sm">
+                    <option value="">Select method</option>
+                    {availableMethods.map(([method, label]) => <option key={method} value={method}>{label}</option>)}
+                  </select>
+                </label>
+                <Field label="Amount (UGX)" type="number" min="0.01" max={due} step="0.01" value={line.amount} onChange={event => updateLine(index, { amount: event.target.value })} />
+                {lines.length > 1 && <button type="button" onClick={() => removeLine(index)} aria-label="Remove payment line" className="self-end rounded-lg border border-red-200 p-2 text-red-700"><Trash2 size={16} /></button>}
+                {needsTransactionId && <Field label="Last 4 digits of transaction ID" inputMode="numeric" maxLength={4} pattern="[0-9]{4}" placeholder="4 digits" value={line.transaction_id} onChange={event => updateLine(index, { transaction_id: event.target.value.replace(/\D/g, '').slice(0, 4) })} required />}
+              </div>;
+            })}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Button tone="quiet" disabled={busy || lines.length >= 4} onClick={addLine}><Plus size={15} /> Add payment method</Button>
+              <p className={`text-xs font-bold ${totalCents === dueCents ? 'text-emerald-700' : totalCents > dueCents ? 'text-rose-700' : 'text-amber-800'}`}>
+                Allocated {money(totalCents / 100)} of {money(due)}
+              </p>
+            </div>
+            {creditLine && <div className="grid gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 sm:grid-cols-2">
+              <Field label="Client full name" value={input.credit_name} maxLength={120} onChange={event => update({ credit_name: event.target.value })} required />
+              <Field label="Client phone number" type="tel" value={input.credit_phone} maxLength={40} onChange={event => update({ credit_phone: event.target.value })} required />
+              <Field label="Expected payment date (optional)" type="date" value={input.expected_payment_date} onChange={event => update({ expected_payment_date: event.target.value })} />
+            </div>}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-zinc-500">{isCredit ? 'Record received payment against this credit balance.' : creditLine ? 'The credit line is assigned to the remaining balance.' : lines.length > 1 ? 'Split amounts must match the full outstanding balance.' : 'A single method can record a partial payment.'}</p>
+              <Button tone="accent" disabled={busy || !validLines} onClick={() => runAction(settle, creditLine ? 'Payment and credit allocation recorded.' : isCredit ? 'Credit settlement recorded.' : 'Payment confirmed.')}>
+                {creditLine ? 'Record payment split' : isCredit ? 'Record payment' : 'Confirm payment'}
+              </Button>
+            </div>
+          </div>}
         </article>;
       })}</div> : <Empty text="No payment requests to review." />}
     </section>
@@ -1399,7 +1507,7 @@ function ReportsPanel({ report, mode, setMode, from, to, setFrom, setTo, reportM
     ['Fully settled', summary.fully_settled_orders, Check],
   ];
   return (
-    <section><div className="mb-5 flex flex-col justify-between gap-4 lg:flex-row lg:items-end"><div><h2 className="text-lg font-black">Shisha sales & finance</h2><p className="text-sm text-zinc-500">Shisha department totals only; restaurant cashier data is not included.</p></div><div className="flex flex-wrap gap-2">{[['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['specific-month', 'Select month'], ['custom', 'Custom']].map(([value, label]) => <button key={value} onClick={() => setMode(value)} className={`rounded-lg px-3 py-2 text-xs font-bold ${mode === value ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-600'}`}>{label}</button>)}<button type="button" onClick={onDownload} disabled={!report || report.from !== from || report.to !== to} className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"><Download size={15} /> Download PDF</button></div></div>
+    <section><div className="mb-5 flex flex-col justify-between gap-4 lg:flex-row lg:items-end"><div><h2 className="text-lg font-black">Shisha sales & finance</h2><p className="text-sm text-zinc-500">Shisha department totals only; restaurant cashier data is not included.</p><p className="mt-1 text-xs font-semibold text-zinc-500">Report period: {report?.from || from} to {report?.to || to}</p></div><div className="flex flex-wrap gap-2">{[['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['specific-month', 'Select month'], ['custom', 'Custom']].map(([value, label]) => <button key={value} onClick={() => setMode(value)} className={`rounded-lg px-3 py-2 text-xs font-bold ${mode === value ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-600'}`}>{label}</button>)}<button type="button" onClick={onDownload} disabled={!report || report.from !== from || report.to !== to} className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"><Download size={15} /> Download PDF</button></div></div>
       {mode === 'specific-month' && <div className="mb-4 max-w-xs"><Field label="Report month" type="month" value={reportMonth} onChange={event => setReportMonth(event.target.value)} /></div>}
       {mode === 'custom' && <div className="mb-4 flex flex-wrap gap-3"><Field label="From" type="date" value={from} onChange={event => setFrom(event.target.value)} /><Field label="To" type="date" value={to} onChange={event => setTo(event.target.value)} /></div>}
       <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{stats.map(([label, value, Icon]) => <article key={label} className="rounded-xl border border-zinc-200 bg-white p-4"><div className="flex items-center justify-between"><span className="text-xs font-bold uppercase tracking-wider text-zinc-500">{label}</span><Icon size={16} className="text-amber-700" /></div><p className="mt-3 text-2xl font-black">{value ?? 0}</p></article>)}</div>
@@ -1409,5 +1517,60 @@ function ReportsPanel({ report, mode, setMode, from, to, setFrom, setTo, reportM
         <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white xl:col-span-2"><div className="border-b border-zinc-100 px-4 py-4"><h3 className="font-black">Credit payments received</h3><p className="text-xs text-zinc-500">Each full or partial credit payment is listed by its receipt date.</p></div><table className="w-full min-w-[760px] text-left text-sm"><thead className="bg-zinc-50 text-xs font-bold text-zinc-500">        <tr>{['Date', 'Order', 'Client', 'Phone', 'Waiter', 'Method', 'Amount', 'Reference'].map(label => <th key={label} className="px-4 py-3">{label}</th>)}</tr></thead><tbody>{(report?.credit_payments || []).map(payment => <tr key={payment.payment_id} className="border-t border-zinc-100"><td className="px-4 py-3">{new Date(payment.confirmed_at).toLocaleString()}</td><td className="px-4 py-3 font-semibold">{payment.reference}</td><td className="px-4 py-3">{payment.client_name || '-'}</td><td className="px-4 py-3">{payment.client_phone || '-'}</td><td className="px-4 py-3">{payment.waiter_name || '-'}</td><td className="px-4 py-3">{payment.payment_method.replaceAll('_', ' ')}</td><td className="px-4 py-3 font-semibold">{money(payment.amount)}</td><td className="px-4 py-3">{payment.transaction_id || '-'}</td></tr>)}{!report?.credit_payments?.length && <tr><td colSpan={8} className="px-4 py-8 text-center text-sm text-zinc-400">No credit payments in this date range.</td></tr>}</tbody></table></div>
       </div>
     </section>
+  );
+}
+
+function PerformanceHubPanel({ performance }) {
+  const daily = performance?.daily || {};
+  const monthly = performance?.monthly || {};
+  const credit = performance?.credit || {};
+  const periods = [
+    { title: 'Today', date: performance?.business_date, totals: daily },
+    { title: 'Month to date', date: performance?.month_start && performance?.business_date ? `${performance.month_start} to ${performance.business_date}` : null, totals: monthly },
+  ];
+
+  return (
+    <section className="space-y-5">
+      <div>
+        <h2 className="text-lg font-black">Performance Hub</h2>
+        <p className="text-sm text-zinc-500">Your Shisha sales and payments, based on the active business day.</p>
+      </div>
+      <div className="grid gap-5 xl:grid-cols-2">
+        {periods.map(({ title, date, totals }) => (
+          <article key={title} className="rounded-xl border border-zinc-200 bg-white p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <h3 className="font-black">{title}</h3>
+              <span className="text-xs font-semibold text-zinc-500">{date || 'Loading...'}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <PerformanceMetric label="Orders" value={totals.order_count || 0} />
+              <PerformanceMetric label="Sales" value={money(totals.sales)} />
+              <PerformanceMetric label="Collected" value={money(totals.collected)} />
+            </div>
+          </article>
+        ))}
+      </div>
+      <article className="rounded-xl border border-purple-200 bg-purple-50 p-5">
+        <div className="mb-4">
+          <h3 className="font-black text-purple-950">Credit summary</h3>
+          <p className="text-sm text-purple-800">Open credit assigned to you remains here until it is settled.</p>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <PerformanceMetric label="Outstanding credit" value={money(credit.outstanding_amount)} />
+          <PerformanceMetric label="Open credit accounts" value={credit.outstanding_count || 0} />
+          <PerformanceMetric label="Credit received today" value={money(daily.credit_received)} />
+          <PerformanceMetric label="Credit received this month" value={money(monthly.credit_received)} />
+        </div>
+      </article>
+    </section>
+  );
+}
+
+function PerformanceMetric({ label, value }) {
+  return (
+    <div className="rounded-lg border border-zinc-100 bg-white p-3">
+      <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">{label}</p>
+      <p className="mt-1 break-words text-lg font-black text-zinc-950">{value}</p>
+    </div>
   );
 }

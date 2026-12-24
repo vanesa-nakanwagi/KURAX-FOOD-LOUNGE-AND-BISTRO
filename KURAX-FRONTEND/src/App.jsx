@@ -171,9 +171,10 @@ function StaffPanelExitPrompt() {
       location.pathname === path || location.pathname.startsWith(`${path}/`)
     );
     const staffSession = getValidStaffSession();
-    const shishaStaffRoles = ['SHISHA_HOD', 'SHISHA_WAITER', 'SHISHA_CHEF', 'DIRECTOR', 'MANAGER', 'ACCOUNTANT'];
-    const validShishaStaffSession = shishaStaffRoles.includes(String(staffSession?.role || '').toUpperCase())
-      ? staffSession
+    const shishaSession = getValidStaffSession(undefined, 'kurax_shisha_session');
+    const shishaStaffRoles = ['SHISHA_HOD', 'SHISHA_WAITER', 'SHISHA_CHEF'];
+    const validShishaStaffSession = shishaStaffRoles.includes(String(shishaSession?.role || '').toUpperCase())
+      ? shishaSession
       : null;
     const validSession = wasInCashierPanel
       ? getValidStaffSession('CASHIER') || getValidStaffSession('CASHIER', CASHIER_SESSION_KEY)

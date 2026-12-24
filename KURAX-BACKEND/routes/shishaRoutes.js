@@ -13,6 +13,7 @@ import {
   encryptShishaPin, isValidShishaPinEncryptionKey,
 } from '../helpers/shishaPinEncryption.js';
 import { assertPinIsAvailable } from '../helpers/pinUniqueness.js';
+import { normalizeShishaPaymentLines } from '../helpers/shishaPayments.js';
 import { sendAccountPinEmail } from '../helpers/smtp.js';
 import { broadcastActivityEvent } from '../utils/logsActivity.js';
 
@@ -368,6 +369,10 @@ async function loadOrder(id, client = pool) {
         SELECT 1 FROM public.shisha_payment_requests r
         WHERE r.order_id=o.id AND r.payment_method='CREDIT' AND r.status='OUTSTANDING'
       ) AS has_credit_request,
+      EXISTS (
+        SELECT 1 FROM public.shisha_payment_requests r
+        WHERE r.order_id=o.id AND r.status='PENDING'
+      ) AS has_pending_payment_request,
       COALESCE((SELECT jsonb_agg(jsonb_build_object(
         'id', i.id, 'production_work_id', pw.id, 'package_id', i.shisha_package_id, 'name', i.package_name,
         'quantity', i.quantity, 'unit_price', i.unit_price, 'line_total', i.line_total,
@@ -1556,16 +1561,9 @@ router.post('/void-requests/:id/approve', requireRoles('SHISHA_HOD'), (req, res)
 router.post('/void-requests/:id/reject', requireRoles('SHISHA_HOD'), (req, res) => resolveVoidRequest(req, res, false));
 
 router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async (req, res) => {
-  const method = normalizeMethod(req.body.payment_method);
-  if (!PAYMENT_METHODS.includes(method)) return fail(res, 400, 'Select a supported payment method.');
-  const clientName = String(req.body.client_name || '').trim();
-  const clientPhone = String(req.body.client_phone || '').trim();
-  const expectedPaymentDate = String(req.body.expected_payment_date || '').trim() || null;
-  if (method === 'CREDIT' && (!clientName || clientName.length > 120 || !clientPhone || clientPhone.length > 40)) {
-    return fail(res, 400, 'Enter the client full name and phone number for credit.');
-  }
-  if (method === 'CREDIT' && expectedPaymentDate && !isValidDateOnly(expectedPaymentDate)) {
-    return fail(res, 400, 'Enter a valid expected payment date.');
+  const paymentChoiceKeys = ['payment_method', 'method', 'client_name', 'client_phone', 'expected_payment_date'];
+  if (paymentChoiceKeys.some(key => Object.prototype.hasOwnProperty.call(req.body || {}, key))) {
+    return fail(res, 400, 'Send the payment request without choosing a method; the Shisha HOD records payment details.');
   }
   const client = await pool.connect();
   try {
@@ -1581,46 +1579,34 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
       await client.query('ROLLBACK');
       return fail(res, 409, 'This order has no outstanding balance.');
     }
-    if (method === 'CREDIT') {
-      const existingCredit = await client.query(
-        `SELECT id FROM public.shisha_payment_requests
-         WHERE order_id=$1 AND payment_method='CREDIT' AND status='OUTSTANDING'
-         LIMIT 1`,
-        [order.id]
-      );
-      if (existingCredit.rows.length) {
-        await client.query('ROLLBACK');
-        return fail(res, 409, 'Credit details are already recorded. The Shisha HOD can record full or partial payments from the Payments tab.');
-      }
+    const pendingRequest = await client.query(
+      `SELECT id FROM public.shisha_payment_requests
+       WHERE order_id=$1
+         AND (status='PENDING' OR (payment_method='CREDIT' AND status='OUTSTANDING'))
+       LIMIT 1 FOR UPDATE`,
+      [order.id]
+    );
+    if (pendingRequest.rows.length) {
+      await client.query('ROLLBACK');
+      return fail(res, 409, 'An active payment request or credit balance already exists for this order.');
     }
-    const requestStatus = method === 'CREDIT' ? 'OUTSTANDING' : 'PENDING';
     const requestResult = await client.query(
       `INSERT INTO public.shisha_payment_requests
          (order_id, requested_by, payment_method, amount, status, notes, client_name, client_phone,
           expected_payment_date, business_date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+       VALUES ($1, $2, 'PENDING', $3, 'PENDING', NULL, NULL, NULL, NULL, $4) RETURNING id`,
       [
         order.id,
         req.actor.id,
-        method,
         amount,
-        requestStatus,
-        req.body.notes || null,
-        method === 'CREDIT' ? clientName : null,
-        method === 'CREDIT' ? clientPhone : null,
-        method === 'CREDIT' ? expectedPaymentDate : null,
         req.businessDate,
       ]
     );
-    const nextPaymentStatus = method === 'CREDIT'
-      ? 'OUTSTANDING'
-      : Number(order.amount_paid) > 0 ? 'PARTIALLY_PAID' : 'PENDING';
+    const nextPaymentStatus = Number(order.amount_paid) > 0 ? 'PARTIALLY_PAID' : 'PENDING';
     await client.query('UPDATE public.shisha_orders SET payment_status=$1, updated_at=NOW() WHERE id=$2', [nextPaymentStatus, order.id]);
-    await recordHistory(client, order, method === 'CREDIT' ? 'OUTSTANDING' : 'PAYMENT_PENDING', 'PAYMENT_REQUESTED', req.actor, method);
+    await recordHistory(client, order, 'PAYMENT_PENDING', 'PAYMENT_REQUESTED', req.actor, 'Payment method to be entered by the Shisha HOD.');
     await client.query('COMMIT');
-    const notificationBody = method === 'CREDIT'
-      ? `${req.actor.name} recorded UGX ${amount.toLocaleString()} credit for ${clientName} on ${orderReference(order.id)}.`
-      : `${req.actor.name} requested ${method} payment of UGX ${amount.toLocaleString()} for ${orderReference(order.id)}.`;
+    const notificationBody = `${req.actor.name} requested payment of UGX ${amount.toLocaleString()} for ${orderReference(order.id)}. The Shisha HOD must record the method.`;
     const notification = await notificationService.sendToRoles(['SHISHA_HOD'], {
       type: 'SHISHA_PAYMENT_REQUEST',
       title: 'Shisha Payment Confirmation',
@@ -1634,8 +1620,8 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
       console.warn('Shisha payment request push was not delivered:', {
         requestId: requestResult.rows[0].id,
         orderId: order.id,
-        method,
-        status: requestStatus,
+        method: 'PENDING',
+        status: 'PENDING',
         sent: notification.sent || 0,
         failed: notification.failed || 0,
         noRecipients: notification.noRecipients === true,
@@ -1644,7 +1630,8 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
     }
     return res.status(201).json({
       success: true,
-      status: requestStatus,
+      status: 'PENDING',
+      requested_amount: amount,
       outstanding_amount: amount,
       notification_sent: notification.sent > 0,
       notification_no_recipients: notification.noRecipients === true,
@@ -1686,15 +1673,18 @@ async function recordPayment(client, order, details, actor, businessDate, reques
     throw Object.assign(new Error('Payment cannot exceed the outstanding balance.'), { status: 400 });
   }
   const transactionId = String(details.transaction_id || '').trim() || null;
-  if (['MTN_MOBILE_MONEY', 'AIRTEL_MONEY', 'CARD'].includes(method) && !transactionId) {
-    throw Object.assign(new Error('Transaction/reference ID is required for mobile money and card.'), { status: 400 });
+  if (
+    ['MTN_MOBILE_MONEY', 'AIRTEL_MONEY'].includes(method)
+    && !/^\d{4}$/.test(transactionId || '')
+  ) {
+    throw Object.assign(new Error('Enter the last 4 digits of the transaction ID for mobile money.'), { status: 400 });
   }
   const payment = await client.query(
     `INSERT INTO public.shisha_payments
       (order_id, payment_request_id, payment_method, amount, transaction_id, notes,
        confirmed_by, confirmed_by_name, confirmed_by_role, business_date)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-    [order.id, requestId, method, amount, transactionId, details.notes || null, actor.id, actor.name, actor.role, businessDate]
+     VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9) RETURNING *`,
+    [order.id, requestId, method, amount, transactionId, actor.id, actor.name, actor.role, businessDate]
   );
   const paidResult = await client.query('SELECT COALESCE(SUM(amount),0) AS total FROM public.shisha_payments WHERE order_id=$1', [order.id]);
   const amountPaid = Number(paidResult.rows[0].total);
@@ -1720,20 +1710,126 @@ router.post('/payments/:id/confirm', requireRoles('SHISHA_HOD'), async (req, res
     }
     const orderResult = await client.query('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE', [paymentRequest.order_id]);
     const order = orderResult.rows[0];
-    const amount = req.body.amount === undefined ? Number(paymentRequest.amount) : Number(req.body.amount);
-    const result = await recordPayment(client, order, {
-      payment_method: paymentRequest.payment_method,
-      amount,
-      transaction_id: req.body.transaction_id,
-      notes: req.body.notes,
-    }, req.actor, req.businessDate, paymentRequest.id);
-    await client.query(
-      `UPDATE public.shisha_payment_requests SET status='CONFIRMED', transaction_id=$1, notes=$2,
-       confirmed_by=$3, confirmed_by_name=$4, confirmed_by_role=$5, confirmed_at=NOW() WHERE id=$6`,
-      [req.body.transaction_id || null, req.body.notes || null, req.actor.id, req.actor.name, req.actor.role, paymentRequest.id]
-    );
+    if (!order || Number(order.outstanding_amount) <= 0) {
+      await client.query('ROLLBACK');
+      return fail(res, 409, 'This order has no outstanding balance.');
+    }
+
+    let lines;
+    try {
+      lines = normalizeShishaPaymentLines(req.body?.payment_lines, order.outstanding_amount);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      return fail(res, 400, error.message);
+    }
+
+    const creditLine = lines.find(line => line.method === 'CREDIT');
+    const tenderLines = lines.filter(line => line.method !== 'CREDIT');
+    const creditInfo = req.body?.credit_info || {};
+    const clientName = String(creditInfo.client_name || '').trim();
+    const clientPhone = String(creditInfo.client_phone || '').trim();
+    const expectedPaymentDate = String(creditInfo.expected_payment_date || '').trim() || null;
+    if (creditLine && (!clientName || clientName.length > 120 || !clientPhone || clientPhone.length > 40)) {
+      await client.query('ROLLBACK');
+      return fail(res, 400, 'Enter the client full name and phone number for credit.');
+    }
+    if (creditLine && expectedPaymentDate && !isValidDateOnly(expectedPaymentDate)) {
+      await client.query('ROLLBACK');
+      return fail(res, 400, 'Enter a valid expected payment date.');
+    }
+
+    const recordedPayments = [];
+    let currentOrder = { ...order };
+    for (const line of tenderLines) {
+      const result = await recordPayment(client, currentOrder, line, req.actor, req.businessDate, paymentRequest.id);
+      recordedPayments.push(result.payment);
+      currentOrder = {
+        ...currentOrder,
+        amount_paid: result.amount_paid,
+        outstanding_amount: result.outstanding_amount,
+        payment_status: result.payment_status,
+        order_status: result.payment_status,
+      };
+    }
+
+    const paymentMethod = lines.length > 1 ? 'SPLIT' : lines[0].method;
+    const totalAmount = lines.reduce((sum, line) => sum + Math.round(line.amount * 100), 0) / 100;
+    const tenderAmount = tenderLines.reduce((sum, line) => sum + Math.round(line.amount * 100), 0) / 100;
+    if (creditLine && tenderLines.length === 0) {
+      const nextPaymentStatus = Number(order.amount_paid) > 0 ? 'PARTIALLY_PAID' : 'OUTSTANDING';
+      await client.query(
+        `UPDATE public.shisha_payment_requests
+         SET payment_method='CREDIT', amount=$1, status='OUTSTANDING', client_name=$2, client_phone=$3,
+             expected_payment_date=$4, confirmed_by=$5, confirmed_by_name=$6, confirmed_by_role=$7,
+             confirmed_at=NOW()
+         WHERE id=$8`,
+        [creditLine.amount, clientName, clientPhone, expectedPaymentDate, req.actor.id, req.actor.name, req.actor.role, paymentRequest.id]
+      );
+      await client.query(
+        'UPDATE public.shisha_orders SET payment_status=$1, updated_at=NOW() WHERE id=$2',
+        [nextPaymentStatus, order.id]
+      );
+      await recordHistory(client, order, nextPaymentStatus, 'CREDIT_RECORDED', req.actor, `Credit recorded for ${clientName}.`);
+      currentOrder = {
+        ...order,
+        payment_status: nextPaymentStatus,
+        order_status: nextPaymentStatus,
+      };
+    } else {
+      await client.query(
+        `UPDATE public.shisha_payment_requests
+         SET payment_method=$1, amount=$2, status='CONFIRMED', transaction_id=NULL, notes=NULL,
+             confirmed_by=$3, confirmed_by_name=$4, confirmed_by_role=$5, confirmed_at=NOW()
+         WHERE id=$6`,
+        [
+          creditLine ? 'SPLIT' : paymentMethod,
+          totalAmount,
+          req.actor.id,
+          req.actor.name,
+          req.actor.role,
+          paymentRequest.id,
+        ]
+      );
+      if (creditLine) {
+        await client.query(
+          `INSERT INTO public.shisha_payment_requests
+             (order_id, requested_by, payment_method, amount, status, client_name, client_phone,
+              expected_payment_date, confirmed_by, confirmed_by_name, confirmed_by_role,
+              confirmed_at, business_date)
+           VALUES ($1, $2, 'CREDIT', $3, 'OUTSTANDING', $4, $5, $6, $7, $8, $9, NOW(), $10)`,
+          [
+            order.id,
+            paymentRequest.requested_by,
+            creditLine.amount,
+            clientName,
+            clientPhone,
+            expectedPaymentDate,
+            req.actor.id,
+            req.actor.name,
+            req.actor.role,
+            req.businessDate,
+          ]
+        );
+        await recordHistory(
+          client,
+          currentOrder,
+          currentOrder.payment_status,
+          'CREDIT_RECORDED',
+          req.actor,
+          `Credit balance of UGX ${creditLine.amount.toLocaleString()} recorded for ${clientName}.`
+        );
+      }
+    }
     await client.query('COMMIT');
-    return res.json(result);
+    return res.json({
+      payment: recordedPayments[0] || null,
+      payments: recordedPayments,
+      payment_method: paymentMethod,
+      amount_received: tenderAmount,
+      amount_paid: currentOrder.amount_paid,
+      outstanding_amount: currentOrder.outstanding_amount,
+      payment_status: currentOrder.payment_status,
+    });
   } catch (error) {
     await client.query('ROLLBACK');
     if (error.status) return fail(res, error.status, error.message);
@@ -1754,14 +1850,50 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
       await client.query('ROLLBACK');
       return fail(res, 409, 'Order not found or already fully settled.');
     }
+    let lines;
+    try {
+      const paymentLines = Array.isArray(req.body?.payment_lines)
+        ? req.body.payment_lines
+        : [{
+          method: req.body?.payment_method,
+          amount: req.body?.amount,
+          transaction_id: req.body?.transaction_id,
+        }];
+      lines = normalizeShishaPaymentLines(paymentLines, order.outstanding_amount);
+      if (lines.some(line => line.method === 'CREDIT')) {
+        throw new Error('Credit is not a settlement method. Select how much was received.');
+      }
+    } catch (error) {
+      await client.query('ROLLBACK');
+      return fail(res, 400, error.message);
+    }
     const creditRequest = await client.query(
       `SELECT id FROM public.shisha_payment_requests
        WHERE order_id=$1 AND payment_method='CREDIT' AND status='OUTSTANDING'
        ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
       [order.id]
     );
-    const paymentResult = await recordPayment(client, order, req.body, req.actor, req.businessDate, creditRequest.rows[0]?.id || null);
-    if (creditRequest.rows[0] && paymentResult.outstanding_amount <= 0) {
+    const recordedPayments = [];
+    let currentOrder = { ...order };
+    for (const line of lines) {
+      const paymentResult = await recordPayment(
+        client,
+        currentOrder,
+        line,
+        req.actor,
+        req.businessDate,
+        creditRequest.rows[0]?.id || null
+      );
+      recordedPayments.push(paymentResult.payment);
+      currentOrder = {
+        ...currentOrder,
+        amount_paid: paymentResult.amount_paid,
+        outstanding_amount: paymentResult.outstanding_amount,
+        payment_status: paymentResult.payment_status,
+        order_status: paymentResult.payment_status,
+      };
+    }
+    if (creditRequest.rows[0] && currentOrder.outstanding_amount <= 0) {
       await client.query(
         `UPDATE public.shisha_payment_requests
          SET status='CONFIRMED', confirmed_by=$1, confirmed_by_name=$2, confirmed_by_role=$3, confirmed_at=NOW()
@@ -1770,7 +1902,15 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
       );
     }
     await client.query('COMMIT');
-    return res.status(201).json(paymentResult);
+    return res.status(201).json({
+      payment: recordedPayments[0] || null,
+      payments: recordedPayments,
+      payment_method: lines.length > 1 ? 'SPLIT' : lines[0].method,
+      amount_received: lines.reduce((sum, line) => sum + Math.round(line.amount * 100), 0) / 100,
+      amount_paid: currentOrder.amount_paid,
+      outstanding_amount: currentOrder.outstanding_amount,
+      payment_status: currentOrder.payment_status,
+    });
   } catch (error) {
     await client.query('ROLLBACK');
     if (error.status) return fail(res, error.status, error.message);
@@ -1850,6 +1990,97 @@ router.get('/production/history', requireRoles('SHISHA_CHEF', 'SHISHA_HOD', ...S
   } catch (error) {
     console.error('Shisha production history error:', error.message);
     return fail(res, 500, 'Could not load Shisha production history.');
+  }
+});
+
+router.get('/performance', requireRoles('SHISHA_WAITER'), async (req, res) => {
+  const businessDate = req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+  const monthStart = `${businessDate.slice(0, 7)}-01`;
+  try {
+    const result = await pool.query(
+      `WITH daily_orders AS (
+         SELECT COUNT(*)::int AS order_count,
+           COALESCE(SUM(total_amount), 0) AS sales
+         FROM public.shisha_orders
+         WHERE shisha_waiter_id = $1 AND business_date = $2::date
+       ),
+       monthly_orders AS (
+         SELECT COUNT(*)::int AS order_count,
+           COALESCE(SUM(total_amount), 0) AS sales
+         FROM public.shisha_orders
+         WHERE shisha_waiter_id = $1 AND business_date BETWEEN $3::date AND $2::date
+       ),
+       daily_payments AS (
+         SELECT COALESCE(SUM(p.amount), 0) AS collected,
+           COALESCE(SUM(p.amount) FILTER (WHERE r.payment_method = 'CREDIT'), 0) AS credit_received
+         FROM public.shisha_payments p
+         JOIN public.shisha_orders o ON o.id = p.order_id
+         LEFT JOIN public.shisha_payment_requests r ON r.id = p.payment_request_id
+         WHERE o.shisha_waiter_id = $1 AND p.business_date = $2::date
+       ),
+       monthly_payments AS (
+         SELECT COALESCE(SUM(p.amount), 0) AS collected,
+           COALESCE(SUM(p.amount) FILTER (WHERE r.payment_method = 'CREDIT'), 0) AS credit_received
+         FROM public.shisha_payments p
+         JOIN public.shisha_orders o ON o.id = p.order_id
+         LEFT JOIN public.shisha_payment_requests r ON r.id = p.payment_request_id
+         WHERE o.shisha_waiter_id = $1 AND p.business_date BETWEEN $3::date AND $2::date
+       ),
+       open_credit AS (
+         SELECT COUNT(*) FILTER (WHERE balance > 0)::int AS outstanding_count,
+           COALESCE(SUM(balance), 0) AS outstanding_amount
+         FROM (
+           SELECT GREATEST(r.amount - COALESCE(SUM(p.amount), 0), 0) AS balance
+           FROM public.shisha_payment_requests r
+           JOIN public.shisha_orders o ON o.id = r.order_id
+           LEFT JOIN public.shisha_payments p ON p.payment_request_id = r.id
+           WHERE o.shisha_waiter_id = $1
+             AND r.payment_method = 'CREDIT'
+             AND r.status = 'OUTSTANDING'
+           GROUP BY r.id, r.amount
+         ) credit_balances
+       )
+       SELECT daily_orders.order_count AS daily_order_count,
+         daily_orders.sales AS daily_sales,
+         daily_payments.collected AS daily_collected,
+         daily_payments.credit_received AS daily_credit_received,
+         monthly_orders.order_count AS monthly_order_count,
+         monthly_orders.sales AS monthly_sales,
+         monthly_payments.collected AS monthly_collected,
+         monthly_payments.credit_received AS monthly_credit_received,
+         open_credit.outstanding_count,
+         open_credit.outstanding_amount
+       FROM daily_orders
+       CROSS JOIN daily_payments
+       CROSS JOIN monthly_orders
+       CROSS JOIN monthly_payments
+       CROSS JOIN open_credit`,
+      [req.actor.id, businessDate, monthStart]
+    );
+    const totals = result.rows[0];
+    return res.json({
+      business_date: businessDate,
+      month_start: monthStart,
+      daily: {
+        order_count: Number(totals.daily_order_count) || 0,
+        sales: Number(totals.daily_sales) || 0,
+        collected: Number(totals.daily_collected) || 0,
+        credit_received: Number(totals.daily_credit_received) || 0,
+      },
+      monthly: {
+        order_count: Number(totals.monthly_order_count) || 0,
+        sales: Number(totals.monthly_sales) || 0,
+        collected: Number(totals.monthly_collected) || 0,
+        credit_received: Number(totals.monthly_credit_received) || 0,
+      },
+      credit: {
+        outstanding_count: Number(totals.outstanding_count) || 0,
+        outstanding_amount: Number(totals.outstanding_amount) || 0,
+      },
+    });
+  } catch (error) {
+    console.error('Shisha waiter performance error:', error.message);
+    return fail(res, 500, 'Could not load your Shisha performance.');
   }
 });
 

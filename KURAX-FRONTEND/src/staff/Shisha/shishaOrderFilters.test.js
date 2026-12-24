@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { partitionShishaOrders } from './shishaOrderFilters.js';
+import { getOpenStationItems, partitionShishaOrders, partitionShishaWaiterOrders } from './shishaOrderFilters.js';
 
 test('fully paid Shisha orders are separated from incoming orders', () => {
   const paid = { id: 1, payment_status: 'FULLY_PAID' };
@@ -10,5 +10,46 @@ test('fully paid Shisha orders are separated from incoming orders', () => {
   assert.deepEqual(partitionShishaOrders([paid, partiallyPaid, unpaid]), {
     incoming: [partiallyPaid, unpaid],
     fullyPaid: [paid],
+  });
+});
+
+test('notified Shisha tickets leave Open station while unfinished items remain', () => {
+  const notified = {
+    id: 1,
+    payment_status: 'UNPAID',
+    items: [{ id: 11, quantity: 1, production_status: 'Completed', notified_at: '2026-12-23T12:00:00Z' }],
+  };
+  const partiallyNotified = {
+    id: 2,
+    payment_status: 'UNPAID',
+    items: [
+      { id: 21, quantity: 1, production_status: 'Completed', notified_at: '2026-12-23T12:00:00Z' },
+      { id: 22, quantity: 1, production_status: 'Preparing', notified_at: null },
+    ],
+  };
+  const voided = {
+    id: 3,
+    payment_status: 'FULLY_PAID',
+    items: [{ id: 31, quantity: 1, production_status: 'Voided', approved_void_quantity: 1 }],
+  };
+
+  assert.deepEqual(partitionShishaOrders([notified, partiallyNotified, voided]), {
+    incoming: [partiallyNotified],
+    fullyPaid: [],
+  });
+  assert.deepEqual(getOpenStationItems(partiallyNotified), [partiallyNotified.items[1]]);
+});
+
+test('partitions Shisha waiter orders into live, served, paid, and credit filters', () => {
+  const live = { id: 1, order_status: 'READY', payment_status: 'UNPAID' };
+  const served = { id: 2, order_status: 'SERVED', payment_status: 'PARTIALLY_PAID' };
+  const paid = { id: 3, order_status: 'READY', payment_status: 'FULLY_PAID' };
+  const credit = { id: 4, order_status: 'SERVED', payment_status: 'OUTSTANDING', has_credit_request: true };
+
+  assert.deepEqual(partitionShishaWaiterOrders([live, served, paid, credit]), {
+    live: [live],
+    served: [served, credit],
+    paid: [paid],
+    credit: [credit],
   });
 });

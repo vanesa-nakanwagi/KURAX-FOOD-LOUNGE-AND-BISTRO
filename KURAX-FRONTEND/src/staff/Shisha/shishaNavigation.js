@@ -9,6 +9,7 @@ const SHISHA_TAB_PATHS = new Set([
   'setup',
   'take-order',
   'my-orders',
+  'performance-hub',
 ]);
 
 export function getShishaBasePath(role) {

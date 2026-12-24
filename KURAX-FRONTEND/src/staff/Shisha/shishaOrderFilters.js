@@ -2,9 +2,37 @@ export function isFullyPaidShishaOrder(order) {
   return String(order?.payment_status || '').toUpperCase() === 'FULLY_PAID';
 }
 
+export function getOpenStationItems(order) {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  return items.filter(item => {
+    const quantity = Number(item?.quantity) || 0;
+    const approvedVoidQuantity = Number(item?.approved_void_quantity) || 0;
+    const isVoided = String(item?.production_status || '').toLowerCase() === 'voided'
+      || (quantity > 0 && approvedVoidQuantity >= quantity);
+    return !item?.notified_at && !isVoided;
+  });
+}
+
 export function partitionShishaOrders(orders = []) {
   return orders.reduce((groups, order) => {
+    const items = Array.isArray(order?.items) ? order.items : [];
+    if (items.length && getOpenStationItems(order).length === 0) return groups;
     groups[isFullyPaidShishaOrder(order) ? 'fullyPaid' : 'incoming'].push(order);
     return groups;
   }, { incoming: [], fullyPaid: [] });
+}
+
+export function partitionShishaWaiterOrders(orders = []) {
+  return orders.reduce((groups, order) => {
+    const isServed = String(order?.order_status || '').toUpperCase() === 'SERVED';
+    const isPaid = isFullyPaidShishaOrder(order);
+    if (isServed) {
+      groups.served.push(order);
+    } else if (!isPaid) {
+      groups.live.push(order);
+    }
+    if (isPaid) groups.paid.push(order);
+    if (order?.has_credit_request === true) groups.credit.push(order);
+    return groups;
+  }, { live: [], served: [], paid: [], credit: [] });
 }
