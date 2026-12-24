@@ -23,6 +23,7 @@ import { useData } from "../../customer/components/context/DataContext";
 import { cashierAuthHeaders, readCashierSession } from "./cashierApi";
 import { getCashierSectionUrl, resolveCashierLocation } from "./cashierNavigation";
 import { getOrderItemPayableAmount } from "../../utils/orderItemAmounts";
+import { formatKampalaDateTime } from "../../utils/kampalaDateTime";
 import ReceiptPrint from "../components/ReceiptPrint";
 
 // ─── HELPERS ─────────────────────────────────────────────────────
@@ -222,7 +223,6 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const [confirmedReceipt, setConfirmedReceipt] = useState(null);
 
   const [processingOrder,    setProcessingOrder]    = useState(null);
-  const [momoTransactionId,  setMomoTransactionId]  = useState("");
   const [cashierPaymentLines, setCashierPaymentLines] = useState([]);
   const [cashierPourPrices, setCashierPourPrices] = useState({});
   const [creditName, setCreditName] = useState("");
@@ -447,7 +447,6 @@ export default function CashierDashboard({ onCashCounterChange }) {
     const changed = ["method", "amount", "status", "credit_name", "credit_phone", "credit_pay_by"]
       .some(key => latestRequest[key] !== processingOrder[key]);
     if (!changed) return;
-    if (latestRequest.method !== processingOrder.method) setMomoTransactionId("");
     if (Number(latestRequest.amount) !== Number(processingOrder.amount)) {
       setCashierPaymentLines((lines) => lines.length === 1
         ? [{ ...lines[0], amount: String(latestRequest.amount) }]
@@ -482,13 +481,12 @@ export default function CashierDashboard({ onCashCounterChange }) {
       return;
     }
     setProcessingOrder(order);
-    setMomoTransactionId("");
     setCashierPourPrices(Object.fromEntries(
       (order.manual_pour_items || []).map((item) => [item.price_key, ""])
     ));
     const isExistingCredit = !order.is_public_order && order.method === "Credit";
-    setCashierPaymentLines(order.is_public_order ? [] : [{
-      method: isExistingCredit ? "Credit" : "",
+    setCashierPaymentLines([{
+      method: isExistingCredit ? "Credit" : order.is_public_order ? order.method || "" : "",
       amount: order.manual_pour_items?.length ? "" : String(Number(order.amount) || 0),
       transaction_id: "",
     }]);
@@ -526,7 +524,9 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const handlePaymentMethodChange = (index, method) => {
     setCashierPaymentLines((lines) => {
       const updated = lines.map((line, lineIndex) => (
-        lineIndex === index ? { ...line, method } : line
+        lineIndex === index
+          ? { ...line, method, transaction_id: method === line.method ? line.transaction_id : "" }
+          : line
       ));
       const creditIndex = updated.findIndex((line) => line.method === "Credit");
       if (creditIndex >= 0) {
@@ -728,7 +728,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
       amount: Number(payment.amount),
       transaction_id: String(payment.transaction_id || "").trim() || null,
     }));
-    if (!order.is_public_order && !canConfirm) {
+    if (!canConfirm) {
       alert("Select valid payment methods and make the payment amounts equal the amount due.");
       return;
     }
@@ -750,7 +750,10 @@ export default function CashierDashboard({ onCashCounterChange }) {
     try {
       const payload = {
         confirmed_by: cashierName,
-        transaction_id: order.is_public_order ? momoTransactionId.trim() || null : null,
+        transaction_id: order.is_public_order && payments.length === 1
+          ? payments[0].transaction_id
+          : null,
+        payment_lines: payments,
       };
       if (!order.is_public_order) {
         const methodResponse = await fetch(
@@ -768,7 +771,6 @@ export default function CashierDashboard({ onCashCounterChange }) {
           setAnimatingIds(prev => prev.filter(id => id !== order.id));
           return;
         }
-        payload.payment_lines = payments;
         if (order.manual_pour_items?.length) {
           payload.manual_pour_prices = cashierPourPriceEntries;
         }
@@ -844,14 +846,10 @@ export default function CashierDashboard({ onCashCounterChange }) {
             : [{ name: order.label || "Order payment", quantity: 1, total: confirmedAmount }],
           total: confirmedAmount,
           amountReceived: confirmedAmount,
-          paymentMethod: order.is_public_order
-            ? order.method
-            : payments.length > 1
-              ? payments.map(payment => `${payment.method} ${formatFullAmount(payment.amount)}`).join(" + ")
-              : payments[0]?.method,
-          transactionId: order.is_public_order
-            ? order.transaction_id || momoTransactionId.trim()
-            : payments.map(payment => payment.transaction_id).filter(Boolean).join(", "),
+          paymentMethod: payments.length > 1
+            ? payments.map(payment => `${payment.method} ${formatFullAmount(payment.amount)}`).join(" + ")
+            : payments[0]?.method,
+          transactionId: payments.map(payment => payment.transaction_id).filter(Boolean).join(", "),
           confirmedBy: cashierName,
           fdn: result.efris_fdn || result.fdn || null,
           verificationCode: result.efris_verification_code || result.verificationCode || null,
@@ -1075,8 +1073,6 @@ export default function CashierDashboard({ onCashCounterChange }) {
     ? [...normalQueue, ...closedHistory]
     : closedHistory;
 
-  const isPublicMomo = processingOrder?.is_public_order
-    && (processingOrder.method === "Momo-MTN" || processingOrder.method === "Momo-Airtel");
   const manualPourItems = !processingOrder?.is_public_order
     && Array.isArray(processingOrder?.manual_pour_items)
     ? processingOrder.manual_pour_items
@@ -1140,13 +1136,11 @@ export default function CashierDashboard({ onCashCounterChange }) {
           || /^\d{4}$/.test(String(payment.transaction_id || "").trim()));
     })
     && paymentTotalCents === Math.round(Number(cashierAmountDue || 0) * 100);
-  const selectedMethod = processingOrder?.is_public_order
-    ? processingOrder.method
-    : isCredit
-      ? "Credit"
-      : cashierPaymentLines.length > 1
-        ? "Split"
-        : cashierPaymentLines[0]?.method || "";
+  const selectedMethod = isCredit
+    ? "Credit"
+    : cashierPaymentLines.length > 1
+      ? "Split"
+      : cashierPaymentLines[0]?.method || "";
   const discountBillAmount = Number(cashierAmountDue ?? processingOrder?.amount ?? 0);
   const discountValueNumber = Number(specialDiscountValue);
   const discountPreviewAmount = Number.isFinite(discountValueNumber)
@@ -1174,13 +1168,11 @@ export default function CashierDashboard({ onCashCounterChange }) {
           || /^\d{4}$/.test(String(payment.transaction_id || "").trim()));
     })
     && new Set(usedPaymentMethods).size === usedPaymentMethods.length;
-  const canConfirm = processingOrder?.is_public_order
-    ? !isPublicMomo || /^\d{4}$/.test(momoTransactionId.trim())
-    : !isCredit
-      && (!manualPourItems.length || cashierPourPricesComplete)
-      && validCashierPayments
-      && cashierAmountDue != null
-      && paymentTotalCents === Math.round(Number(cashierAmountDue || 0) * 100);
+  const canConfirm = !isCredit
+    && (!manualPourItems.length || cashierPourPricesComplete)
+    && validCashierPayments
+    && cashierAmountDue != null
+    && paymentTotalCents === Math.round(Number(cashierAmountDue || 0) * 100);
 
   return (
     <div className="flex h-screen bg-white font-[Outfit] text-zinc-800 overflow-hidden">
@@ -1617,8 +1609,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
               </span>
             </div>
 
-            {!processingOrder.is_public_order && (
-              <>
+            <>
               {manualPourItems.length > 0 && (
                 <section className="mb-6 space-y-3 rounded-2xl border border-purple-200 bg-purple-50/60 p-4">
                   <div>
@@ -1652,7 +1643,9 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 <div>
                   <p className="text-[10px] font-black uppercase tracking-widest text-yellow-900">Payment method · cashier</p>
                   <p className="mt-1 text-[10px] text-zinc-600">
-                    Enter what is paid now, then add Credit for the remaining balance. The cashier records the payment immediately; a manager reviews only the credit balance.
+                    {processingOrder.is_public_order
+                      ? "Record the tender(s) actually received for this website order. The payment amounts must equal the amount due."
+                      : "Enter what is paid now, then add Credit for the remaining balance. The cashier records the payment immediately; a manager reviews only the credit balance."}
                   </p>
                 </div>
                 {cashierPaymentLines.map((payment, index) => {
@@ -1660,7 +1653,8 @@ export default function CashierDashboard({ onCashCounterChange }) {
                     .filter((_, lineIndex) => lineIndex !== index)
                     .map((line) => line.method));
                   const options = CASHIER_PAYMENT_OPTIONS.filter((option) => (
-                    !otherMethods.has(option.value) || option.value === payment.method
+                    (!processingOrder.is_public_order || option.value !== "Credit")
+                    && (!otherMethods.has(option.value) || option.value === payment.method)
                   ));
                   return (
                     <div key={`payment-${index}`} className="space-y-2 rounded-xl border border-yellow-200 bg-white p-3">
@@ -1742,8 +1736,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   </p>
                 )}
               </section>
-              </>
-            )}
+            </>
 
             {!processingOrder.is_public_order
               && !isCredit
@@ -1864,14 +1857,21 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 <div className="border-t border-amber-200 pt-2">
                   <p className="mb-1 text-[9px] font-black uppercase tracking-widest text-zinc-500">Items / combos</p>
                   {processingOrder.order_items.map((item, index) => (
-                    <p key={`${item.id}-${index}`} className="text-xs text-zinc-800">
-                      {item.name} × {item.quantity} · {formatFullAmount(getOrderItemPayableAmount(item))}
-                      {item.complimentary === true && (
-                        <span className="ml-2 text-[10px] font-bold text-amber-700">
-                          Complimentary · waived {formatFullAmount(item.complimentaryWaivedAmount)}
-                        </span>
+                    <div key={`${item.id}-${index}`} className="text-xs text-zinc-800">
+                      <p>
+                        {item.name} × {item.quantity} · {formatFullAmount(getOrderItemPayableAmount(item))}
+                        {item.complimentary === true && (
+                          <span className="ml-2 text-[10px] font-bold text-amber-700">
+                            Complimentary · waived {formatFullAmount(item.complimentaryWaivedAmount)}
+                          </span>
+                        )}
+                      </p>
+                      {item.needed_by && (
+                        <p className="mt-1 text-[10px] font-black text-amber-800">
+                          Needed by {formatKampalaDateTime(item.needed_by)} EAT
+                        </p>
                       )}
-                    </p>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -1916,33 +1916,6 @@ export default function CashierDashboard({ onCashCounterChange }) {
                     Manager approval is required for the remaining credit balance
                   </p>
                 </div>
-              </div>
-            )}
-
-            {isPublicMomo && !rejecting && (
-              <div className="mb-6">
-                <p className="mb-3 text-center text-xs font-semibold text-amber-800">
-                    {processingOrder.is_public_order && processingOrder.preparation_status === "NotSent"
-                      ? "Verify the payment, enter its last 4 transaction ID digits, then confirm to send the order to its stations."
-                    : processingOrder.is_public_order
-                      ? "Verify the payment and enter its last 4 transaction ID digits to confirm payment for the website order."
-                      : "Verify the payment and enter its last 4 transaction ID digits. The staff order has already been sent to its stations."}
-                  </p>
-                <p className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mb-2">
-                  Last 4 digits of {processingOrder.method === "Momo-MTN" ? "MTN" : "Airtel"} Transaction ID
-                  <span className="text-red-500 ml-1">*</span>
-                </p>
-                <input
-                  autoFocus
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={4}
-                  pattern="[0-9]{4}"
-                  placeholder="ENTER LAST 4 DIGITS"
-                  className="w-full bg-white border border-purple-300 p-5 rounded-2xl text-black font-black outline-none focus:border-purple-500 text-center uppercase tracking-widest text-sm"
-                  value={momoTransactionId}
-                  onChange={e => setMomoTransactionId(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                />
               </div>
             )}
 
@@ -2136,9 +2109,18 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
           <p className="mt-1 flex items-center gap-1 text-xs font-black text-zinc-900">
             <Phone size={12} /> Payment number: {order.mobile_money_number}
           </p>
-          <p className="mt-1 text-[11px] text-zinc-700">
-            {order.order_items.map(item => `${item.name} × ${item.quantity}`).join(", ")}
-          </p>
+          <div className="mt-1 text-[11px] text-zinc-700">
+            {order.order_items.map((item, index) => (
+              <p key={`${item.id}-${index}`}>
+                {item.name} × {item.quantity}
+                {item.needed_by && (
+                  <span className="block font-bold text-amber-800">
+                    Needed by {formatKampalaDateTime(item.needed_by)} EAT
+                  </span>
+                )}
+              </p>
+            ))}
+          </div>
           <p className="mt-2 text-[10px] font-black uppercase tracking-wide text-amber-800">
             {order.preparation_status === "NotSent"
               ? "Verify payment and enter the last 4 transaction ID digits before sending to stations"

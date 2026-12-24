@@ -48,7 +48,7 @@ export function normalizePublicCustomer(customer = {}) {
   };
 }
 
-export async function buildPublicOrderItems(items, findCatalogItem) {
+export async function buildPublicOrderItems(items, findCatalogItem, { neededBy } = {}) {
   if (!Array.isArray(items) || items.length === 0 || items.length > 30) {
     throw Object.assign(new Error('Add between 1 and 30 items to your order.'), { statusCode: 400 });
   }
@@ -85,6 +85,19 @@ export async function buildPublicOrderItems(items, findCatalogItem) {
       throw Object.assign(new Error(`The promotional price for ${catalogItem.name} is invalid.`), { statusCode: 400 });
     }
     const price = pricing?.effectivePrice ?? listPrice;
+    const category = String(catalogItem.category || '').trim();
+    const isPastry = ['pastry', 'pastries'].includes(category.toLowerCase());
+    let neededByAt = null;
+    if (isPastry) {
+      const neededByDate = new Date(neededBy);
+      if (!neededBy || Number.isNaN(neededByDate.getTime())) {
+        throw Object.assign(new Error('Choose a needed-by date and time for pastry orders.'), { statusCode: 400 });
+      }
+      if (neededByDate <= pricingAt) {
+        throw Object.assign(new Error('The pastry needed-by date and time must be in the future.'), { statusCode: 400 });
+      }
+      neededByAt = neededByDate.toISOString();
+    }
 
     const pricedItem = {
       id: Number(catalogItem.id),
@@ -93,7 +106,8 @@ export async function buildPublicOrderItems(items, findCatalogItem) {
       price,
       quantity,
       station: getMenuOrderStation(catalogItem.category, catalogItem.station),
-      category: catalogItem.category || '',
+      category,
+      ...(neededByAt ? { needed_by: neededByAt } : {}),
       instructions: String(item?.instructions || '').trim().slice(0, 500),
       status: 'Pending',
     };

@@ -650,12 +650,43 @@ export async function fiscalizePaidOrder(orderId) {
     }
     const orderItems = parseOrderItems(resolveFiscalizationItems(order, storedFiscalItems));
     const items = await prepareOrderMenuItems(orderItems);
-    const efrisPaymentLines = paymentGroupId
+    let efrisPaymentLines = paymentGroupId
       ? paymentGroupResult.rows.map((row) => ({
         method: row.payment_method,
         amount: Number(row.total),
       }))
       : undefined;
+    if (!paymentGroupId
+      && String(order.payment_method || '').trim().toLowerCase() === 'split'
+      && order.public_order_ref) {
+      const publicPaymentResult = await pool.query(
+        `SELECT payment_details
+         FROM public.cashier_queue
+         WHERE public_order_ref = $1 AND status = 'Confirmed'`,
+        [order.public_order_ref],
+      );
+      let paymentDetails = publicPaymentResult.rows[0]?.payment_details;
+      if (typeof paymentDetails === 'string') {
+        try {
+          paymentDetails = JSON.parse(paymentDetails);
+        } catch {
+          throw new EfrisError('Website order split tender details are invalid.', {
+            statusCode: 409,
+            code: 'EFRIS_INVALID_PAYMENT_LINES',
+          });
+        }
+      }
+      if (!Array.isArray(paymentDetails) || paymentDetails.length < 2) {
+        throw new EfrisError('Website order split tender details are unavailable.', {
+          statusCode: 409,
+          code: 'EFRIS_INVALID_PAYMENT_LINES',
+        });
+      }
+      efrisPaymentLines = paymentDetails.map((payment) => ({
+        method: payment.method,
+        amount: Number(payment.amount),
+      }));
+    }
     const fiscal = await efris.fiscalizeOrder({
       ...order,
       items,

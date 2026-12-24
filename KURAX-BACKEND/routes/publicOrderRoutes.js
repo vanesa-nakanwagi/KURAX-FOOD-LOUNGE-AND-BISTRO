@@ -17,7 +17,7 @@ import notificationService from '../helpers/notificationService.js';
 import { buildStationOrderNotifications } from '../helpers/stationOrderNotifications.js';
 import { syncRoutableStationTicketsForAllStations } from '../helpers/stationOrderTickets.js';
 import requireCashier from '../middleware/cashierAuth.js';
-import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
+import { normalizeCashierPaymentLines } from '../helpers/cashierPayments.js';
 import { fiscalizePaidOrder } from './efrisRoutes.js';
 
 const router = express.Router();
@@ -48,7 +48,7 @@ router.post('/payment-requests', async (req, res) => {
         [id]
       );
       return result.rows[0] || null;
-    });
+    }, { neededBy: req.body?.customer?.neededBy });
   } catch (error) {
     return res.status(error.statusCode || 400).json({ error: error.message });
   }
@@ -196,12 +196,8 @@ router.patch('/payment-requests/:id/send-to-stations', requireCashier, (_req, re
 
 router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) => {
   const queueId = Number(req.params.id);
-  const transactionId = String(req.body?.transaction_id || '').trim();
   if (!Number.isInteger(queueId) || queueId <= 0) {
     return res.status(400).json({ error: 'Invalid cashier queue item.' });
-  }
-  if (!isMomoTransactionIdLastFour(transactionId)) {
-    return res.status(400).json({ error: 'Enter the last 4 digits of the mobile money transaction ID.' });
   }
 
   const client = await pool.connect();
@@ -236,10 +232,29 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This payment request is no longer pending.' });
     }
+    let paymentLines;
+    try {
+      const requestedLines = req.body?.payment_lines;
+      const legacyMethod = paymentRequest.payment_provider === 'MTN' ? 'Momo-MTN' : 'Momo-Airtel';
+      paymentLines = normalizeCashierPaymentLines(
+        Array.isArray(requestedLines) && requestedLines.length
+          ? requestedLines
+          : [{
+            method: legacyMethod,
+            amount: paymentRequest.total,
+            transaction_id: req.body?.transaction_id,
+          }],
+        paymentRequest.total,
+      );
+    } catch (error) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: error.message });
+    }
+    const paymentMethod = paymentLines.length > 1 ? 'Split' : paymentLines[0].method;
+    const transactionId = paymentLines.length === 1 ? paymentLines[0].transaction_id : null;
     const items = Array.isArray(paymentRequest.items)
       ? paymentRequest.items
       : JSON.parse(paymentRequest.items || '[]');
-    const paymentMethod = paymentRequest.payment_provider === 'MTN' ? 'Momo-MTN' : 'Momo-Airtel';
     const paidAt = new Date();
     const paidItems = markPublicOrderItemsPaid(items, paymentMethod, paidAt);
     if (!paymentRequest.order_id) {
@@ -310,12 +325,13 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
 
     await client.query(
       `UPDATE public.cashier_queue
-       SET status = 'Confirmed', confirmed_by = $1, confirmed_by_staff_id = $2,
+       SET status = 'Confirmed', method = $5, amount = $6, payment_details = $7::jsonb,
+           confirmed_by = $1, confirmed_by_staff_id = $2,
            confirmed_at = NOW(), transaction_id = $3, updated_at = NOW(), business_date = $4::date,
-           order_ids = $5::jsonb
-       WHERE id = $6`,
-      [req.cashier.name, req.cashier.id, transactionId, req.businessDate,
-       JSON.stringify([committedOrderId]), queueId]
+           order_ids = $8::jsonb
+       WHERE id = $9`,
+      [req.cashier.name, req.cashier.id, transactionId, req.businessDate, paymentMethod,
+       paymentRequest.total, JSON.stringify(paymentLines), JSON.stringify([committedOrderId]), queueId]
     );
     await client.query(
       `UPDATE public.public_payment_requests
@@ -326,34 +342,51 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
       [transactionId, req.cashier.name, req.cashier.id, committedOrderId, paymentRequest.id]
     );
 
-    await createSalesJournalEntry({
-      amount: paymentRequest.total,
-      paymentMethod,
-      revenueBreakdown: buildSalesRevenueBreakdown(paidItems, paymentRequest.total),
-      description: `Public website order ${paymentRequest.public_order_ref}`,
-      sourceTransaction: `public_payment_request:${paymentRequest.id}`,
-      postedBy: req.cashier.name,
-      postedByStaffId: req.cashier.id,
-      entryDate: req.businessDate,
-      queryable: client,
-    });
+    for (const [index, payment] of paymentLines.entries()) {
+      await createSalesJournalEntry({
+        amount: payment.amount,
+        paymentMethod: payment.method,
+        revenueBreakdown: buildSalesRevenueBreakdown(paidItems, payment.amount),
+        description: `Public website order ${paymentRequest.public_order_ref} · ${payment.method}`,
+        sourceTransaction: `public_payment_request:${paymentRequest.id}:payment:${index + 1}`,
+        postedBy: req.cashier.name,
+        postedByStaffId: req.cashier.id,
+        entryDate: req.businessDate,
+        queryable: client,
+      });
+    }
+
+    const tenderTotals = paymentLines.reduce((totals, payment) => {
+      const key = {
+        Cash: 'cash',
+        Card: 'card',
+        'Momo-MTN': 'mtn',
+        'Momo-Airtel': 'airtel',
+      }[payment.method];
+      totals[key] += payment.amount;
+      return totals;
+    }, { cash: 0, card: 0, mtn: 0, airtel: 0 });
 
     await client.query(
       `INSERT INTO public.daily_summary
          (summary_date, total_gross, total_cash, total_card, total_mtn, total_airtel,
           total_credit, total_mixed, total_settled_credits, order_count, updated_at)
-       VALUES ($4::date, $1, 0, 0, $2, $3,
+       VALUES ($6::date, $1, $2, $3, $4, $5,
                0, 0, 0, 1, NOW())
        ON CONFLICT (summary_date) DO UPDATE SET
          total_gross = public.daily_summary.total_gross + EXCLUDED.total_gross,
+         total_cash = public.daily_summary.total_cash + EXCLUDED.total_cash,
+         total_card = public.daily_summary.total_card + EXCLUDED.total_card,
          total_mtn = public.daily_summary.total_mtn + EXCLUDED.total_mtn,
          total_airtel = public.daily_summary.total_airtel + EXCLUDED.total_airtel,
          order_count = public.daily_summary.order_count + EXCLUDED.order_count,
          updated_at = NOW()`,
       [
         paymentRequest.total,
-        paymentMethod === 'Momo-MTN' ? paymentRequest.total : 0,
-        paymentMethod === 'Momo-Airtel' ? paymentRequest.total : 0,
+        tenderTotals.cash,
+        tenderTotals.card,
+        tenderTotals.mtn,
+        tenderTotals.airtel,
         req.businessDate,
       ]
     );

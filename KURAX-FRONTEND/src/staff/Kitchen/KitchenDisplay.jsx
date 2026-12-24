@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import API_URL from "../../config/api";
 import { notifyStationOrder, playSynthBang, unlockStationAudio } from "../../utils/stationAlert";
+import { formatKampalaDateTime } from "../../utils/kampalaDateTime";
 
 function formatMoney(value) {
   return `UGX ${Number(value || 0).toLocaleString()}`;
@@ -127,6 +128,11 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2"><p className={`font-black text-sm uppercase leading-tight ${isReady ? "line-through text-zinc-400" : "text-zinc-900"}`}>{item.name}</p><span className="shrink-0 text-xs font-semibold text-zinc-600">{formatMoney(Number(item.price || item.unit_price || 0) * Number(item.quantity || 1))}</span></div>
+                  {item.needed_by && (
+                    <p className="mt-1 rounded bg-amber-50 px-2 py-1 text-[10px] font-black text-amber-800">
+                      Needed by {formatKampalaDateTime(item.needed_by)} EAT
+                    </p>
+                  )}
                   {item.note && (
                     <p className="text-[10px] text-rose-400 italic font-bold mt-1 bg-rose-500/5 p-1.5 rounded-lg">
                       "{item.note}"

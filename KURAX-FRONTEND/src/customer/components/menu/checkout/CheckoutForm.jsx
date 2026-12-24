@@ -3,6 +3,11 @@ import axios from "axios";
 import { AlertCircle, CheckCircle, Clock3, Smartphone, X, XCircle } from "lucide-react";
 import API_URL from "../../../../config/api";
 import { formatMenuName } from "../../../../utils/menuName.js";
+import {
+  formatKampalaDateTime,
+  getKampalaDateTimeInputValue,
+  parseKampalaDateTimeInput,
+} from "../../../../utils/kampalaDateTime.js";
 
 const MERCHANT_CODES = {
   MTN: "678851",
@@ -42,11 +47,17 @@ function formatMoney(amount) {
   return `UGX ${Number(amount || 0).toLocaleString()}`;
 }
 
+function isPastryItem(item) {
+  return ["pastry", "pastries"].includes(String(item.category || "").trim().toLowerCase());
+}
+
 function PaymentInstructionsModal({ paymentRequest, customer, items, status, statusError, onClose, onDone }) {
   const provider = paymentRequest.paymentProvider;
   const ussdCode = provider === "MTN" ? "*165*3#" : "*185*9#";
   const sendOrderToKurax = () => {
-    const itemLines = items.map(item => `${item.name} × ${item.quantity}`).join("\n");
+    const itemLines = items.map(item => (
+      `${item.name} × ${item.quantity}${item.needed_by ? ` · Needed by ${formatKampalaDateTime(item.needed_by)} EAT` : ""}`
+    )).join("\n");
     const message = encodeURIComponent(
       `*Kurax Website Order Request*\n\n` +
       `*Order reference:* ${paymentRequest.orderReference}\n` +
@@ -71,7 +82,9 @@ function PaymentInstructionsModal({ paymentRequest, customer, items, status, sta
     Confirmed: {
       icon: <CheckCircle className="h-6 w-6 text-green-600" />,
       title: `Payment confirmed${paymentRequest.orderId ? ` · Order #${paymentRequest.orderId}` : ""}`,
-      detail: "A Kurax cashier has verified the transaction. Your order has been sent to the restaurant.",
+      detail: items.some(item => item.needed_by)
+        ? "A Kurax cashier has verified the transaction. Your pastry order has been sent to the kitchen with your requested date."
+        : "A Kurax cashier has verified the transaction. Your order has been sent to the restaurant.",
       color: "border-green-200 bg-green-50 text-green-900",
     },
     Rejected: {
@@ -141,10 +154,13 @@ function PaymentInstructionsModal({ paymentRequest, customer, items, status, sta
         <div className="mb-4 rounded-lg border border-gray-200 p-4 dark:border-zinc-700">
           <p className="mb-2 text-xs font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400">Order</p>
           {items.map((item, index) => (
-            <p key={`${item.id}-${index}`} className="flex justify-between gap-3 py-0.5 text-sm text-gray-800 dark:text-gray-200">
-              <span className="text-yellow-600 dark:text-yellow-300">{formatMenuName(item.name)} × {item.quantity}</span>
+            <div key={`${item.id}-${index}`} className="flex justify-between gap-3 py-0.5 text-sm text-gray-800 dark:text-gray-200">
+              <span>
+                <span className="text-yellow-600 dark:text-yellow-300">{formatMenuName(item.name)} × {item.quantity}</span>
+                {item.needed_by && <span className="mt-0.5 block text-xs text-amber-700 dark:text-amber-300">Needed by {formatKampalaDateTime(item.needed_by)} EAT</span>}
+              </span>
               <span className="shrink-0">{formatMoney(item.price * item.quantity)}</span>
-            </p>
+            </div>
           ))}
         </div>
 
@@ -174,6 +190,7 @@ export default function CheckoutForm({
   onDone,
 }) {
   const cartKey = getCartKey(cartItems);
+  const containsPastries = cartItems.some(isPastryItem);
   const [localDetails, setLocalDetails] = useState(externalDetails || {});
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState({});
@@ -260,6 +277,12 @@ export default function CheckoutForm({
     if (!localDetails.paymentProvider) validationErrors.paymentProvider = "Select a payment provider";
     if (!localDetails.mobileMoneyNumber?.trim()) validationErrors.mobileMoneyNumber = "Mobile Money number is required";
     else if (!/^\+?[0-9][0-9\s()-]{6,18}$/.test(localDetails.mobileMoneyNumber.trim())) validationErrors.mobileMoneyNumber = "Enter a valid mobile money number";
+    if (containsPastries) {
+      const neededBy = parseKampalaDateTimeInput(localDetails.neededBy);
+      if (!neededBy || neededBy <= new Date()) {
+        validationErrors.neededBy = "Choose a future date and time for your pastry order";
+      }
+    }
     if (!cartItems.length) validationErrors.cart = "Your cart is empty";
     return validationErrors;
   };
@@ -282,7 +305,12 @@ export default function CheckoutForm({
     setLoading(true);
     try {
       const { data } = await axios.post(`${API_URL}/api/public-orders/payment-requests`, {
-        customer: localDetails,
+        customer: {
+          ...localDetails,
+          ...(containsPastries
+            ? { neededBy: parseKampalaDateTimeInput(localDetails.neededBy)?.toISOString() }
+            : {}),
+        },
         requestKey: requestKey.current,
         items: cartItems.map(item => ({
           id: item.type === "combo" || item.combo_id
@@ -343,6 +371,25 @@ export default function CheckoutForm({
         <input name="city" value={localDetails.city || ""} onChange={handleChange} className={inputClass} placeholder="City / Town" />
         {errors.city && <p className="mt-1 text-sm text-red-500">{errors.city}</p>}
       </div>
+
+      {containsPastries && (
+        <div>
+          <label htmlFor="pastry-needed-by" className="mb-1 block text-sm font-semibold text-gray-800 dark:text-gray-200">
+            When do you need the pastries?
+          </label>
+          <input
+            id="pastry-needed-by"
+            type="datetime-local"
+            name="neededBy"
+            min={getKampalaDateTimeInputValue()}
+            value={localDetails.neededBy || ""}
+            onChange={handleChange}
+            className={inputClass}
+          />
+          <p className="mt-1 text-xs text-gray-500">Choose a future date and time (East Africa Time). The kitchen receives the order after cashier payment confirmation.</p>
+          {errors.neededBy && <p className="mt-1 text-sm text-red-500">{errors.neededBy}</p>}
+        </div>
+      )}
 
       <div>
         <textarea

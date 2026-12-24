@@ -57,7 +57,8 @@ test('pastry website orders are always routed to the kitchen', async () => {
       price: 8000,
       category: 'Pastries',
       station: 'Barman',
-    })
+    }),
+    { neededBy: '2099-12-24T15:00:00.000Z' }
   );
   const paidPastry = markPublicOrderItemsPaid([pastry], 'Momo-MTN')[0];
   const groupedOrders = groupPublicOrderItemsByStation([paidPastry]);
@@ -65,6 +66,25 @@ test('pastry website orders are always routed to the kitchen', async () => {
   assert.equal(pastry.station, 'Kitchen');
   assert.equal(groupedOrders.kitchen[0].name, 'Chocolate Croissant');
   assert.equal(groupedOrders.barman.length, 0);
+  assert.equal(pastry.needed_by, '2099-12-24T15:00:00.000Z');
+});
+
+test('pastry checkout requires a future needed-by date and time', async () => {
+  const findPastry = async () => ({
+    id: 8,
+    name: 'Chocolate Croissant',
+    price: 8000,
+    category: 'Pastries',
+    station: 'Kitchen',
+  });
+  await assert.rejects(
+    buildPublicOrderItems([{ id: 8, quantity: 1 }], findPastry),
+    /Choose a needed-by date and time/
+  );
+  await assert.rejects(
+    buildPublicOrderItems([{ id: 8, quantity: 1 }], findPastry, { neededBy: '2000-01-01T00:00:00.000Z' }),
+    /must be in the future/
+  );
 });
 
 test('public menu checkout applies the active promotion to the server-priced order snapshot', async () => {
