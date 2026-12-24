@@ -1520,7 +1520,7 @@ router.post('/accounting/transfers', authenticateCashbookActor, async (req, res)
       referenceNumber: req.body?.reference_number,
       postedBy: req.cashbookActor.name,
     });
-    await invalidateCacheGroups(['accounting-reports', 'historical-summary']);
+    await invalidateCacheGroups(['daily-summary', 'accountant-today', 'accounting-reports', 'historical-summary']);
     res.status(result.duplicate ? 200 : 201).json(result);
   } catch (error) {
     sendCashbookError(res, error, 'Could not post the account transfer.');

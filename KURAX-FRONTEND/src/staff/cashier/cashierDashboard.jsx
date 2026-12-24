@@ -279,6 +279,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
   
   const [pettyCashOutTotal,  setPettyCashOutTotal]  = useState(0);
   const [cashCounterFromSummary, setCashCounterFromSummary] = useState(null);
+  const [bankCardBalanceFromSummary, setBankCardBalanceFromSummary] = useState(null);
 
   const [deliveryOrder,      setDeliveryOrder]      = useState(null);
   const [deliveryRefreshKey, setDeliveryRefreshKey] = useState(0);
@@ -294,6 +295,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
 
   useEffect(() => {
     setCashCounterFromSummary(null);
+    setBankCardBalanceFromSummary(null);
   }, [activeBusinessDate]);
 
   const cashRevenue = Number(todaySummary?.total_cash ?? 0);
@@ -306,6 +308,8 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const totalMobileMoney = momoMTN + momoAirtel;
   const netCashAfterPetty = cashRevenue - pettyCashOutTotal;
   const cashOnCounter = cashCounterFromSummary ?? netCashAfterPetty;
+  const bankCardAvailableBalance = bankCardBalanceFromSummary
+    ?? Number(todaySummary?.bank_card_available_balance ?? 0);
 
   useEffect(() => {
     onCashCounterChange?.(cashCounterFromSummary === null ? null : (dayClosed ? 0 : cashOnCounter));
@@ -428,6 +432,14 @@ export default function CashierDashboard({ onCashCounterChange }) {
           || !Number.isFinite(serverCounterCash)
           ? null
           : serverCounterCash
+      );
+      const serverBankCardBalance = Number(pettyCashData.bank_card_available_balance);
+      setBankCardBalanceFromSummary(
+        pettyCashData.bank_card_available_balance === null
+          || pettyCashData.bank_card_available_balance === undefined
+          || !Number.isFinite(serverBankCardBalance)
+          ? null
+          : serverBankCardBalance
       );
     }
 
@@ -1337,9 +1349,10 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 />
                 <StatCard
                   icon={<CreditCard size={18} className="text-blue-600" />}
-                  label="Card Revenue"
-                  value={dayClosed ? 0 : cardRevenue}
+                  label="Bank / Card Balance"
+                  value={bankCardAvailableBalance}
                   color="text-blue-600"
+                  note={`Card receipts today: ${formatFullAmount(cardRevenue)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
