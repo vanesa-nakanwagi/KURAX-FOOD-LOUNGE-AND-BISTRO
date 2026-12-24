@@ -1332,7 +1332,7 @@ export default function OrderHistory({ onAddItems }) {
 
   return (
     <div className={`min-h-screen min-w-0 w-full max-w-full overflow-x-hidden pb-6 font-[Outfit] sm:pb-8 ${theme === "dark" ? "bg-zinc-950 text-white" : "bg-zinc-50 text-zinc-900"}`}>
-      <div className={`sticky top-16 z-20 w-full border-b px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between lg:top-0
+      <div className={`w-full border-b px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between
         ${theme === "dark" ? "bg-zinc-950/80 backdrop-blur-xl border-white/5" : "bg-white/80 backdrop-blur-xl border-black/5"}`}>
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full sm:rounded-2xl bg-yellow-500 flex items-center justify-center font-black text-black shadow-lg shadow-yellow-500/20">
@@ -1351,7 +1351,7 @@ export default function OrderHistory({ onAddItems }) {
 
       <div className="px-4 sm:px-6 pt-6">
         <div className="flex flex-col md:flex-row gap-3 sm:gap-4 mb-6 sm:mb-8">
-          <div className="flex flex-wrap p-1 bg-white/5 rounded-xl sm:rounded-2xl border border-white/5 w-fit gap-1">
+          <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-white/5 bg-white/5 p-1 sm:flex sm:w-fit sm:flex-wrap sm:rounded-2xl">
             {["Live", "Served", "Paid", "Credits", "Voided"].map(tab => {
               const isActive = activeTab === tab;
               const count = counts[tab] || 0;
@@ -1367,7 +1367,7 @@ export default function OrderHistory({ onAddItems }) {
                   setActiveTab(tab);
                   setManagerTablesPage(1);
                 }}
-                  className={`px-3 sm:px-5 py-2 rounded-lg sm:rounded-xl text-[9px] sm:text-[11px] font-black uppercase tracking-widest transition-all flex items-center gap-1.5 sm:gap-2
+                  className={`flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 text-[8px] font-black uppercase tracking-wide transition-all sm:w-auto sm:gap-2 sm:rounded-xl sm:px-5 sm:text-[11px] sm:tracking-widest
                     ${isActive ? `${activeStyles} shadow-lg scale-[1.02]` : "text-zinc-500 hover:text-zinc-300"}`}>
                   {tab}
                   {count > 0 && <span className={`px-1 py-0.5 rounded-md text-[7px] sm:text-[9px] font-black leading-none ${badgeStyles}`}>{count}</span>}
