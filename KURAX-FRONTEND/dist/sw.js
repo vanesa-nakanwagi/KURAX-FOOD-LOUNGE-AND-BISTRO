@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kurax-v8';
+const CACHE_NAME = 'kurax-v9';
 
 async function relayStationOrderToOpenPage(data) {
   const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

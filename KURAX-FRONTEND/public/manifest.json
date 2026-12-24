@@ -1,8 +1,10 @@
 {
-  "name": "Kurax",
-  "short_name": "Kurax",
-  "description": "Kurax Bistro Restaurant Management System",
+  "id": "/",
+  "name": "Kurax Staff",
+  "short_name": "Kurax Staff",
+  "description": "Kurax staff portal",
   "start_url": "/staff/login",
+  "scope": "/",
   "display": "standalone",
   "theme_color": "#EAB308",
   "background_color": "#0a0a0a",
