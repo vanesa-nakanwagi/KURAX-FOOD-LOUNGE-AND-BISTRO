@@ -1,0 +1,26 @@
+{
+  "id": "/shisha/",
+  "name": "Kurax Shisha",
+  "short_name": "Shisha",
+  "description": "Kurax Shisha staff portal",
+  "start_url": "/shisha/",
+  "scope": "/shisha/",
+  "display": "standalone",
+  "theme_color": "#EAB308",
+  "background_color": "#0a0a0a",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icons/logo.jpeg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/logo.jpeg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

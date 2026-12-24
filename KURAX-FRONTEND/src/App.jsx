@@ -251,7 +251,9 @@ function StaffPwaInstallControls() {
   const [dismissedIosHint, setDismissedIosHint] = useState(false);
   const [installError, setInstallError] = useState('');
   const [installing, setInstalling] = useState(false);
-  const isStaff = Boolean(getStaffRoleForPath(pathname));
+  const staffRole = getStaffRoleForPath(pathname);
+  const isStaff = Boolean(staffRole);
+  const isShishaStaff = Boolean(staffRole?.startsWith('SHISHA_'));
   const { canInstall, isIos, isStandalone, installApp } = useStaffPwaInstall(isStaff);
 
   useEffect(() => {
@@ -274,10 +276,18 @@ function StaffPwaInstallControls() {
 
     const manifestLink = document.createElement('link');
     manifestLink.rel = 'manifest';
-    manifestLink.href = '/manifest.json';
+    manifestLink.href = isShishaStaff ? '/shisha-manifest.json' : '/manifest.json';
     document.head.appendChild(manifestLink);
-    return () => manifestLink.remove();
-  }, [isStaff]);
+    const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+    const previousAppleTitle = appleTitle?.getAttribute('content');
+    appleTitle?.setAttribute('content', isShishaStaff ? 'Kurax Shisha' : 'Kurax Staff');
+    return () => {
+      manifestLink.remove();
+      if (appleTitle && previousAppleTitle !== null) {
+        appleTitle.setAttribute('content', previousAppleTitle);
+      }
+    };
+  }, [isStaff, isShishaStaff]);
 
   const handleInstall = async () => {
     setInstallError('');
@@ -302,13 +312,13 @@ function StaffPwaInstallControls() {
             disabled={installing}
             className="rounded-xl bg-amber-400 px-4 py-3 text-sm font-black text-zinc-950 shadow-lg transition hover:bg-amber-300 disabled:cursor-wait disabled:opacity-70"
           >
-            {installing ? 'Opening install…' : 'Install Staff App'}
+            {installing ? 'Opening install…' : isShishaStaff ? 'Install Shisha App' : 'Install Staff App'}
           </button>}
         </div>
       )}
       {isStaff && isIos && !isStandalone && !dismissedIosHint && (
         <div role="status" className="fixed bottom-20 right-4 z-[1200] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950 shadow-lg">
-          <span>Tap Share → Add to Home Screen.</span>
+          <span>{isShishaStaff ? 'Tap Share → Add to Home Screen to add Kurax Shisha.' : 'Tap Share → Add to Home Screen.'}</span>
           <button type="button" aria-label="Dismiss install instructions" onClick={() => setDismissedIosHint(true)} className="text-lg leading-none text-amber-800">×</button>
         </div>
       )}
