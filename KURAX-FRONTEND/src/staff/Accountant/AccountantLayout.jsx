@@ -256,6 +256,7 @@ export default function AccountantLayout() {
 
   // ── Day closure state ─────────────────────────────────────────────────────
   const [isFinalizing, setIsFinalizing] = useState(false);
+  const dayClosureInFlightRef = useRef(null);
 
   // ── FETCH LIVE SUMMARY ──────────────────────────────────────────────────────
   const fetchLiveSummary = useCallback(async () => {
@@ -710,6 +711,7 @@ export default function AccountantLayout() {
   };
 
   const handleDayClosure = async () => {
+    if (dayClosureInFlightRef.current === businessDate || isFinalizing || dayClosed) return;
     if (historicalMode) {
       const countValues = Object.values(retrospectiveCounts);
       if (countValues.some((value) => value === "" || !Number.isFinite(Number(value)) || Number(value) < 0)) {
@@ -731,6 +733,7 @@ export default function AccountantLayout() {
       : "⚠️ CLOSE DAY - THIS ACTION CANNOT BE UNDONE! ⚠️\n\nThis will archive today's orders, clear station ticket boards, reset today's revenue and physical-count totals, expire pending void requests, and save a permanent audit record. Credit ledger will persist for the month.\n\nAre you absolutely sure you want to close the day?");
     if (!confirmed) return;
 
+    dayClosureInFlightRef.current = businessDate;
     setIsFinalizing(true);
     setError(null);
     
@@ -760,6 +763,7 @@ export default function AccountantLayout() {
       const data = await res.json();
       if (!res.ok) { 
         setError(data.error || "Server error — please try again."); 
+        dayClosureInFlightRef.current = null;
         setIsFinalizing(false);
         return; 
       }
@@ -801,6 +805,7 @@ export default function AccountantLayout() {
     } catch (e) {
       console.error("Day closure error:", e);
       setError("Network error — could not reach the server. Please try again.");
+      dayClosureInFlightRef.current = null;
       setIsFinalizing(false);
     }
   };

@@ -459,23 +459,23 @@ export function resolveAccountTransferTargets({ sourceName, destinationName, sou
   }
 
   if (!sourceAccount && sourceName) {
-    throw new Error(`Source account ${sourceName} was not found in the chart of accounts.`);
+    throw Object.assign(new Error(`Source account ${sourceName} was not found in the chart of accounts.`), { statusCode: 400 });
   }
   if (!destinationAccount && destinationName) {
-    throw new Error(`Destination account ${destinationName} was not found in the chart of accounts.`);
+    throw Object.assign(new Error(`Destination account ${destinationName} was not found in the chart of accounts.`), { statusCode: 400 });
   }
 
   if (!sourceAccount || !destinationAccount) {
-    throw new Error('Both source and destination accounts are required for an internal transfer.');
+    throw Object.assign(new Error('Both source and destination accounts are required for an internal transfer.'), { statusCode: 400 });
   }
   if (String(sourceAccount.code) === String(destinationAccount.code)) {
-    throw new Error('Source and destination accounts must be different.');
+    throw Object.assign(new Error('Source and destination accounts must be different.'), { statusCode: 400 });
   }
   if (!isEligibleInternalTransferAccount(sourceAccount)) {
-    throw new Error(`Source account ${sourceAccount.name} is not eligible for internal transfers.`);
+    throw Object.assign(new Error(`Source account ${sourceAccount.name} is not eligible for internal transfers.`), { statusCode: 400 });
   }
   if (!isEligibleInternalTransferAccount(destinationAccount)) {
-    throw new Error(`Destination account ${destinationAccount.name} is not eligible for internal transfers.`);
+    throw Object.assign(new Error(`Destination account ${destinationAccount.name} is not eligible for internal transfers.`), { statusCode: 400 });
   }
 
   return { source: sourceAccount, destination: destinationAccount };
@@ -484,13 +484,13 @@ export function resolveAccountTransferTargets({ sourceName, destinationName, sou
 export function buildAccountTransferJournalLines({ amount, sourceAccount, destinationAccount, description = 'Cash deposit' }) {
   const sanitizedAmount = Number(amount);
   if (!Number.isFinite(sanitizedAmount) || sanitizedAmount <= 0 || sanitizedAmount > 9999999999.99) {
-    throw new Error('Enter a valid transfer amount.');
+    throw Object.assign(new Error('Enter a valid transfer amount.'), { statusCode: 400 });
   }
   if (!sourceAccount || !destinationAccount) {
-    throw new Error('Both source and destination accounts are required for an internal transfer.');
+    throw Object.assign(new Error('Both source and destination accounts are required for an internal transfer.'), { statusCode: 400 });
   }
   if (String(sourceAccount.code || sourceAccount.account_code) === String(destinationAccount.code || destinationAccount.account_code)) {
-    throw new Error('Source and destination accounts must be different.');
+    throw Object.assign(new Error('Source and destination accounts must be different.'), { statusCode: 400 });
   }
 
   const normalizedAmount = Math.round(sanitizedAmount * 100) / 100;
@@ -1045,6 +1045,7 @@ export function resolveExpenseAccountCode(category = '') {
 }
 
 export async function createAccountTransactionJournalEntry({
+  requestId,
   amount,
   sourceAccountCode,
   destinationAccountCode,
@@ -1061,6 +1062,10 @@ export async function createAccountTransactionJournalEntry({
   const supportedTypes = new Set(['transfer', 'deposit', 'withdrawal']);
   if (!supportedTypes.has(normalizedType.toLowerCase())) {
     throw Object.assign(new Error('This accounting module supports Transfer, Deposit, and Withdrawal transactions only.'), { statusCode: 400 });
+  }
+  const requestKey = String(requestId || '').trim();
+  if (!/^[\w-]{8,100}$/.test(requestKey)) {
+    throw Object.assign(new Error('A valid transaction request ID is required.'), { statusCode: 400 });
   }
 
   const date = String(transactionDate || '').trim();
@@ -1094,10 +1099,22 @@ export async function createAccountTransactionJournalEntry({
     destinationAccount: targetAccounts.destination,
     description,
   });
+  const normalizedAmount = Math.round(Number(amount) * 100) / 100;
+  const finalDescription = String(description || '').trim() || 'Cash deposit';
+  const finalReferenceNumber = referenceNumber && String(referenceNumber).trim()
+    ? String(referenceNumber).trim()
+    : null;
+  if (finalDescription.length > 500) {
+    throw Object.assign(new Error('Enter a description of 500 characters or fewer.'), { statusCode: 400 });
+  }
+  if (finalReferenceNumber && finalReferenceNumber.length > 100) {
+    throw Object.assign(new Error('The reference number must be 100 characters or fewer.'), { statusCode: 400 });
+  }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`account_transaction:${requestKey}`]);
 
     const periodResult = await client.query(
       `SELECT period_name, status FROM public.accounting_periods
@@ -1112,25 +1129,39 @@ export async function createAccountTransactionJournalEntry({
       throw Object.assign(new Error(`${periodResult.rows[0].period_name} is a closed accounting period. Authorization or controlled reopening is required to post this transaction.`), { statusCode: 409 });
     }
 
-    const dedupKey = `account_transaction:${crypto.createHash('sha256').update(JSON.stringify({
-      amount: Number(amount),
-      sourceAccountCode: targetAccounts.source.code,
-      destinationAccountCode: targetAccounts.destination.code,
-      transactionDate: date,
-    })).digest('hex').slice(0, 24)}`;
+    const dedupKey = `account_transaction:${crypto.createHash('sha256').update(requestKey).digest('hex').slice(0, 24)}`;
 
     const existingResult = await client.query(
       `SELECT * FROM public.journal_entries WHERE source_transaction = $1 LIMIT 1 FOR UPDATE`,
       [dedupKey]
     );
     if (existingResult.rows.length) {
+      const auditResult = await client.query(
+        `SELECT details FROM public.accounting_audit_log
+         WHERE entity_type = 'journal_entry' AND entity_id = $1
+           AND action = 'account_transaction_posted'
+         ORDER BY id DESC LIMIT 1`,
+        [existingResult.rows[0].id]
+      );
+      let existingDetails = auditResult.rows[0]?.details;
+      if (typeof existingDetails === 'string') existingDetails = JSON.parse(existingDetails);
+      const samePayload = existingDetails
+        && String(existingDetails.request_id || '') === requestKey
+        && String(existingDetails.transaction_type || '').toLowerCase() === normalizedType.toLowerCase()
+        && String(existingDetails.source_account || '') === String(targetAccounts.source.code)
+        && String(existingDetails.destination_account || '') === String(targetAccounts.destination.code)
+        && String(existingDetails.transaction_date || '').slice(0, 10) === date
+        && Number(existingDetails.amount) === normalizedAmount
+        && String(existingDetails.description || '') === finalDescription
+        && (existingDetails.reference_number || null) === finalReferenceNumber;
+      if (!samePayload) {
+        throw Object.assign(new Error('This request ID was already used for a different transaction.'), { statusCode: 409 });
+      }
       await client.query('COMMIT');
       return { journal: existingResult.rows[0], duplicate: true, preview: journalLines, source_transaction: dedupKey };
     }
 
     const reference = `${normalizedType.toUpperCase().slice(0, 3)}-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
-    const finalDescription = String(description || '').trim() || 'Cash deposit';
-    const finalReferenceNumber = referenceNumber && String(referenceNumber).trim() ? String(referenceNumber).trim() : null;
     const journalResult = await client.query(
       `INSERT INTO public.journal_entries (
          reference, entry_date, business_time, description, source_transaction, posted_by, status, system_type
@@ -1158,10 +1189,11 @@ export async function createAccountTransactionJournalEntry({
        VALUES ('journal_entry', $1, 'account_transaction_posted', $2, $3)`,
       [journal.id, String(postedBy || 'Accountant').slice(0, 120) || 'Accountant', JSON.stringify({
         transaction_type: normalizedType,
+        request_id: requestKey,
         source_account: targetAccounts.source.code,
         destination_account: targetAccounts.destination.code,
         transaction_date: date,
-        amount: Number(amount),
+        amount: normalizedAmount,
         reference_number: finalReferenceNumber,
         description: finalDescription,
         source_transaction: dedupKey,
@@ -1179,6 +1211,7 @@ export async function createAccountTransactionJournalEntry({
 }
 
 export async function createInternalTransferJournalEntry({
+  requestId,
   amount,
   sourceAccountCode,
   destinationAccountCode,
@@ -1192,6 +1225,7 @@ export async function createInternalTransferJournalEntry({
   destinationAccountName = null,
 }) {
   return createAccountTransactionJournalEntry({
+    requestId,
     amount,
     sourceAccountCode,
     destinationAccountCode,

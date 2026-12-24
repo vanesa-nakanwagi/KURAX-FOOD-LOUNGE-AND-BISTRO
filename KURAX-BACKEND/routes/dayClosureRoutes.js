@@ -461,24 +461,27 @@ router.post('/close-day', requireAccountant, async (req, res) => {
       payload: { source: 'day-close', businessDate: closingDate },
       eventKey: `day-close:${closingDate}`,
     });
-    let nextBusinessDate = getNextBusinessDate(closingDate);
-    while (nextBusinessDate <= liveDate) {
-      const nextClosure = await client.query(
-        'SELECT COALESCE(day_closed, false) AS day_closed FROM public.daily_summary WHERE summary_date = $1',
-        [nextBusinessDate]
+    let nextBusinessDate = contextResult.rows[0].business_date;
+    if (!isHistoricalClose) {
+      nextBusinessDate = getNextBusinessDate(closingDate);
+      while (nextBusinessDate <= liveDate) {
+        const nextClosure = await client.query(
+          'SELECT COALESCE(day_closed, false) AS day_closed FROM public.daily_summary WHERE summary_date = $1',
+          [nextBusinessDate]
+        );
+        if (!nextClosure.rows[0]?.day_closed) break;
+        nextBusinessDate = getNextBusinessDate(nextBusinessDate);
+      }
+      const businessDateResult = await client.query(
+        `UPDATE public.system_business_context
+         SET business_date = $1, is_manual_override = false, updated_by = $2, updated_at = NOW()
+         WHERE id = 1 AND business_date = $3
+         RETURNING business_date::text AS business_date`,
+        [nextBusinessDate, actor, closingDate]
       );
-      if (!nextClosure.rows[0]?.day_closed) break;
-      nextBusinessDate = getNextBusinessDate(nextBusinessDate);
-    }
-    const businessDateResult = await client.query(
-      `UPDATE public.system_business_context
-       SET business_date = $1, is_manual_override = false, updated_by = $2, updated_at = NOW()
-       WHERE id = 1 AND business_date = $3
-       RETURNING business_date::text AS business_date`,
-      [nextBusinessDate, actor, closingDate]
-    );
-    if (!businessDateResult.rows[0]) {
-      throw new Error('Could not advance the system business date after closure.');
+      if (!businessDateResult.rows[0]) {
+        throw new Error('Could not advance the system business date after closure.');
+      }
     }
     await client.query('COMMIT');
     await invalidateCacheGroups([

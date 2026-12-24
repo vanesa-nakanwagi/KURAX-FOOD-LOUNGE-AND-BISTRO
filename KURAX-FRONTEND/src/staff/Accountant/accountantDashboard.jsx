@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Banknote, Smartphone, CreditCard, Receipt, Clock,
   Menu, Calculator, Wallet, CheckCircle2,
@@ -684,6 +684,7 @@ export default function AccountantDashboard() {
   const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().substring(0, 7));
 
   const [isFinalizing, setIsFinalizing] = useState(false);
+  const dayClosureInFlightRef = useRef(false);
 
   const fetchClosedDays = useCallback(async () => {
     setLoadingClosedDays(true);
@@ -1079,6 +1080,7 @@ export default function AccountantDashboard() {
   };
 
   const handleDayClosure = async () => {
+    if (dayClosureInFlightRef.current || isFinalizing || dayClosed) return;
     if (!hasPhysicalCount) {
       alert("Please enter the physical count before closing the day.");
       setActiveSection("PHYSICAL_COUNT");
@@ -1095,6 +1097,7 @@ export default function AccountantDashboard() {
     );
     if (!confirmed) return;
 
+    dayClosureInFlightRef.current = true;
     setIsFinalizing(true);
     setError(null);
 
@@ -1121,6 +1124,7 @@ export default function AccountantDashboard() {
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || "Server error — please try again.");
+        dayClosureInFlightRef.current = false;
         setIsFinalizing(false);
         return;
       }
@@ -1150,6 +1154,7 @@ export default function AccountantDashboard() {
     } catch (e) {
       console.error("Day closure error:", e);
       setError("Network error — could not reach the server. Please try again.");
+      dayClosureInFlightRef.current = false;
       setIsFinalizing(false);
     }
   };

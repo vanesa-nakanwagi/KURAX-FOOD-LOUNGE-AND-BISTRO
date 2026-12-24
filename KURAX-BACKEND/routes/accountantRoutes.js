@@ -34,6 +34,7 @@ import {
   createJournalEntry,
   createExpenseJournalEntry,
   createSalesJournalEntry,
+  createAccountTransactionJournalEntry,
   ensureAccountingDataModel,
   getAuditTrail,
   getBalanceSheet,
@@ -43,6 +44,7 @@ import {
   getJournalEntries,
   getAccountByCode,
   getTrialBalance,
+  isEligibleInternalTransferAccount,
   listAccounts,
   listPostableAccounts,
   postBackdatedExpense,
@@ -57,6 +59,7 @@ import {
   cacheSet,
   cacheSuccessfulResponse,
   getOrLoad,
+  invalidateCacheGroups,
 } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 
@@ -1486,6 +1489,41 @@ router.post('/accounting/cashbook', async (req, res) => {
     res.status(result.duplicate ? 200 : 201).json(result);
   } catch (error) {
     sendCashbookError(res, error, 'Could not create the cashbook transaction.');
+  }
+});
+
+router.get('/accounting/transfers/options', authenticateCashbookActor, async (req, res) => {
+  if (!getCashbookActorCapabilities(req.cashbookActor).can_create) {
+    return res.status(403).json({ error: 'You do not have permission to transfer funds between accounts.' });
+  }
+  try {
+    const accounts = (await listAccounts()).filter(isEligibleInternalTransferAccount);
+    res.json({ accounts });
+  } catch (error) {
+    sendCashbookError(res, error, 'Could not load eligible transfer accounts.');
+  }
+});
+
+router.post('/accounting/transfers', authenticateCashbookActor, async (req, res) => {
+  if (!getCashbookActorCapabilities(req.cashbookActor).can_create) {
+    return res.status(403).json({ error: 'You do not have permission to transfer funds between accounts.' });
+  }
+  try {
+    const result = await createAccountTransactionJournalEntry({
+      requestId: req.body?.request_id,
+      transactionType: 'Transfer',
+      amount: req.body?.amount,
+      sourceAccountCode: req.body?.source_account_code,
+      destinationAccountCode: req.body?.destination_account_code,
+      transactionDate: req.body?.transaction_date,
+      description: req.body?.description,
+      referenceNumber: req.body?.reference_number,
+      postedBy: req.cashbookActor.name,
+    });
+    await invalidateCacheGroups(['accounting-reports', 'historical-summary']);
+    res.status(result.duplicate ? 200 : 201).json(result);
+  } catch (error) {
+    sendCashbookError(res, error, 'Could not post the account transfer.');
   }
 });
 

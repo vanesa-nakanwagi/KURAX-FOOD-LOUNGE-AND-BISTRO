@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   Landmark,
+  ArrowDownUp,
   RefreshCw,
   RotateCcw,
   Wallet,
@@ -17,6 +18,7 @@ import API_URL from "../../config/api";
 import { downloadReportPdf } from "../reportExport";
 import ReportsPanel from "./ReportsPanel";
 import Cashbook from "./Cashbook";
+import AccountTransfers from "./AccountTransfers";
 import Pagination from "../components/Pagination";
 import { useData } from "../../customer/components/context/DataContext";
 
@@ -24,6 +26,7 @@ const VIEWS = [
   { key: "accounts", label: "Chart of Accounts", icon: BookOpen },
   { key: "cash", label: "Cash / Bank", icon: Wallet },
   { key: "cashbook", label: "Cashbook", icon: Wallet },
+  { key: "transfers", label: "Transfers", icon: ArrowDownUp },
   { key: "journals", label: "Journal Entries", icon: FileText },
   { key: "ledger", label: "General Ledger", icon: Landmark },
   { key: "audit", label: "Audit Trail", icon: ClipboardList },
@@ -341,7 +344,7 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
   }, [searchInput]);
 
   const loadView = useCallback(async (targetView = view) => {
-    if (["statements", "expenses", "cashbook"].includes(targetView)) return;
+    if (["statements", "expenses", "cashbook", "transfers"].includes(targetView)) return;
     setLoading(true);
     setError("");
     const query = new URLSearchParams({ startDate: dateRange.start, endDate: dateRange.end });
@@ -544,7 +547,9 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
         <Cashbook initialDateRange={dateRange} onDateRangeChange={changeDateRange} />
       )}
 
-      {!['statements', 'cashbook'].includes(view) && (
+      {view === "transfers" && <AccountTransfers businessDate={activeBusinessDate} />}
+
+      {!['statements', 'cashbook', 'transfers'].includes(view) && (
         <section className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3 border-b border-gray-200 pb-4">
             <div className="flex flex-wrap items-end gap-3">
