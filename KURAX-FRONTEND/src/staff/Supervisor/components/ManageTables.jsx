@@ -928,7 +928,7 @@ export default function SupervisorDashboard({ onAddItems }) {
   return (
     <div className={`min-h-full min-w-0 w-full max-w-full overflow-x-hidden pb-6 font-[Outfit] sm:pb-8 ${isDark ? "bg-zinc-950 text-white" : "bg-zinc-50 text-zinc-900"}`}>
       {/* Header */}
-      <div className={`sticky top-16 z-20 w-full border-b px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between lg:top-0
+      <div className={`w-full border-b px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between
         ${isDark ? "bg-zinc-950/80 backdrop-blur-xl border-white/5" : "bg-white/80 backdrop-blur-xl border-black/5"}`}>
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-yellow-500 flex items-center justify-center font-black text-black shadow-lg shadow-yellow-500/20">
@@ -958,7 +958,7 @@ export default function SupervisorDashboard({ onAddItems }) {
           </div>
         )}
         {/* Tabs */}
-        <div className={`mb-4 flex w-full max-w-full flex-nowrap gap-1 overflow-x-auto overscroll-x-contain rounded-xl border p-1 sm:w-fit sm:rounded-2xl ${isDark ? "border-white/5 bg-white/5" : "border-zinc-200 bg-white"}`}>
+        <div className={`mb-4 grid w-full grid-cols-3 gap-1 rounded-xl border p-1 sm:flex sm:w-fit sm:flex-nowrap sm:gap-1 sm:rounded-2xl ${isDark ? "border-white/5 bg-white/5" : "border-zinc-200 bg-white"}`}>
           {["Live", "Served", "Paid", "Credits", "Approvals", "Voided"].map(tab => {
             const isActive = activeTab === tab;
             const count = counts[tab] || 0;
@@ -972,7 +972,7 @@ export default function SupervisorDashboard({ onAddItems }) {
               : isDark ? "bg-white/10 text-zinc-400" : "bg-black/5 text-zinc-500";
             return (
               <button key={tab} onClick={() => setActiveTab(tab)}
-                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-[9px] font-black uppercase tracking-widest transition-all sm:gap-2 sm:rounded-xl sm:px-5 sm:text-[11px]
+                className={`flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 text-[8px] font-black uppercase tracking-wide transition-all sm:w-auto sm:shrink-0 sm:gap-2 sm:rounded-xl sm:px-5 sm:text-[11px] sm:tracking-widest
                   ${isActive ? `${activeStyles} shadow-lg scale-[1.02]` : isDark ? "text-zinc-500 hover:text-zinc-300" : "text-zinc-500 hover:text-zinc-900"}`}>
                 {tab}
                 {count > 0 && <span className={`px-1 py-0.5 rounded-md text-[7px] sm:text-[9px] font-black leading-none ${badgeStyles}`}>{count}</span>}

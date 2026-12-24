@@ -34,7 +34,6 @@ export default function SupervisorLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [openMenuRequest, setOpenMenuRequest] = useState(0);
   const [selectedTableData, setSelectedTableData] = useState(null);
 
   const { theme } = useTheme();
@@ -76,7 +75,6 @@ export default function SupervisorLayout() {
               setSelectedTableData({ name: order.tableName, items: order.items || [] });
               navigate("/supervisor/take-order");
               setIsMobileMenuOpen(true);
-              setOpenMenuRequest(request => request + 1);
             }}
           />
         );
@@ -95,10 +93,7 @@ export default function SupervisorLayout() {
       {/* ── Mobile hamburger ───────────────────────────────────────────────── */}
       <div className="lg:hidden fixed top-0 left-0 right-0 h-16 flex items-center px-6 z-[60] bg-transparent">
         <button
-          onClick={() => {
-            setIsMobileMenuOpen(true);
-            setOpenMenuRequest(request => request + 1);
-          }}
+          onClick={() => setIsMobileMenuOpen(true)}
           className="p-2.5 bg-yellow-500 text-black rounded-xl shadow-lg active:scale-90 transition-all"
         >
           <MenuIcon size={20} strokeWidth={3} />
@@ -118,7 +113,6 @@ export default function SupervisorLayout() {
         isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
       }`}>
         <Sidebar
-          openMenuRequest={openMenuRequest}
           onNavigate={() => setIsMobileMenuOpen(false)}
           menuItems={SUPERVISOR_MENU}
         />
