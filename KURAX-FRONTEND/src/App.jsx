@@ -5,6 +5,7 @@ import { useData } from "./customer/components/context/DataContext";
 import SEO from "./customer/components/common/SEO.jsx";
 import { getValidStaffSession } from "./staff/utils/staffSession";
 import { CASHIER_SESSION_KEY, readCashierSession } from "./staff/cashier/cashierApi";
+import { useStaffPwaInstall } from "./hooks/useStaffPwaInstall";
 // Public Pages
 const HomePage = lazy(() => import("./customer/pages/HomePage.jsx"));
 const MenusPage = lazy(() => import("./customer/pages/menuPage.jsx"));
@@ -218,105 +219,100 @@ function StaffPanelExitPrompt() {
   return null;
 }
 
-//  PWA Install Prompt Component
-function PWAInstallPrompt() {
-  const [deferredPrompt, setDeferredPrompt] = useState(null);
-  const [showPrompt, setShowPrompt] = useState(false);
-  const [isInstalled, setIsInstalled] = useState(false);
+function getStaffRoleForPath(pathname) {
+  const routes = [
+    { pattern: /^\/waiter(?:\/|$)/, roles: ['WAITER'] },
+    { pattern: /^\/kitchen(?:\/|$)/, roles: ['CHEF', 'KITCHEN_HOD'] },
+    { pattern: /^\/barman(?:\/|$)/, roles: ['BARMAN', 'BAR_HOD'] },
+    { pattern: /^\/barista(?:\/|$)/, roles: ['BARISTA', 'BARISTA_HOD'] },
+    { pattern: /^\/shisha\/mixer(?:\/|$)/, roles: ['SHISHA_CHEF'], sessionKey: 'kurax_shisha_session' },
+    { pattern: /^\/shisha\/waiter(?:\/|$)/, roles: ['SHISHA_WAITER'], sessionKey: 'kurax_shisha_session' },
+    { pattern: /^\/shisha(?:\/|$)/, roles: ['SHISHA_HOD', 'SHISHA_WAITER', 'SHISHA_CHEF'], sessionKey: 'kurax_shisha_session' },
+    { pattern: /^\/cashier(?:\/|$)/, roles: ['CASHIER'], sessionKey: CASHIER_SESSION_KEY },
+    { pattern: /^\/accountant(?:\/|$)/, roles: ['ACCOUNTANT'] },
+    { pattern: /^\/staff\/manager(?:\/|$)/, roles: ['MANAGER'] },
+    { pattern: /^\/director(?:\/|$)/, roles: ['DIRECTOR'] },
+  ];
+  const route = routes.find(candidate => candidate.pattern.test(pathname));
+  if (!route) return null;
+
+  const session = route.sessionKey === 'kurax_shisha_session'
+    ? getValidStaffSession(undefined, route.sessionKey)
+    : route.sessionKey === CASHIER_SESSION_KEY
+      ? getValidStaffSession('CASHIER', CASHIER_SESSION_KEY) || getValidStaffSession('CASHIER')
+      : getValidStaffSession();
+  const role = String(session?.role || '').toUpperCase();
+  return route.roles.includes(role) ? role : null;
+}
+
+function StaffPwaInstallControls() {
+  const { pathname } = useLocation();
+  const [, refreshSession] = useState(0);
+  const [dismissedIosHint, setDismissedIosHint] = useState(false);
+  const [installError, setInstallError] = useState('');
+  const [installing, setInstalling] = useState(false);
+  const isStaff = Boolean(getStaffRoleForPath(pathname));
+  const { canInstall, isIos, isStandalone, installApp } = useStaffPwaInstall(isStaff);
 
   useEffect(() => {
-    // Check if app is already installed (standalone mode on mobile)
-    const isStandalone = window.matchMedia('(display-mode: standalone)').matches;
-    if (isStandalone) {
-      setIsInstalled(true);
-      return;
-    }
-
-    // Listen for beforeinstallprompt event
-    const handleBeforeInstallPrompt = (e) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-      setShowPrompt(true);
-      console.log('✅ PWA installation prompt ready');
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-
-    // Check if app was installed
-    window.addEventListener('appinstalled', () => {
-      setIsInstalled(true);
-      setShowPrompt(false);
-      setDeferredPrompt(null);
-      console.log('✅ Kurax app installed successfully!');
-    });
-
+    const refresh = () => refreshSession(value => value + 1);
+    window.addEventListener('kurax:staff-session-changed', refresh);
+    window.addEventListener('storage', refresh);
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('kurax:staff-session-changed', refresh);
+      window.removeEventListener('storage', refresh);
     };
   }, []);
 
+  useEffect(() => {
+    if (!isStaff) {
+      setDismissedIosHint(false);
+      setInstallError('');
+      setInstalling(false);
+      return undefined;
+    }
+
+    const manifestLink = document.createElement('link');
+    manifestLink.rel = 'manifest';
+    manifestLink.href = '/manifest.json';
+    document.head.appendChild(manifestLink);
+    return () => manifestLink.remove();
+  }, [isStaff]);
+
   const handleInstall = async () => {
-    if (!deferredPrompt) return;
-    
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    
-    console.log(`User ${outcome} the installation`);
-    setDeferredPrompt(null);
-    setShowPrompt(false);
+    setInstallError('');
+    setInstalling(true);
+    try {
+      await installApp();
+    } catch (error) {
+      setInstallError(error instanceof Error ? error.message : 'Could not start app installation.');
+    } finally {
+      setInstalling(false);
+    }
   };
-
-  const handleDismiss = () => {
-    setShowPrompt(false);
-    // Don't show again for 7 days
-    localStorage.setItem('pwa_prompt_dismissed', Date.now().toString());
-  };
-
-  // Don't show if:
-  // - Already installed as app
-  // - User dismissed in last 7 days
-  // - On desktop (optional)
-  const dismissedTime = localStorage.getItem('pwa_prompt_dismissed');
-  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-  const shouldNotShow = isInstalled || (dismissedTime && (Date.now() - parseInt(dismissedTime) < sevenDaysMs));
-
-  if (!showPrompt || shouldNotShow) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:max-w-sm z-[1000] animate-in slide-in-from-bottom-5 duration-300">
-      <div className="bg-gradient-to-r from-yellow-500 to-yellow-600 rounded-2xl p-4 shadow-2xl border border-white/20">
-        <div className="flex items-start gap-3">
-          <div className="p-2 bg-black/20 rounded-xl">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="black" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-          </div>
-          <div className="flex-1">
-            <p className="text-black font-black text-sm uppercase tracking-tighter">Install Kurax App</p>
-            <p className="text-black/70 text-[10px] mt-0.5">Install on your home screen for quick access</p>
-          </div>
-          <div className="flex gap-2">
-            <button
-              onClick={handleInstall}
-              className="px-4 py-2 bg-black text-yellow-500 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-black/80 transition-all"
-            >
-              Install
-            </button>
-            <button
-              onClick={handleDismiss}
-              className="p-2 bg-black/20 rounded-xl text-black/60 hover:text-black transition-all"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          </div>
+    <>
+      {isStaff && !isStandalone && (canInstall || installError) && (
+        <div className="fixed bottom-20 right-4 z-[1200] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
+          {installError && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 shadow-lg">{installError}</p>}
+          {canInstall && <button
+            type="button"
+            onClick={handleInstall}
+            disabled={installing}
+            className="rounded-xl bg-amber-400 px-4 py-3 text-sm font-black text-zinc-950 shadow-lg transition hover:bg-amber-300 disabled:cursor-wait disabled:opacity-70"
+          >
+            {installing ? 'Opening install…' : 'Install Staff App'}
+          </button>}
         </div>
-      </div>
-    </div>
+      )}
+      {isStaff && isIos && !isStandalone && !dismissedIosHint && (
+        <div role="status" className="fixed bottom-20 right-4 z-[1200] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950 shadow-lg">
+          <span>Tap Share → Add to Home Screen.</span>
+          <button type="button" aria-label="Dismiss install instructions" onClick={() => setDismissedIosHint(true)} className="text-lg leading-none text-amber-800">×</button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -396,8 +392,7 @@ export default function App() {
         </Routes>
       </Suspense>
       
-      {/*  PWA Install Prompt - Shows on all pages */}
-      <PWAInstallPrompt />
+      <StaffPwaInstallControls />
       <InternalStaffNotifications />
     </>
   );

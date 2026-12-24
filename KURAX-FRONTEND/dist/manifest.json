@@ -2,7 +2,7 @@
   "name": "Kurax",
   "short_name": "Kurax",
   "description": "Kurax Bistro Restaurant Management System",
-  "start_url": "/",
+  "start_url": "/staff/login",
   "display": "standalone",
   "theme_color": "#EAB308",
   "background_color": "#0a0a0a",

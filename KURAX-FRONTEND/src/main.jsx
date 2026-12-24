@@ -8,6 +8,8 @@ import { CartProvider } from "./customer/components/context/CartContext";
 import { ThemeProvider } from "./customer/components/context/ThemeContext";
 import { DataProvider } from './customer/components/context/DataContext';
 
+window.addEventListener("beforeinstallprompt", event => event.preventDefault());
+
 function RouteDataProvider({ children }) {
   const { pathname } = useLocation();
   return (
