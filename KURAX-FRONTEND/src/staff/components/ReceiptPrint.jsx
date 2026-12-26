@@ -218,9 +218,6 @@ export default function ReceiptPrint({ receipt, onClose }) {
             {receipt.fdn && <p>FDN: {receipt.fdn}</p>}
             {receipt.verificationCode && <p className="break-words">Verification: {receipt.verificationCode}</p>}
             {receipt.efrisLoading && <p>EFRIS: Fiscalizing...</p>}
-            {!receipt.efrisLoading && receipt.efrisStatus && (
-              <p>EFRIS: {receipt.efrisStatus}</p>
-            )}
             {!receipt.efrisLoading && receipt.efrisError && (
               <p role="alert" className="break-words text-red-700">EFRIS error: {receipt.efrisError}</p>
             )}
