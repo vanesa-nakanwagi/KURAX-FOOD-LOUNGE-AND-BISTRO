@@ -255,7 +255,9 @@ export default function PerformanceDashboard({ theme = "light" }) {
   const [staffTargets, setStaffTargets] = useState({ daily_order_target: null, monthly_income_target: null });
   const [confirmedQueue, setConfirmedQueue] = useState([]);
   const [credits, setCredits] = useState([]);
+  const [creditSummaryPeriod, setCreditSummaryPeriod] = useState("day");
   const [creditSummaryDate, setCreditSummaryDate] = useState(selectedBusinessDate);
+  const [creditSummaryMonth, setCreditSummaryMonth] = useState(selectedBusinessDate.slice(0, 7));
   const [monthlyIncomeData, setMonthlyIncomeData] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [fetchError, setFetchError] = useState(null);
@@ -439,8 +441,10 @@ export default function PerformanceDashboard({ theme = "light" }) {
   ), [credits, selectedBusinessDate]);
 
   const creditSummaryCredits = useMemo(() => credits.filter(credit =>
-    formatOrderDate(credit.business_date || credit.created_at) === creditSummaryDate
-  ), [credits, creditSummaryDate]);
+    creditSummaryPeriod === "month"
+      ? formatOrderDate(credit.business_date || credit.created_at)?.slice(0, 7) === creditSummaryMonth
+      : formatOrderDate(credit.business_date || credit.created_at) === creditSummaryDate
+  ), [credits, creditSummaryDate, creditSummaryMonth, creditSummaryPeriod]);
   const creditStats = useMemo(() => summarizeCredits(creditSummaryCredits), [creditSummaryCredits]);
 
   const recentOrderItems = useMemo(() => {
@@ -559,13 +563,27 @@ export default function PerformanceDashboard({ theme = "light" }) {
             label="Credit Summary"
             accent="bg-gradient-to-br from-purple-500 to-purple-600"
           >
-            <label className="sr-only" htmlFor="waiter-credit-summary-date">Credit summary date</label>
+            <div className="mb-2 flex gap-1">
+              {["day", "month"].map(period => (
+                <button
+                  key={period}
+                  type="button"
+                  aria-pressed={creditSummaryPeriod === period}
+                  onClick={() => setCreditSummaryPeriod(period)}
+                  className={`rounded-md px-2 py-1 text-[9px] font-bold uppercase ${creditSummaryPeriod === period ? "bg-white text-purple-700" : "bg-white/10 text-white/75"}`}
+                >
+                  {period}
+                </button>
+              ))}
+            </div>
             <input
-              id="waiter-credit-summary-date"
-              type="date"
-              value={creditSummaryDate}
-              max={selectedBusinessDate}
-              onChange={event => setCreditSummaryDate(event.target.value)}
+              aria-label={`Credit summary ${creditSummaryPeriod}`}
+              type={creditSummaryPeriod === "month" ? "month" : "date"}
+              value={creditSummaryPeriod === "month" ? creditSummaryMonth : creditSummaryDate}
+              max={creditSummaryPeriod === "month" ? selectedBusinessDate.slice(0, 7) : selectedBusinessDate}
+              onChange={event => creditSummaryPeriod === "month"
+                ? setCreditSummaryMonth(event.target.value)
+                : setCreditSummaryDate(event.target.value)}
               className="mb-2 w-full rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[10px] font-bold text-white [color-scheme:dark]"
             />
             <div className="space-y-1 mt-1">
