@@ -302,7 +302,8 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
         `UPDATE public.orders
          SET items = $1::jsonb, total = $2, payment_method = $3, is_paid = true,
              payment_confirmed = true, paid_at = $4, transaction_id = $5,
-             status = 'Paid', timestamp = $4, updated_at = $4
+             status = 'Paid', timestamp = $4, updated_at = $4,
+             date = $8::date, business_date = $8::date
          WHERE id = $6 AND public_order_ref = $7 AND payment_confirmed = false
          RETURNING id`,
         [
@@ -313,6 +314,7 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
           transactionId,
           paymentRequest.order_id,
           paymentRequest.public_order_ref,
+          req.businessDate,
         ]
       );
       if (!orderResult.rows.length) {
@@ -337,9 +339,9 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
       `UPDATE public.public_payment_requests
        SET status = 'Confirmed', transaction_id = $1, confirmed_by = $2, confirmed_by_staff_id = $3,
            confirmed_at = NOW(), order_id = $4, preparation_status = 'Preparing',
-           updated_at = NOW()
+           business_date = $6::date, updated_at = NOW()
        WHERE id = $5`,
-      [transactionId, req.cashier.name, req.cashier.id, committedOrderId, paymentRequest.id]
+      [transactionId, req.cashier.name, req.cashier.id, committedOrderId, paymentRequest.id, req.businessDate]
     );
 
     for (const [index, payment] of paymentLines.entries()) {

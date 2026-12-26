@@ -14,6 +14,7 @@ import { CASHIER_SESSION_KEY, cashierAuthHeaders, readCashierSession } from "./c
 const MENU_ITEMS = [
   { id: "PENDING",     label: "My Collection",  icon: LayoutDashboard },
   { id: "LIVE_QUEUE",  label: "Live Queue",     icon: Clock },
+  { id: "PASTRIES",    label: "Pastries Orders", icon: BookOpen },
   { id: "CLOSED",      label: "Order Status",   icon: RotateCcw },
   { id: "TABLES",      label: "View Tables",    icon: Table2 },
   { id: "COMPS",       label: "Comp Requests",  icon: Sparkles },
@@ -37,6 +38,7 @@ export default function SideBar({
   deliveryBadge = 0,
   creditBadge   = 0,
   liveQueueBadge = 0,
+  pastryQueueBadge = 0,
 }) {
   const { theme } = useTheme();
   const { currentUser, setCurrentUser } = useData();
@@ -140,6 +142,7 @@ export default function SideBar({
     if (itemId === "CREDITS") return creditBadge;
     if (itemId === "COMPS") return complimentaryBadge;
     if (itemId === "LIVE_QUEUE") return liveQueueBadge;
+    if (itemId === "PASTRIES") return pastryQueueBadge;
     return 0;
   };
 

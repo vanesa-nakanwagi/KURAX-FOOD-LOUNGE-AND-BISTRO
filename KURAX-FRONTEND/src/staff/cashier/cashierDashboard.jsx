@@ -105,6 +105,42 @@ function isComplimentaryQueuePayment(queue) {
   return queue?.is_item === true && queue?.item?.complimentary === true;
 }
 
+function mapCashierQueueRow(order) {
+  return {
+    id: order.id,
+    table_name: order.table_name,
+    label: order.label || `Order #${order.id}`,
+    requested_by: order.requested_by || order.waiter_name || "Waiter",
+    method: order.method || null,
+    amount: Number(order.amount) || 0,
+    status: order.status || "Pending",
+    created_at: order.created_at,
+    age_minutes: Math.floor((Date.now() - new Date(order.created_at)) / 60000),
+    credit_name: order.credit_name,
+    credit_phone: order.credit_phone,
+    credit_pay_by: order.credit_pay_by,
+    is_item: order.is_item,
+    is_public_order: order.is_public_order === true,
+    is_pastry_order: order.is_pastry_order === true,
+    public_order_ref: order.public_order_ref,
+    preparation_status: order.preparation_status || "NotSent",
+    customer_name: order.customer_name,
+    customer_email: order.customer_email,
+    mobile_money_number: order.mobile_money_number,
+    payment_provider: order.payment_provider,
+    delivery_type: order.delivery_type,
+    city: order.city,
+    location_desc: order.location_desc,
+    order_items: Array.isArray(order.order_items) ? order.order_items : [],
+    manual_pour_items: Array.isArray(order.manual_pour_items) ? order.manual_pour_items : [],
+    item: order.item,
+    transaction_id: order.transaction_id,
+    order_ids: order.order_ids,
+    public_payment_status: order.public_payment_status,
+    public_reject_reason: order.public_reject_reason,
+  };
+}
+
 const CASHIER_PAYMENT_OPTIONS = [
   { value: "Cash", label: "Cash" },
   { value: "Card", label: "Card" },
@@ -263,6 +299,8 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const [efrisMessage,       setEfrisMessage]       = useState("");
 
   const [liveQueue,          setLiveQueue]          = useState([]);
+  const [pastryQueue,        setPastryQueue]        = useState([]);
+  const [pastryQueueError,   setPastryQueueError]   = useState("");
   const [queueError,        setQueueError]         = useState("");
   const [specialDiscountSettings, setSpecialDiscountSettings] = useState({
     max_discount_type: "percentage",
@@ -331,8 +369,9 @@ export default function CashierDashboard({ onCashCounterChange }) {
 
 
   const fetchAll = useCallback(async () => {
-    const [qResult, cResult, hResult, pResult, discountResult] = await Promise.allSettled([
+    const [qResult, pastryResult, cResult, hResult, pResult, discountResult] = await Promise.allSettled([
         fetch(`${API_URL}/api/cashier-ops/cashier-queue`, { headers: cashierAuthHeaders() }),
+        fetch(`${API_URL}/api/cashier-ops/pastry-queue`, { headers: cashierAuthHeaders() }),
         fetch(`${API_URL}/api/credits`),
         fetch(`${API_URL}/api/cashier-ops/cashier-history`),
         fetch(`${API_URL}/api/summaries/petty-cash?date=${activeBusinessDate}`, {
@@ -351,38 +390,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
         if (qRes.ok) {
           setQueueError("");
           const rows = await qRes.json();
-          setLiveQueue(rows.map(o => ({
-            id:            o.id,
-            table_name:    o.table_name,
-            label:         o.label || `Order #${o.id}`,
-            requested_by:  o.requested_by || o.waiter_name || "Waiter",
-            method:        o.method || null,
-            amount:        Number(o.amount) || 0,
-            status:        o.status || "Pending",
-            created_at:    o.created_at,
-            age_minutes:   Math.floor((Date.now() - new Date(o.created_at)) / 60000),
-            credit_name:   o.credit_name,
-            credit_phone:  o.credit_phone,
-            credit_pay_by: o.credit_pay_by,
-            is_item:       o.is_item,
-            is_public_order: o.is_public_order === true,
-            public_order_ref: o.public_order_ref,
-            preparation_status: o.preparation_status || "NotSent",
-            customer_name: o.customer_name,
-            customer_email: o.customer_email,
-            mobile_money_number: o.mobile_money_number,
-            payment_provider: o.payment_provider,
-            delivery_type: o.delivery_type,
-            city: o.city,
-            location_desc: o.location_desc,
-            order_items: Array.isArray(o.order_items) ? o.order_items : [],
-            manual_pour_items: Array.isArray(o.manual_pour_items) ? o.manual_pour_items : [],
-            item: o.item,
-            transaction_id: o.transaction_id,
-            order_ids: o.order_ids,
-            public_payment_status: o.public_payment_status,
-            public_reject_reason: o.public_reject_reason,
-          })));
+          setLiveQueue(rows.map(mapCashierQueueRow));
         } else {
           const error = await qRes.json().catch(() => ({}));
           setQueueError(error.error || "Unable to load cashier payment queue.");
@@ -390,6 +398,23 @@ export default function CashierDashboard({ onCashCounterChange }) {
       } catch (error) {
         console.error("Cashier payment queue response failed:", error);
         setQueueError("Unable to load cashier payment queue.");
+      }
+    }
+
+    if (pastryResult.status === "rejected") {
+      console.error("Cashier pastry queue request failed:", pastryResult.reason);
+      setPastryQueueError("Unable to reach the pastry orders queue. Please retry.");
+    } else if (!pastryResult.value.ok) {
+      const error = await pastryResult.value.json().catch(() => ({}));
+      setPastryQueueError(error.error || "Unable to load pastry orders.");
+    } else {
+      try {
+        const pastryRows = await pastryResult.value.json();
+        setPastryQueue(pastryRows.map(mapCashierQueueRow));
+        setPastryQueueError("");
+      } catch (error) {
+        console.error("Cashier pastry queue response failed:", error);
+        setPastryQueueError("Unable to load pastry orders.");
       }
     }
 
@@ -1202,6 +1227,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
         deliveryBadge={deliveryBadge}
         creditBadge={totalCreditsNeedingAction}
         liveQueueBadge={normalQueue.length}
+        pastryQueueBadge={pastryQueue.length}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -1420,6 +1446,51 @@ export default function CashierDashboard({ onCashCounterChange }) {
               ) : (
                 <div className="space-y-4">
                   {normalQueue.map(order => (
+                    <LiveOrderCard
+                      key={order.id}
+                      order={order}
+                      isAnimating={animatingIds.includes(order.id)}
+                      onConfirm={() => openModal(order)}
+                      onDelivery={() => setDeliveryOrder(order)}
+                      onCreditView={() => navigateToSection("CREDITS")}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeSection === "PASTRIES" && (
+            <div className="space-y-6 animate-in fade-in slide-in-from-top-4 duration-700">
+              <div>
+                <h2 className="text-2xl font-black text-black uppercase tracking-tighter">Pastries Orders</h2>
+                <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">
+                  Website pastry requests waiting for payment confirmation
+                </p>
+              </div>
+              {dayClosed ? (
+                <div className="py-16 text-center border-2 border-dashed border-black/10 rounded-[3rem] bg-zinc-50/50">
+                  <ShieldCheck size={32} className="mx-auto text-zinc-400 mb-4" />
+                  <p className="text-zinc-500 font-black uppercase text-[10px] tracking-widest italic">Day Closed – No payments can be processed</p>
+                </div>
+              ) : qLoading ? (
+                <div className="space-y-3">
+                  {[...Array(2)].map((_, i) => (
+                    <div key={i} className="h-28 rounded-[2.5rem] bg-zinc-100/50 animate-pulse border border-black/5" />
+                  ))}
+                </div>
+              ) : pastryQueueError ? (
+                <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
+                  {pastryQueueError}
+                </div>
+              ) : pastryQueue.length === 0 ? (
+                <div className="py-16 text-center border-2 border-dashed border-black/10 rounded-[3rem] bg-zinc-50/50">
+                  <ShieldCheck size={32} className="mx-auto text-zinc-400 mb-4" />
+                  <p className="text-zinc-500 font-black uppercase text-[10px] tracking-widest italic">No pending pastry orders</p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {pastryQueue.map(order => (
                     <LiveOrderCard
                       key={order.id}
                       order={order}

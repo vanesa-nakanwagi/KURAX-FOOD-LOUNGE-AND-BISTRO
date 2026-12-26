@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from './components/LogoutConfirmDialog';
-import { ArrowRight, BellRing, Boxes, ChefHat, ClipboardList, CircleDollarSign, Coffee, Download, FileSpreadsheet, LogOut, RefreshCw, Search, Wine } from 'lucide-react';
+import { ArrowRight, BellRing, Boxes, ChefHat, ClipboardList, CircleDollarSign, Coffee, Download, FileSpreadsheet, LogOut, Menu, RefreshCw, Search, Wine, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import ProductionPanel from './components/ProductionPanel';
 import API_URL from '../config/api';
@@ -114,6 +114,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   const [downloadingExcel, setDownloadingExcel] = useState(false);
   const [refreshCounter, setRefreshCounter] = useState(0);
   const [showLogoutDialog, setShowLogoutDialog] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [claimingWorkId, setClaimingWorkId] = useState(null);
   const [claimPin, setClaimPin] = useState('');
   const [claimAllPins, setClaimAllPins] = useState({});
@@ -702,6 +703,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   const tabs = isManagement ? [['reports', 'Department reports', CircleDollarSign]] : [
     ['orders', 'My Production', ClipboardList], ['inventory', 'Inventory', Boxes], ['reports', 'Reports', CircleDollarSign],
   ];
+  const activeTabLabel = tabs.find(([key]) => key === tab)?.[1] || 'Department workspace';
 
   return (
     <main className={`min-h-screen ${isManagement ? 'bg-white text-black' : 'bg-[#f4f3ef] text-zinc-900'}`}>
@@ -720,8 +722,17 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       {!isManagement ? (
         <header className="border-b border-zinc-200 bg-white">
           <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-5 py-4 md:px-8">
-            <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-zinc-900 text-amber-300"><DepartmentIcon size={21} /></span><div><p className="text-xs font-black uppercase tracking-[0.18em]">Kurax · Internal</p><p className="text-xs text-zinc-500">{config.label} Department</p></div></div>
-            <div className="flex items-center gap-3"><span className="hidden text-right sm:block"><span className="block text-sm font-bold">{session.name}</span><span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{role.replaceAll('_', ' ')}</span></span><button onClick={() => setRefreshCounter(value => value + 1)} className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-semibold hover:bg-zinc-50"><RefreshCw size={15} /> Refresh</button><button onClick={signOut} className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-semibold hover:bg-zinc-50"><LogOut size={15} /> Sign out</button></div>
+            <div className="flex items-center gap-3">
+              <span className="grid h-10 w-10 place-items-center rounded-xl bg-zinc-900 text-amber-300"><DepartmentIcon size={21} /></span>
+              <div><p className="text-xs font-black uppercase tracking-[0.18em]">Kurax · Internal</p><p className="text-xs text-zinc-500">{config.label} Department</p></div>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="hidden text-right sm:block"><span className="block text-sm font-bold">{session.name}</span><span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{role.replaceAll('_', ' ')}</span></span>
+              <button type="button" onClick={() => setRefreshCounter(value => value + 1)} className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-semibold hover:bg-zinc-50">
+                <RefreshCw size={15} /> Refresh
+              </button>
+              <button onClick={signOut} className="hidden items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-semibold hover:bg-zinc-50 sm:inline-flex"><LogOut size={15} /> Sign out</button>
+            </div>
           </div>
         </header>
       ) : (
@@ -732,17 +743,42 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
           </div>
         </header>
       )}
-      {!isManagement && <div className="mx-auto mb-6 flex max-w-[1440px] flex-col justify-between gap-4 px-5 pt-6 sm:flex-row sm:items-end md:px-8"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-amber-700">Department control</p><h1 className="mt-1 text-3xl font-black tracking-tight">{config.title}</h1></div><div className="text-xs font-medium text-zinc-500">Connected to restaurant orders and waiter updates</div></div>}
       <div className={`mx-auto ${isManagement ? 'w-full px-5 py-6 sm:px-8' : 'max-w-[1440px] px-5 pb-8 md:px-8'}`}>
-        {!isManagement && <nav className="mb-6 flex gap-1 overflow-x-auto border-b border-zinc-200" aria-label="Department workspace">
-          {tabs.map(([key, label, Icon]) => <NavLink key={key} to={`${departmentBasePath}/${key}`} end className={({ isActive }) => `flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-bold transition ${isActive ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}><Icon size={16} /> {label}</NavLink>)}
-        </nav>}
+        {!isManagement && <div className="relative mb-6 border-b border-zinc-200">
+          <div className="flex items-center justify-between py-2 sm:hidden">
+            <span className="text-sm font-bold text-zinc-900">{activeTabLabel}</span>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(open => !open)}
+              aria-label={mobileNavOpen ? 'Close department menu' : 'Open department menu'}
+              aria-expanded={mobileNavOpen}
+              aria-controls="department-mobile-navigation"
+              className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-semibold text-zinc-800"
+            >
+              {mobileNavOpen ? <X size={17} /> : <Menu size={17} />}
+              Menu
+            </button>
+          </div>
+          {mobileNavOpen && <nav id="department-mobile-navigation" className="absolute left-0 right-0 z-20 space-y-1 rounded-lg border border-zinc-200 bg-white p-2 shadow-lg sm:hidden" aria-label="Department workspace">
+            {tabs.map(([key, label, Icon]) => <NavLink key={key} to={`${departmentBasePath}/${key}`} end onClick={() => setMobileNavOpen(false)} className={({ isActive }) => `flex items-center gap-2 rounded-md px-3 py-3 text-sm font-bold transition ${isActive ? 'bg-amber-50 text-zinc-950' : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'}`}><Icon size={16} /> {label}</NavLink>)}
+            <button type="button" onClick={() => { setMobileNavOpen(false); setShowStationQueue(true); }} className="flex w-full items-center gap-2 rounded-md px-3 py-3 text-left text-sm font-bold text-zinc-700 transition hover:bg-amber-50">
+              <ArrowRight size={16} /> Open station
+            </button>
+            <div className="my-1 border-t border-zinc-100" />
+            <button type="button" onClick={() => { setMobileNavOpen(false); signOut(); }} className="flex w-full items-center gap-2 rounded-md px-3 py-3 text-left text-sm font-bold text-rose-700 transition hover:bg-rose-50">
+              <LogOut size={16} /> Sign out
+            </button>
+          </nav>}
+          <nav className="hidden gap-1 overflow-x-auto sm:flex" aria-label="Department workspace">
+            {tabs.map(([key, label, Icon]) => <NavLink key={key} to={`${departmentBasePath}/${key}`} end className={({ isActive }) => `flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-bold transition ${isActive ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}><Icon size={16} /> {label}</NavLink>)}
+          </nav>
+        </div>}
         {error && <div className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">{error}</div>}
         {isManagement && reportLoading && <p role="status" className="mb-4 text-sm font-semibold text-zinc-600">Loading department report…</p>}
 
         {tab === 'orders' && !isManagement && <section>
-          <div className="mb-4 flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-lg font-black">My Production</h2><p className="text-sm text-zinc-500">Claim unassigned items with a staff PIN and follow production progress. Updates automatically.</p></div><div className="flex flex-wrap items-center gap-2"><label className="relative block"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" /><input aria-label="Search tables" type="search" placeholder="Search table..." value={tableSearch} onChange={event => setTableSearch(event.target.value)} className="w-full rounded-lg border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm sm:w-48" /></label><button onClick={() => setTicketView('active')} className={`rounded-lg px-3 py-2 text-xs font-bold ${ticketView === 'active' ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-600'}`}>Active</button><button onClick={() => setTicketView('completed')} className={`rounded-lg px-3 py-2 text-xs font-bold ${ticketView === 'completed' ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-600'}`}>Completed</button><button onClick={() => setShowStationQueue(true)} className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-zinc-950 hover:bg-amber-300">Open station <ArrowRight size={16} /></button></div></div>
-          <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">{[
+          <div className="mb-4 flex flex-wrap items-end justify-between gap-3"><div className="flex w-full flex-wrap items-center gap-2"><label className="relative block w-full sm:w-48"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" /><input aria-label="Search tables" type="search" placeholder="Search tables..." value={tableSearch} onChange={event => setTableSearch(event.target.value)} className="w-full rounded-lg border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm" /></label><button onClick={() => setTicketView('active')} className={`rounded-lg px-3 py-2 text-xs font-bold ${ticketView === 'active' ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-600'}`}>Active</button><button onClick={() => setTicketView('completed')} className={`rounded-lg px-3 py-2 text-xs font-bold ${ticketView === 'completed' ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-600'}`}>Completed</button><button onClick={() => setShowStationQueue(true)} className="hidden items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-zinc-950 hover:bg-amber-300 sm:inline-flex">Open station <ArrowRight size={16} /></button></div></div>
+          <div className="mb-4 hidden grid-cols-2 gap-3 sm:grid sm:grid-cols-3 xl:grid-cols-6">{[
             ['Open', activeTickets.length], ['Pending', activeTickets.filter(ticket => String(ticket.status || '').toLowerCase() === 'pending').length], ['Preparing', activeTickets.filter(ticket => String(ticket.status || '').toLowerCase() === 'preparing').length], ['Completed today', completedTodayCount],
             ['Voided items', voidedProductionItems.length], ['Voided quantity / total', `${voidedProductionQuantity} · ${money(voidedProductionValue)}`],
           ].map(([label, value]) => <div key={label} className="rounded-xl border border-zinc-200 bg-white p-4"><p className="text-xs font-bold uppercase tracking-wider text-zinc-500">{label}</p><p className="mt-2 text-2xl font-black">{value}</p></div>)}</div>

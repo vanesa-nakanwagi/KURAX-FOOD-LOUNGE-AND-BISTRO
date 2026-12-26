@@ -2550,6 +2550,50 @@ router.get('/rejected-public-requests', requireCashier, async (req, res) => {
   }
 });
 
+const publicPastryOrderPredicate = `EXISTS (
+  SELECT 1
+  FROM jsonb_array_elements(
+    CASE WHEN jsonb_typeof(p.items) = 'array' THEN p.items ELSE '[]'::jsonb END
+  ) AS pastry_items(item)
+  WHERE LOWER(BTRIM(COALESCE(pastry_items.item->>'category', ''))) IN ('pastry', 'pastries')
+     OR NULLIF(BTRIM(COALESCE(pastry_items.item->>'needed_by', '')), '') IS NOT NULL
+)`;
+
+router.get("/pastry-queue", requireCashier, async (_req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT cq.*,
+              true AS is_public_order,
+              true AS is_pastry_order,
+              p.public_order_ref,
+              p.customer_name,
+              p.customer_email,
+              p.mobile_money_number,
+              p.payment_provider,
+              p.delivery_type,
+              p.city,
+              p.location_desc,
+              p.items AS order_items,
+              p.status AS public_payment_status,
+              p.preparation_status,
+              p.reject_reason AS public_reject_reason
+       FROM public.public_payment_requests p
+       JOIN public.cashier_queue cq ON cq.id = p.cashier_queue_id
+       WHERE p.status = 'Pending'
+         AND cq.status = 'Pending'
+         AND p.preparation_status IN ('NotSent', 'Ready')
+         AND ${publicPastryOrderPredicate}
+       ORDER BY cq.created_at ASC
+       LIMIT 500`
+    );
+    res.set('Cache-Control', 'private, no-store');
+    return res.json(result.rows);
+  } catch (err) {
+    console.error("Cashier pastry queue fetch failed:", err);
+    return res.status(500).json({ error: "Failed to fetch pastry orders" });
+  }
+});
+
 router.get("/cashier-queue", requireCashier, async (req, res) => {
   try {
     const result = await pool.query(
@@ -2574,6 +2618,7 @@ router.get("/cashier-queue", requireCashier, async (req, res) => {
             AND (p.id IS NULL OR p.preparation_status IN ('NotSent', 'Ready'))
           ) OR p.status = 'Rejected'
        )
+         AND NOT (p.id IS NOT NULL AND ${publicPastryOrderPredicate})
          AND COALESCE(cq.business_date, (cq.created_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date
        ORDER BY cq.created_at ASC
        LIMIT 500`,

@@ -1,6 +1,7 @@
 export const CASHIER_SECTION_PATHS = Object.freeze({
   PENDING: "collection",
   LIVE_QUEUE: "live-queue",
+  PASTRIES: "pastry-orders",
   CLOSED: "order-status",
   TABLES: "tables",
   COMPS: "comp-requests",
