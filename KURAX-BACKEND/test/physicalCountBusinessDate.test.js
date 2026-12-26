@@ -104,10 +104,14 @@ test('physical count treats a saved all-zero count as present', async () => {
 
 test('physical count saves or updates the active business date only', async () => {
   const calls = [];
-  pool.query = async (sql, params) => {
-    calls.push({ sql, params });
-    return { rows: sql.includes('RETURNING id') ? [{ id: 1 }] : [] };
-  };
+  const originalConnect = pool.connect;
+  pool.connect = async () => ({
+    async query(sql, params) {
+      calls.push({ sql, params });
+      return { rows: sql.includes('UPDATE physical_counts') ? [] : sql.includes('RETURNING id') ? [{ id: 1 }] : [] };
+    },
+    release() {},
+  });
 
   try {
     await withServer(createApp(), async (url) => {
@@ -119,13 +123,16 @@ test('physical count saves or updates the active business date only', async () =
       assert.equal(response.status, 200);
     });
   } finally {
-    pool.query = originalQuery;
+    pool.connect = originalConnect;
   }
 
-  assert.deepEqual(calls[0].params, ['2026-12-23']);
-  assert.match(calls[1].sql, /ON CONFLICT \(count_date\) DO UPDATE/);
-  assert.match(calls[1].sql, /momo_mtn/);
-  assert.match(calls[1].sql, /momo_airtel/);
-  assert.match(calls[1].sql, /saved/);
-  assert.equal(calls[1].params[0], '2026-12-23');
+  assert.deepEqual(calls[1].params, ['physical-count:2026-12-23']);
+  assert.match(calls[2].sql, /UPDATE physical_counts/);
+  assert.match(calls[2].sql, /momo_mtn/);
+  assert.match(calls[2].sql, /momo_airtel/);
+  assert.match(calls[2].sql, /saved/);
+  assert.deepEqual(calls[2].params, ['2026-12-23', 100, 0, 0, 0, '', 0, 0]);
+  assert.match(calls[3].sql, /INSERT INTO physical_counts/);
+  assert.doesNotMatch(calls[3].sql, /ON CONFLICT/);
+  assert.equal(calls[3].params[0], '2026-12-23');
 });

@@ -748,46 +748,54 @@ router.post('/physical-count', async (req, res) => {
     return res.status(400).json({ error: 'Missing required numeric fields' });
   }
 
+  let client;
   try {
-    
-    await pool.query(
-      `UPDATE physical_counts SET saved = true WHERE count_date = $1 AND saved = false`,
-      [countDate]
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`physical-count:${countDate}`]);
+    const values = [
+      countDate,
+      Number(cash),
+      Number(mtn),
+      Number(airtel),
+      Number(card),
+      notes || '',
+      Number(creditSettledToday || 0),
+      Number(creditOutstandingToday || 0)
+    ];
+    const updated = await client.query(
+      `UPDATE physical_counts
+       SET cash = $2,
+           momo_mtn = $3,
+           momo_airtel = $4,
+           card = $5,
+           notes = $6,
+           credit_settled_today = $7,
+           credit_outstanding_today = $8,
+           saved = true,
+           created_at = NOW()
+       WHERE count_date = $1
+       RETURNING id`,
+      values
     );
-
-    const result = await pool.query(
+    const saved = updated.rows[0] || (await client.query(
       `INSERT INTO physical_counts
          (count_date, cash, momo_mtn, momo_airtel, card, notes,
           credit_settled_today, credit_outstanding_today, saved, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, NOW())
-       ON CONFLICT (count_date) DO UPDATE SET
-         cash = EXCLUDED.cash,
-         momo_mtn = EXCLUDED.momo_mtn,
-         momo_airtel = EXCLUDED.momo_airtel,
-         card = EXCLUDED.card,
-         notes = EXCLUDED.notes,
-         credit_settled_today = EXCLUDED.credit_settled_today,
-         credit_outstanding_today = EXCLUDED.credit_outstanding_today,
-         saved = true,
-         created_at = NOW()
        RETURNING id`,
-      [
-        countDate,
-        Number(cash),
-        Number(mtn),
-        Number(airtel),
-        Number(card),
-        notes || '',
-        Number(creditSettledToday || 0),
-        Number(creditOutstandingToday || 0)
-      ]
-    );
+      values
+    )).rows[0];
+    await client.query('COMMIT');
 
-    console.log(`Physical count saved with id ${result.rows[0].id}`);
-    res.json({ success: true, id: result.rows[0].id });
+    console.log(`Physical count saved with id ${saved.id}`);
+    res.json({ success: true, id: saved.id });
   } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
     console.error(' POST /physical-count error:', err.message);
     res.status(500).json({ error: err.message });
+  } finally {
+    if (client) client.release();
   }
 });
 
