@@ -137,11 +137,13 @@ export function getOrderServiceState(items = []) {
 
 export function getServiceTabItems(items = [], tab) {
   const rows = Array.isArray(items) ? items : [];
+  const isOutstandingServiceItem = item =>
+    !isItemFullyPaid(item) && !hasOutstandingCreditItems({ items: [item] });
   if (tab === "Served") {
-    return rows.filter(isOrderItemServed);
+    return rows.filter(item => isOrderItemServed(item) && isOutstandingServiceItem(item));
   }
   if (tab === "Live") {
-    return rows.filter(item => !isItemFullyPaid(item));
+    return rows.filter(isOutstandingServiceItem);
   }
   return rows;
 }
@@ -238,7 +240,13 @@ export function hasOutstandingCreditItems(order) {
   return Array.isArray(items) &&
     items.some(item => Array.isArray(item?.unitStates)
       ? item.unitStates.some(state =>
-        state?.creditRequested === true && state?.paid !== true && state?.voidProcessed !== true
+        state?.creditRequested === true
+        && state?.creditRejected !== true
+        && item?.creditRejected !== true
+        && state?.paid !== true
+        && state?.voidProcessed !== true
       )
-      : item?.creditRequested === true && !isItemFullyPaid(item));
+      : item?.creditRequested === true
+        && item?.creditRejected !== true
+        && !isItemFullyPaid(item));
 }

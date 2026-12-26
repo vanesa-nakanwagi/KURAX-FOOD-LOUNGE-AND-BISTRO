@@ -469,8 +469,8 @@ export default function PerformanceDashboard({ theme = "light" }) {
   const selectedDayBadge = selectedBusinessDate === getTodayLocal() ? "Today" : todayDisplay;
 
   return (
-    <div className="min-h-screen bg-zinc-50 font-[Outfit]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-4 sm:space-y-6">
+    <div className="min-h-screen w-full min-w-0 overflow-x-hidden bg-zinc-50 font-[Outfit]">
+      <div className="mx-auto w-full max-w-7xl min-w-0 px-4 py-5 space-y-4 sm:px-6 sm:py-8 sm:space-y-6 lg:px-8">
 
         {/* ── HEADER with Captivating Text on Left and Waiter Name on Right ── */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -543,7 +543,7 @@ export default function PerformanceDashboard({ theme = "light" }) {
         )}
 
         {/* ── STAT CARDS ── */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
 
           {/* Orders */}
           <StatCard
@@ -616,7 +616,7 @@ export default function PerformanceDashboard({ theme = "light" }) {
               onChange={event => creditSummaryPeriod === "month"
                 ? setCreditSummaryMonth(event.target.value)
                 : setCreditSummaryDate(event.target.value)}
-              className="mb-2 w-full rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[10px] font-bold text-white [color-scheme:dark]"
+              className="mb-2 block w-full min-w-0 max-w-full rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[10px] font-bold text-white [color-scheme:dark]"
             />
             <div className="space-y-1 mt-1">
               {[

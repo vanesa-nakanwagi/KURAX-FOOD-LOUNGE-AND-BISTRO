@@ -887,14 +887,10 @@ export default function SupervisorDashboard({ onAddItems }) {
     const allGroups = Object.values(groupedTableOrders);
     return allGroups.filter(g => {
       const matchSearch = g.tableName.toLowerCase().includes(searchQuery.toLowerCase());
-      const { isLive, isServed } = getOrderServiceState(g.items || []);
-      let matchTab = false;
-      switch (activeTab) {
-        case "Live": matchTab = isLive; break;
-        case "Served": matchTab = isServed; break;
-        default: matchTab = false;
-      }
-      return matchSearch && matchTab;
+      const hasOutstandingCredit = hasOutstandingCreditItems({ items: g.items || [] });
+      return matchSearch
+        && !hasOutstandingCredit
+        && getServiceTabItems(g.items || [], activeTab).length > 0;
     }).map(g => ({
       ...g,
       hasServedItems: getOrderServiceState(g.items || []).hasServedItems,
@@ -918,9 +914,9 @@ export default function SupervisorDashboard({ onAddItems }) {
     };
     const allGroups = Object.values(groupedTableOrders);
     allGroups.forEach(g => {
-      const { isLive, isServed } = getOrderServiceState(g.items || []);
-      if (isLive) acc.Live++;
-      if (isServed) acc.Served++;
+      if (hasOutstandingCreditItems({ items: g.items || [] })) return;
+      if (getServiceTabItems(g.items || [], "Live").length > 0) acc.Live++;
+      if (getServiceTabItems(g.items || [], "Served").length > 0) acc.Served++;
     });
     return acc;
   }, [groupedTableOrders, pendingCredits, pendingVoids, totalPaidItems, creditsData.length]);

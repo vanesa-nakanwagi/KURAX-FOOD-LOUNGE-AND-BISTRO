@@ -188,6 +188,29 @@ test("paid-only tables stay out of service tabs", () => {
   assert.deepEqual(getServiceTabItems(items, "Served"), []);
 });
 
+test("outstanding credit items leave service tabs while unpaid non-credit siblings remain visible", () => {
+  const items = [
+    { name: "Credit meal", creditRequested: true, served: true },
+    { name: "Unpaid meal", served: true },
+    { name: "Paid meal", _rowPaid: true, served: true },
+  ];
+
+  assert.deepEqual(
+    getServiceTabItems(items, "Live").map(item => item.name),
+    ["Unpaid meal"],
+  );
+  assert.deepEqual(
+    getServiceTabItems(items, "Served").map(item => item.name),
+    ["Unpaid meal"],
+  );
+});
+
+test("rejected credit requests return to service tabs", () => {
+  const items = [{ name: "Rejected credit", creditRequested: true, creditRejected: true }];
+
+  assert.deepEqual(getServiceTabItems(items, "Live"), items);
+});
+
 test("bulk serving returns unique eligible ready order lines", () => {
   const items = [
     { name: "Meal", readyForService: true, _orderId: 1, _orderItemIndex: 0, _unitIndex: 0 },
