@@ -47,6 +47,68 @@ export async function getAvailablePaymentBalances(db, date) {
   };
 }
 
+export async function getPaymentChannelTransfers(db, date) {
+  const result = await db.query(
+    `SELECT je.id AS journal_entry_id,
+            je.reference,
+            je.entry_date,
+            je.description,
+            source_account.code AS source_account_code,
+            source_account.name AS source_account_name,
+            destination_account.code AS destination_account_code,
+            destination_account.name AS destination_account_name,
+            destination_line.debit AS amount
+     FROM public.journal_entries je
+     JOIN public.general_ledger source_line
+       ON source_line.journal_entry_id = je.id AND source_line.credit > 0
+     JOIN public.general_ledger destination_line
+       ON destination_line.journal_entry_id = je.id AND destination_line.debit > 0
+     JOIN public.chart_of_accounts source_account ON source_account.code = source_line.account_code
+     JOIN public.chart_of_accounts destination_account ON destination_account.code = destination_line.account_code
+     WHERE je.reference LIKE 'TRA-%'
+       AND je.entry_date = $1::date
+       AND je.status = 'Posted'
+       AND je.reversal_of IS NULL
+       AND je.system_type = 'MAIN'
+       AND source_account.code IN ('1001', '1002', '1004', '1006', '1007')
+       AND destination_account.code IN ('1001', '1002', '1004', '1006', '1007')
+       AND source_line.credit = destination_line.debit
+     ORDER BY je.entry_date, je.business_time, je.id`,
+    [date]
+  );
+  const channelByAccountCode = {
+    1001: 'Cash',
+    1002: 'Card',
+    1004: 'Card',
+    1006: 'MTN',
+    1007: 'Airtel',
+  };
+  return result.rows.map((row) => ({
+    id: Number(row.journal_entry_id),
+    reference: row.reference,
+    date: row.entry_date,
+    description: row.description,
+    source_account: row.source_account_name,
+    destination_account: row.destination_account_name,
+    source_channel: channelByAccountCode[row.source_account_code],
+    destination_channel: channelByAccountCode[row.destination_account_code],
+    amount: Number(row.amount) || 0,
+  }));
+}
+
+export function getPaymentChannelTransferAdjustments(transfers) {
+  const adjustments = { card: 0, mtn: 0, airtel: 0 };
+  const channelKeys = { Card: 'card', MTN: 'mtn', Airtel: 'airtel' };
+  for (const transfer of transfers || []) {
+    const amount = Number(transfer.amount) || 0;
+    const source = channelKeys[transfer.source_channel];
+    const destination = channelKeys[transfer.destination_channel];
+    if (source) adjustments[source] -= amount;
+    if (destination) adjustments[destination] += amount;
+  }
+  return adjustments;
+}
+
 export async function getCashAndBankBalance(db, date) {
   const result = await db.query(
     `SELECT

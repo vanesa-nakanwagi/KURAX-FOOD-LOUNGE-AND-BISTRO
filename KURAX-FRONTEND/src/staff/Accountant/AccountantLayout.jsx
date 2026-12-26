@@ -652,12 +652,15 @@ export default function AccountantLayout() {
   const counterSys = {
     ...sys,
     cash: Number(src.cash_on_counter_today ?? (sys.cash - pettyExpenses)),
+    card: Number(src.card_reconciliation_expected ?? sys.card) || 0,
+    mtn: Number(src.mtn_reconciliation_expected ?? sys.mtn) || 0,
+    airtel: Number(src.airtel_reconciliation_expected ?? sys.airtel) || 0,
   };
 
   const varCash = physCash - counterSys.cash;
-  const varMTN = physMomoMTN - sys.mtn;
-  const varAirtel = physMomoAirtel - sys.airtel;
-  const varCard = physCard - sys.card;
+  const varMTN = physMomoMTN - counterSys.mtn;
+  const varAirtel = physMomoAirtel - counterSys.airtel;
+  const varCard = physCard - counterSys.card;
   const varTotal = varCash + varMTN + varAirtel + varCard;
 
   // ── Credit totals ─────────────────────────────────────────────────────────
@@ -1024,6 +1027,7 @@ export default function AccountantLayout() {
             <ReconciliationOverview
               dayClosed={dayClosed}
               sys={counterSys}
+              paymentTransfers={Array.isArray(src.payment_channel_transfers) ? src.payment_channel_transfers : []}
               physCash={physCash}
               physMomoMTN={physMomoMTN}
               physMomoAirtel={physMomoAirtel}

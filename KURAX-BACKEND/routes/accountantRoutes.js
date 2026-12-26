@@ -7,6 +7,8 @@ import {
   createPettyExpense,
   getAvailablePaymentBalances,
   getCounterCash,
+  getPaymentChannelTransfers,
+  getPaymentChannelTransferAdjustments,
 } from '../helpers/pettyCash.js';
 import { getPageWindow, parsePagination, toSearchPattern } from '../helpers/pagination.js';
 import {
@@ -219,10 +221,12 @@ router.get('/today', async (req, res) => {
         );
 
         const daily = summaryRes.rows[0] || {};
-        const [{ cashOnCounter, cashOnCounterToday }, paymentBalances] = await Promise.all([
+        const [{ cashOnCounter, cashOnCounterToday }, paymentBalances, paymentTransfers] = await Promise.all([
           getCounterCash(pool, businessDate),
           getAvailablePaymentBalances(pool, businessDate),
+          getPaymentChannelTransfers(pool, businessDate),
         ]);
+        const transferAdjustments = getPaymentChannelTransferAdjustments(paymentTransfers);
         return {
           summary_date: businessDate,
           total_gross: Number(daily.total_gross) || 0,
@@ -235,6 +239,10 @@ router.get('/today', async (req, res) => {
           bank_card_available_balance: paymentBalances.bankCardAvailableBalance,
           mtn_available_balance: paymentBalances.mtnAvailableBalance,
           airtel_available_balance: paymentBalances.airtelAvailableBalance,
+          card_reconciliation_expected: (Number(daily.total_card) || 0) + transferAdjustments.card,
+          mtn_reconciliation_expected: (Number(daily.total_mtn) || 0) + transferAdjustments.mtn,
+          airtel_reconciliation_expected: (Number(daily.total_airtel) || 0) + transferAdjustments.airtel,
+          payment_channel_transfers: paymentTransfers,
           order_count: Number(daily.order_count) || 0,
           total_settled_credits: Number(daily.total_settled_credits) || 0,
           day_closed: Boolean(daily.day_closed),

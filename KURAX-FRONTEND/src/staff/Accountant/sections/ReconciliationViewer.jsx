@@ -102,9 +102,9 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   const src = summary || todaySummary || {};
   const sys = {
     cash: Number(src.total_cash) || 0,
-    card: Number(src.total_card) || 0,
-    mtn: Number(src.total_mtn) || 0,
-    airtel: Number(src.total_airtel) || 0,
+    card: Number(src.card_reconciliation_expected ?? src.total_card) || 0,
+    mtn: Number(src.mtn_reconciliation_expected ?? src.total_mtn) || 0,
+    airtel: Number(src.airtel_reconciliation_expected ?? src.total_airtel) || 0,
     gross: Number(src.total_gross) || 0,
     orders: Number(src.order_count) || 0,
     credit_settlements: Number(src.total_settled_credits ?? src.credit_settlements_today) || 0,
@@ -120,12 +120,16 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
       ?? (sys.cash - pettyExpenses)
   );
   const varCash = physCash - systemCash;
+  const paymentTransfers = Array.isArray(summary?.payment_channel_transfers)
+    ? summary.payment_channel_transfers
+    : [];
   const hasSummary = summaryAvailable || (!summary && Boolean(todaySummary));
 
   if (onlyReconciliation) {
     return (
       <PaymentReconciliationSection
         sys={{ ...sys, cash: systemCash }}
+        paymentTransfers={paymentTransfers}
         physCash={physCash}
         physMomoMTN={physMomoMTN}
         physMomoAirtel={physMomoAirtel}
@@ -146,6 +150,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
     <ReconciliationOverview
       dayClosed={dayClosed}
       sys={{ ...sys, cash: systemCash }}
+      paymentTransfers={paymentTransfers}
       physCash={physCash}
       physMomoMTN={physMomoMTN}
       physMomoAirtel={physMomoAirtel}

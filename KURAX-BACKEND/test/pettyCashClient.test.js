@@ -4,6 +4,8 @@ import {
   createPettyExpense,
   getAvailablePaymentBalances,
   getCounterCash,
+  getPaymentChannelTransferAdjustments,
+  getPaymentChannelTransfers,
   updatePettyExpense,
 } from '../helpers/pettyCash.js';
 
@@ -174,4 +176,60 @@ test('available payment balances use posted bank, MTN, and Airtel ledger activit
   assert.match(queries[0].sql, /je\.system_type = 'MAIN'/);
   assert.match(queries[0].sql, /gl\.account_code = '1002'/);
   assert.match(queries[0].sql, /gl\.entry_date <= \$1::date/);
+});
+
+test('payment channel transfers show source and destination accounts and exclude reversed entries', async () => {
+  const queries = [];
+  const db = {
+    async query(sql, values) {
+      queries.push({ sql, values });
+      return {
+        rows: [{
+          journal_entry_id: '42',
+          reference: 'TRA-123',
+          entry_date: '2026-03-01',
+          description: 'Transfer of cash',
+          source_account_code: '1001',
+          source_account_name: 'Counter Cash',
+          destination_account_code: '1002',
+          destination_account_name: 'Bank',
+          amount: '5000',
+        }],
+      };
+    },
+  };
+
+  const result = await getPaymentChannelTransfers(db, '2026-03-01');
+
+  assert.deepEqual(result, [{
+    id: 42,
+    reference: 'TRA-123',
+    date: '2026-03-01',
+    description: 'Transfer of cash',
+    source_account: 'Counter Cash',
+    destination_account: 'Bank',
+    source_channel: 'Cash',
+    destination_channel: 'Card',
+    amount: 5000,
+  }]);
+  assert.deepEqual(queries[0].values, ['2026-03-01']);
+  assert.match(queries[0].sql, /je\.reference LIKE 'TRA-%'/);
+  assert.match(queries[0].sql, /je\.status = 'Posted'/);
+  assert.match(queries[0].sql, /je\.reversal_of IS NULL/);
+  assert.match(queries[0].sql, /source_account\.code IN/);
+  assert.match(queries[0].sql, /destination_account\.code IN/);
+});
+
+test('payment transfer adjustments move funds between channels without changing cash twice', () => {
+  const adjustments = getPaymentChannelTransferAdjustments([
+    { source_channel: 'Cash', destination_channel: 'Card', amount: 5000 },
+    { source_channel: 'MTN', destination_channel: 'Airtel', amount: 1200 },
+    { source_channel: 'Card', destination_channel: 'MTN', amount: 200 },
+  ]);
+
+  assert.deepEqual(adjustments, {
+    card: 4800,
+    mtn: -1000,
+    airtel: 1200,
+  });
 });

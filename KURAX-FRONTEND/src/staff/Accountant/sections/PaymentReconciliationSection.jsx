@@ -8,6 +8,7 @@ function formatAmount(value, available) {
 
 export default function PaymentReconciliationSection({
   sys,
+  paymentTransfers = [],
   physCash,
   physMomoMTN,
   physMomoAirtel,
@@ -47,7 +48,7 @@ export default function PaymentReconciliationSection({
         <div>
           <p className="text-[9px] font-black uppercase tracking-[0.2em] text-yellow-600">Priority control</p>
           <h2 className="text-lg sm:text-xl font-black tracking-tight text-gray-900 mt-1">Payment reconciliation</h2>
-          <p className="text-[11px] text-gray-500 mt-1">System expected against physical count. Variance is physical count minus system expected.</p>
+          <p className="text-[11px] text-gray-500 mt-1">Expected totals include posted same-day account movements. Transfers are listed below.</p>
         </div>
         <span className="text-[9px] font-black uppercase tracking-wider text-[#651b32]">Cash controls</span>
       </div>
@@ -77,6 +78,23 @@ export default function PaymentReconciliationSection({
                 </tr>
               );
             })}
+            {paymentTransfers.length ? paymentTransfers.map(transfer => (
+              <tr key={`transfer-${transfer.id}`} className="border-b border-blue-50 bg-blue-50/40 text-sm">
+                <td className="py-3 pr-4">
+                  <p className="font-black text-blue-800">{transfer.source_channel} → {transfer.destination_channel}</p>
+                  <p className="text-[9px] text-gray-500">{transfer.source_account} → {transfer.destination_account} · {transfer.reference}{transfer.description ? ` · ${transfer.description}` : ""}</p>
+                </td>
+                <td className="py-3 pr-4 font-bold text-gray-700">{formatAmount(transfer.amount, summaryAvailable)}</td>
+                <td className="py-3 pr-4 text-gray-400">—</td>
+                <td className="py-3 pr-4 text-gray-400">—</td>
+                <td className="py-3"><span className="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-700 text-[8px] font-black uppercase">Transfer</span></td>
+              </tr>
+            )) : (
+              <tr className="border-b border-gray-50 text-sm">
+                <td className="py-3 pr-4 font-black text-gray-600">Transfers</td>
+                <td colSpan={4} className="py-3 text-[10px] text-gray-400">No transfers between reconciled payment channels today.</td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>

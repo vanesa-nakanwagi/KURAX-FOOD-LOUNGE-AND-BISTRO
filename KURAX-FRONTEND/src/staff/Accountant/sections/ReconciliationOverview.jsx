@@ -94,6 +94,7 @@ function KpiCard({ icon, label, value, detail, accent = "text-gray-900", availab
 export default function ReconciliationOverview({
   dayClosed,
   sys,
+  paymentTransfers = [],
   physCash,
   physMomoMTN,
   physMomoAirtel,
@@ -287,7 +288,7 @@ export default function ReconciliationOverview({
       ) : null}
 
       <Panel className="p-5 sm:p-6">
-        <SectionHeader eyebrow="Priority control" title="Payment reconciliation" detail="System expected against physical count. Variance is physical count minus system expected." action={<span className="text-[9px] font-black uppercase tracking-wider" style={{ color: MAROON }}>Cash controls</span>} />
+        <SectionHeader eyebrow="Priority control" title="Payment reconciliation" detail="Expected totals include posted same-day account movements. Transfers are listed below." action={<span className="text-[9px] font-black uppercase tracking-wider" style={{ color: MAROON }}>Cash controls</span>} />
         <div className="overflow-x-auto">
           <table className="w-full min-w-[680px] text-left">
             <thead><tr className="border-y border-gray-100 text-[8px] uppercase tracking-widest text-gray-400"><th className="py-3 pr-4">Channel</th><th className="py-3 pr-4">System expected</th><th className="py-3 pr-4">Physical count</th><th className="py-3 pr-4">Variance</th><th className="py-3">Status</th></tr></thead>
@@ -304,6 +305,23 @@ export default function ReconciliationOverview({
                   <td className="py-4"><span className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase ${!available ? "bg-gray-100 text-gray-500" : balanced ? "bg-emerald-50 text-emerald-700" : shortage ? "bg-red-50 text-red-700" : "bg-blue-50 text-blue-700"}`}>{!available ? "Not available" : balanced ? "Balanced" : shortage ? "Short" : "Over"}</span></td>
                 </tr>;
               })}
+              {paymentTransfers.length ? paymentTransfers.map(transfer => (
+                <tr key={`transfer-${transfer.id}`} className="border-b border-blue-50 bg-blue-50/40 text-sm">
+                  <td className="py-3 pr-4">
+                    <p className="font-black text-blue-800">{transfer.source_channel} → {transfer.destination_channel}</p>
+                    <p className="text-[9px] text-gray-500">{transfer.source_account} → {transfer.destination_account} · {transfer.reference}{transfer.description ? ` · ${transfer.description}` : ""}</p>
+                  </td>
+                  <td className="py-3 pr-4 font-bold text-gray-700">{amount(transfer.amount)}</td>
+                  <td className="py-3 pr-4 text-gray-400">—</td>
+                  <td className="py-3 pr-4 text-gray-400">—</td>
+                  <td className="py-3"><span className="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-700 text-[8px] font-black uppercase">Transfer</span></td>
+                </tr>
+              )) : (
+                <tr className="border-b border-gray-50 text-sm">
+                  <td className="py-3 pr-4 font-black text-gray-600">Transfers</td>
+                  <td colSpan={4} className="py-3 text-[10px] text-gray-400">No transfers between reconciled payment channels today.</td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
