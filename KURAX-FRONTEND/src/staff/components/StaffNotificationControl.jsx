@@ -48,6 +48,7 @@ function stationForOrderNotification(type, role, isShisha) {
   const normalizedRole = String(role || '').toUpperCase();
   const stationByNotification = {
     KITCHEN_ORDER: { station: 'kitchen', roles: ['CHEF', 'KITCHEN_HOD'] },
+    WAITER_KITCHEN_ORDER: { station: 'kitchen', roles: ['WAITER'] },
     BAR_ORDER: { station: 'bar', roles: ['BARMAN', 'BAR_HOD'] },
     BARISTA_ORDER: { station: 'barista', roles: ['BARISTA', 'BARISTA_HOD'] },
   };

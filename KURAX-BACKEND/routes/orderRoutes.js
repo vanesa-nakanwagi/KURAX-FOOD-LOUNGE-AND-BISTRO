@@ -17,7 +17,10 @@ import {
 } from '../helpers/accounting.js';
 import { createJournalEntry } from '../helpers/accounting.js';
 import notificationService from '../helpers/notificationService.js';
-import { buildStationOrderNotifications } from '../helpers/stationOrderNotifications.js';
+import {
+  buildStationOrderNotifications,
+  buildWaiterKitchenOrderNotification,
+} from '../helpers/stationOrderNotifications.js';
 import { syncRoutableStationTickets } from '../helpers/stationOrderTickets.js';
 import {
   applyComplimentaryTerms,
@@ -625,12 +628,28 @@ router.post('/', async (req, res) => {
       },
     });
 
-    const sendStationPushNotifications = (stationNotifications) => {
+    const sendStationPushNotifications = (order, stationNotifications) => {
       for (const notification of stationNotifications) {
         void notificationService.sendToRoles(notification.roles, notification.event)
           .catch((error) => {
             console.error(`Could not send ${notification.station} order notification:`, error.message);
           });
+      }
+
+      if (
+        actorRole === 'WAITER'
+        && stationNotifications.some(({ station }) => station === 'kitchen')
+      ) {
+        void notificationService.sendToUser(
+          order.staff_id || actor.id,
+          buildWaiterKitchenOrderNotification(order)
+        ).then((result) => {
+          if (result.error || result.failed || result.noRecipients) {
+            console.warn('Could not deliver kitchen order alert to the associated waiter:', result);
+          }
+        }).catch((error) => {
+          console.error('Could not send kitchen order alert to the associated waiter:', error.message);
+        });
       }
     };
 
@@ -643,7 +662,7 @@ router.post('/', async (req, res) => {
       const stationNotifications = await syncStationTicketsForOrder(existingOrder);
       if (stationNotifications.length > 0) {
         broadcastActivityEvent(buildOrderCreatedEvent(existingOrder, stationNotifications));
-        sendStationPushNotifications(stationNotifications);
+        sendStationPushNotifications(existingOrder, stationNotifications);
       }
       res.status(200).json({
         ...existingOrder,
@@ -792,7 +811,7 @@ router.post('/', async (req, res) => {
     }
 
     if (sendToStations === true) {
-      sendStationPushNotifications(stationNotifications);
+      sendStationPushNotifications(newOrder, stationNotifications);
     }
 
     res.status(201).json({

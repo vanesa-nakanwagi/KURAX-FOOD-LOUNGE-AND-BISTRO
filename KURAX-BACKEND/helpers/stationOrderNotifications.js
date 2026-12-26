@@ -45,3 +45,15 @@ export function buildStationOrderNotifications(orderId, items, orderReference = 
       },
     }));
 }
+
+export function buildWaiterKitchenOrderNotification(order) {
+  return {
+    type: 'WAITER_KITCHEN_ORDER',
+    title: 'Order sent to Kitchen',
+    body: `Order #${order.id} for ${order.table_name || 'Walk-in'} was sent to the kitchen.`,
+    department: 'Kitchen',
+    referenceId: order.id,
+    referenceType: 'order',
+    link: `/waiter/manage-table?order=${encodeURIComponent(order.id)}`,
+  };
+}
