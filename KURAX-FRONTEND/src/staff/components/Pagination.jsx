@@ -1,6 +1,6 @@
 import React from "react";
 
-const PAGE_SIZES = [10, 20, 50];
+const PAGE_SIZES = [5, 10, 20, 50];
 
 export default function Pagination({
   page,

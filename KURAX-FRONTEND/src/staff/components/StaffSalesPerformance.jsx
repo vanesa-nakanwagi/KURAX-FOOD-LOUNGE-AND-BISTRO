@@ -59,7 +59,17 @@ function MetricCard({ label, value, accent }) {
 }
 
 function BarList({ title, rows, valueKey, formatter }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const visibleRows = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const max = Math.max(...rows.map(row => Number(row[valueKey] || 0)), 1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [rows]);
+
   return (
     <section className="rounded-2xl border border-black/5 bg-white p-5 shadow-sm">
       <h3 className="mb-4 flex items-center gap-2 text-xs font-black uppercase tracking-[0.16em] text-zinc-700">
@@ -67,7 +77,7 @@ function BarList({ title, rows, valueKey, formatter }) {
       </h3>
       <div className="space-y-3">
         {rows.length === 0 && <p className="text-sm text-zinc-400">No data for this period.</p>}
-        {rows.map(row => (
+        {visibleRows.map(row => (
           <div key={row.staff_id || row.staff_name}>
             <div className="mb-1 flex justify-between gap-3 text-xs">
               <span className="truncate font-semibold text-zinc-700">{row.staff_name}</span>
@@ -79,6 +89,15 @@ function BarList({ title, rows, valueKey, formatter }) {
           </div>
         ))}
       </div>
+      {rows.length > pageSize && (
+        <Pagination
+          page={currentPage}
+          pageSize={pageSize}
+          totalRecords={rows.length}
+          onPageChange={setPage}
+          onPageSizeChange={size => { setPageSize(size); setPage(1); }}
+        />
+      )}
     </section>
   );
 }
