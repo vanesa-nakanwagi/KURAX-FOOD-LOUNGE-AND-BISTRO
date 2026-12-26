@@ -106,6 +106,12 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   const [preset, setPreset] = useState(() => initialRange ? 'Custom' : 'Today');
   const [reportMonth, setReportMonth] = useState(() => selectedBusinessDate.slice(0, 7));
   const [[from, to], setRange] = useState(() => initialRange?.start && initialRange?.end ? [initialRange.start, initialRange.end] : datesFor('Today', selectedBusinessDate));
+  const [creditBalancePeriod, setCreditBalancePeriod] = useState('day');
+  const [creditBalanceDate, setCreditBalanceDate] = useState(selectedBusinessDate);
+  const [creditBalanceMonth, setCreditBalanceMonth] = useState(selectedBusinessDate.slice(0, 7));
+  const [creditBalance, setCreditBalance] = useState(null);
+  const [creditBalanceLoading, setCreditBalanceLoading] = useState(false);
+  const [creditBalanceError, setCreditBalanceError] = useState('');
   const [ticketView, setTicketView] = useState('active');
   const [tableSearch, setTableSearch] = useState('');
   const [error, setError] = useState('');
@@ -208,6 +214,30 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       window.removeEventListener('kurax:station-order-created', handleStationOrder);
     };
   }, [session?.token, allowed, departmentKey, from, to, refreshCounter]);
+
+  useEffect(() => {
+    if (!isManagement || !session?.token || !allowed) return undefined;
+    let mounted = true;
+    const [creditFrom, creditTo] = creditBalancePeriod === 'month'
+      ? datesForMonth(creditBalanceMonth)
+      : [creditBalanceDate, creditBalanceDate];
+    const query = new URLSearchParams({ from: creditFrom, to: creditTo, summary_only: 'true' });
+
+    setCreditBalanceLoading(true);
+    setCreditBalanceError('');
+    request(`/api/departments/reports/consolidated?${query}`, session.token)
+      .then(data => {
+        if (mounted) setCreditBalance(Number(data.outstanding_credit_balance || 0));
+      })
+      .catch(loadError => {
+        if (mounted) setCreditBalanceError(loadError.message || 'Could not load outstanding credit balance.');
+      })
+      .finally(() => {
+        if (mounted) setCreditBalanceLoading(false);
+      });
+
+    return () => { mounted = false; };
+  }, [isManagement, session?.token, allowed, creditBalancePeriod, creditBalanceDate, creditBalanceMonth, refreshCounter]);
 
   function choosePreset(nextPreset) {
     setPreset(nextPreset);
@@ -946,7 +976,19 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               </article>
               <article className="rounded-xl border border-amber-200 bg-amber-50 p-4">
                 <p className="text-xs font-bold uppercase tracking-wider text-amber-800">Outstanding credit balance (all departments)</p>
-                <p className="mt-2 text-xl font-black text-amber-950">{money(report?.main_totals?.outstanding_credit_balance ?? report?.outstanding_credit_balance)}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <select aria-label="Outstanding credit period" value={creditBalancePeriod} onChange={event => setCreditBalancePeriod(event.target.value)} className="rounded-md border border-amber-300 bg-white px-2 py-1.5 text-xs font-semibold text-amber-950">
+                    <option value="day">Day</option>
+                    <option value="month">Month</option>
+                  </select>
+                  {creditBalancePeriod === 'day'
+                    ? <input aria-label="Outstanding credit day" type="date" value={creditBalanceDate} onChange={event => { if (event.target.value) setCreditBalanceDate(event.target.value); }} className="min-w-0 flex-1 rounded-md border border-amber-300 bg-white px-2 py-1.5 text-xs text-amber-950" />
+                    : <input aria-label="Outstanding credit month" type="month" value={creditBalanceMonth} onChange={event => { if (event.target.value) setCreditBalanceMonth(event.target.value); }} className="min-w-0 flex-1 rounded-md border border-amber-300 bg-white px-2 py-1.5 text-xs text-amber-950" />}
+                </div>
+                <p className="mt-2 text-xl font-black text-amber-950">
+                  {creditBalanceLoading ? 'Loading…' : creditBalanceError ? 'Unavailable' : money(creditBalance)}
+                </p>
+                {creditBalanceError && <p role="alert" className="mt-1 text-xs font-semibold text-rose-700">{creditBalanceError}</p>}
               </article>
             </div>
           )}
