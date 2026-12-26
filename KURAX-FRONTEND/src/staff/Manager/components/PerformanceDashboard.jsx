@@ -266,6 +266,7 @@ export default function PerformanceDashboard({ theme = "light" }) {
   const [confirmedQueue, setConfirmedQueue] = useState([]);
   const [orders, setOrders] = useState([]);
   const [credits, setCredits] = useState([]);
+  const [creditSummaryDate, setCreditSummaryDate] = useState(selectedBusinessDate);
   const [monthlyIncomeData, setMonthlyIncomeData] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [fetchError, setFetchError] = useState(null);
@@ -431,7 +432,10 @@ export default function PerformanceDashboard({ theme = "light" }) {
     (credit.business_date || formatOrderDate(credit.created_at)) === selectedBusinessDate
   ), [credits, selectedBusinessDate]);
 
-  const creditStats = useMemo(() => summarizeCredits(credits), [credits]);
+  const creditSummaryCredits = useMemo(() => credits.filter(credit =>
+    formatOrderDate(credit.business_date || credit.created_at) === creditSummaryDate
+  ), [credits, creditSummaryDate]);
+  const creditStats = useMemo(() => summarizeCredits(creditSummaryCredits), [creditSummaryCredits]);
 
   const recentOrderItems = useMemo(() => {
     const allItems = [];
@@ -584,10 +588,18 @@ export default function PerformanceDashboard({ theme = "light" }) {
           {/* Credits */}
           <StatCard
             icon={<BookOpen size={16} />}
-            badge="ALL TIME"
             label="Credit Summary"
             accent="bg-gradient-to-br from-purple-500 to-purple-600"
           >
+            <label className="sr-only" htmlFor="manager-credit-summary-date">Credit summary date</label>
+            <input
+              id="manager-credit-summary-date"
+              type="date"
+              value={creditSummaryDate}
+              max={selectedBusinessDate}
+              onChange={event => setCreditSummaryDate(event.target.value)}
+              className="mb-2 w-full rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[10px] font-bold text-white [color-scheme:dark]"
+            />
             <div className="space-y-1 mt-1">
               {[
                 { k: "Settled", v: creditStats.settled.amount },
