@@ -898,13 +898,6 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
             </button>
             <button type="button" onClick={isManagement ? downloadConsolidatedReport : downloadDepartmentReport} disabled={!report || report.from !== from || report.to !== to || downloadingPdf} className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50 ${isManagement ? 'bg-yellow-500 hover:bg-yellow-400' : 'bg-amber-400 hover:bg-amber-300'}`}><Download size={15} /> {downloadingPdf ? 'Preparing PDF...' : 'Download PDF'}</button>
           </div></div>
-          {(isManagement
-            ? departments.reduce((total, row) => total + Number(row.voided_cogs_review_count || 0), 0)
-            : Number(summary.voided_cogs_review_count || 0)) > 0 && (
-            <p role="status" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">
-              Some voided items have no inventory cost transactions or have zero unit cost. Their Voided COGS may be incomplete; review the affected items’ inventory costs.
-            </p>
-          )}
           {isManagement && (
             <div className="mb-4 grid gap-3 sm:grid-cols-3">
               <article className="rounded-xl border border-rose-200 bg-rose-50 p-4">
