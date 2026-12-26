@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useData } from "../../../customer/components/context/DataContext";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
-import { isPaymentMirrorOrder } from "../../../utils/paymentStatus";
+import { isOrderItemVoided, isPaymentMirrorOrder } from "../../../utils/paymentStatus";
 import {
   Search, LayoutDashboard, AlertCircle, Clock, CheckCircle,
   Banknote, RefreshCw, Eye, XCircle, Ban, BookOpen, User,
@@ -32,7 +32,7 @@ function isRowAllVoided(order) {
   let items = order.items || [];
   if (typeof items === "string") { try { items = JSON.parse(items); } catch { items = []; } }
   if (!Array.isArray(items) || items.length === 0) return false;
-  return items.every(item => item.voidProcessed === true || item.status === "VOIDED");
+  return items.every(isOrderItemVoided);
 }
 function isRowAnyVoided(order) {
   let items = order.items || [];
@@ -40,7 +40,7 @@ function isRowAnyVoided(order) {
   if (!Array.isArray(items)) return false;
   const status = (order.status || "").toLowerCase();
   if (["void","voided","cancelled","cancel"].includes(status)) return true;
-  return items.some(item => item.voidProcessed === true || item.status === "VOIDED");
+  return items.some(isOrderItemVoided);
 }
 function isTableGroupVoided(group) {
   return group._rawOrders.length > 0 && group._rawOrders.every(isRowAllVoided);
@@ -144,6 +144,8 @@ export default function LiveTableGrid() {
       if (typeof items === "string") {
         try { items = JSON.parse(items); } catch { items = []; }
       }
+      if (!Array.isArray(items)) items = [];
+      const activeItems = items.filter(item => !isOrderItemVoided(item));
 
       let confirmedTotal = 0;
       let hasUnpaidItems = false;
@@ -161,7 +163,7 @@ export default function LiveTableGrid() {
       // Get credit entry for this table if it exists
       const creditEntry = creditsByTable[key];
 
-      items.forEach(item => {
+      activeItems.forEach(item => {
         const isCreditItem =
           item.creditRequested === true ||
           (item.payment_method || "").toUpperCase().includes("CREDIT");
@@ -251,7 +253,7 @@ export default function LiveTableGrid() {
 
       const g = groups[key];
       g.total += confirmedTotal;
-      g.itemCount += items.length;
+      g.itemCount += activeItems.length;
       g.orderIds.push(order.id);
 
       g._rows.push({

@@ -709,6 +709,7 @@ router.get('/physical-count', async (req, res) => {
     );
     if (result.rows.length === 0) {
       return res.json({
+        has_count: false,
         cash: 0,
         mtn: 0,
         airtel: 0,
@@ -720,6 +721,7 @@ router.get('/physical-count', async (req, res) => {
     }
     const row = result.rows[0];
     res.json({
+      has_count: true,
       cash: Number(row.cash) || 0,
       mtn: Number(row.mtn) || 0,
       airtel: Number(row.airtel) || 0,

@@ -64,7 +64,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
       }
       if (physicalResult.status === "fulfilled") {
         setPhysical(physicalResult.value);
-        setPhysicalAvailable(true);
+        setPhysicalAvailable(physicalResult.value?.has_count === true);
       } else {
         setPhysical(null);
         setPhysicalAvailable(false);

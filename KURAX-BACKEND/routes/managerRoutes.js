@@ -608,13 +608,13 @@ router.get('/staff-performance/monthly', async (req, res) => {
 
     const creditsResult = await pool.query(`
       SELECT 
-        COALESCE(c.requested_by, 'Unknown') AS staff_name,
+        COALESCE(c.waiter_name, c.forwarded_by, 'Unknown') AS staff_name,
         COALESCE(SUM(cs.amount_paid), 0) AS settled_credits
       FROM credits c
       JOIN credit_settlements cs ON cs.credit_id = c.id
       WHERE TO_CHAR(COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi'))::timestamp, 'YYYY-MM') = $1
         AND c.status IN ('FullySettled', 'PartiallySettled')
-      GROUP BY COALESCE(c.requested_by, 'Unknown')
+      GROUP BY COALESCE(c.waiter_name, c.forwarded_by, 'Unknown')
     `, [targetMonth]);
 
     const targetsResult = await pool.query(`
@@ -1247,7 +1247,7 @@ router.get('/export-pdf', async (req, res) => {
         cs.id AS source_id,
         'credit_settlement' AS type,
         c.table_name,
-        COALESCE(s.name, o.staff_name, c.waiter_name, c.requested_by, 'Unknown') AS staff_name,
+        COALESCE(s.name, o.staff_name, c.waiter_name, c.forwarded_by, 'Unknown') AS staff_name,
         COALESCE(s.role, 'WAITER') AS role,
         cs.amount_paid AS amount,
         CONCAT('credit/', LOWER(cs.method)) AS method,
@@ -1623,14 +1623,14 @@ router.get('/export-staff-pdf', async (req, res) => {
     const settlementTimeFilter = applyTimeFilter('cs.created_at', start_time, end_time);
     const creditsResult = await pool.query(`
       SELECT 
-        COALESCE(c.waiter_name, c.requested_by, 'Unknown') AS staff_name,
+        COALESCE(c.waiter_name, c.forwarded_by, 'Unknown') AS staff_name,
         COALESCE(SUM(cs.amount_paid), 0) AS settled_credits
       FROM credits c
       JOIN credit_settlements cs ON cs.credit_id = c.id
       WHERE TO_CHAR(COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi'))::timestamp, 'YYYY-MM') = $1
         AND c.status IN ('FullySettled', 'PartiallySettled')
         ${settlementTimeFilter}
-      GROUP BY COALESCE(c.waiter_name, c.requested_by, 'Unknown')
+      GROUP BY COALESCE(c.waiter_name, c.forwarded_by, 'Unknown')
     `, [month]);
 
     const targetsResult = await pool.query(`

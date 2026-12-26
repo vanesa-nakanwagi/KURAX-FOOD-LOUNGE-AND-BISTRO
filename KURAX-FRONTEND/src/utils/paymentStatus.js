@@ -54,6 +54,15 @@ export function isPaymentMirrorOrder(order) {
   return Array.isArray(sourceOrderIds) && sourceOrderIds.length > 0;
 }
 
+export function isOrderItemVoided(item) {
+  const voidProcessed = String(item?.voidProcessed ?? "").toLowerCase();
+  return !item
+    || String(item.status || "").toUpperCase() === "VOIDED"
+    || item.voidProcessed === true
+    || voidProcessed === "true"
+    || voidProcessed === "t";
+}
+
 export function isItemFullyPaid(item) {
   if (!item) return false;
 
@@ -91,7 +100,7 @@ export function getOrderItemsWithPaymentState(order) {
 
 export function getActiveOrderItems(items = []) {
   return (Array.isArray(items) ? items : []).filter(item => {
-    if (!item || item.status === "VOIDED" || item.voidProcessed === true) return false;
+    if (isOrderItemVoided(item)) return false;
     if (isItemFullyPaid(item)) return false;
     return item.creditRequested !== true || item.creditRejected === true;
   });
@@ -101,9 +110,7 @@ export function isItemReadyForService(item) {
   return item?.readyForService === true
     && item.served !== true
     && !isItemFullyPaid(item)
-    && String(item.status || "").toUpperCase() !== "VOIDED"
-    && item.voidProcessed !== true
-    && String(item.voidProcessed || "").toLowerCase() !== "true";
+    && !isOrderItemVoided(item);
 }
 
 export function isOrderItemServed(item) {
@@ -117,9 +124,7 @@ export function isOrderPartiallyServed(items = []) {
 }
 
 export function getOrderServiceState(items = []) {
-  const activeItems = (Array.isArray(items) ? items : []).filter(item =>
-    item && item.status !== "VOIDED" && item.voidProcessed !== true
-  );
+  const activeItems = (Array.isArray(items) ? items : []).filter(item => !isOrderItemVoided(item));
   const hasServedItems = activeItems.some(isOrderItemServed);
   const hasOutstandingItems = activeItems.some(item => !isItemFullyPaid(item));
 

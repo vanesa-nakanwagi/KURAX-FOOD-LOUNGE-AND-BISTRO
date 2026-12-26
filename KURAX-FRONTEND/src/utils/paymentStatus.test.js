@@ -10,6 +10,7 @@ import {
   hasReadyForServiceItems,
   isPaymentMirrorOrder,
   isOrderPartiallyServed,
+  isOrderItemVoided,
   isOrderOwnedByStaff,
   isItemReadyForService,
 } from "./paymentStatus.js";
@@ -48,6 +49,21 @@ test("payment mirror orders are excluded from floor transaction lists", () => {
   assert.equal(isPaymentMirrorOrder({ original_order_ids: [] }), false);
   assert.equal(isPaymentMirrorOrder({ original_order_ids: null }), false);
   assert.equal(isPaymentMirrorOrder({ original_order_ids: "invalid" }), false);
+});
+
+test("voided items are recognized across stored status and boolean encodings", () => {
+  const items = [
+    { name: "Status flag", status: "VOIDED" },
+    { name: "Lowercase status", status: "voided" },
+    { name: "Boolean flag", voidProcessed: true },
+    { name: "Database true flag", voidProcessed: "t" },
+    { name: "Active item" },
+  ];
+
+  assert.deepEqual(
+    items.filter(isOrderItemVoided).map(item => item.name),
+    ["Status flag", "Lowercase status", "Boolean flag", "Database true flag"],
+  );
 });
 
 test("paid item history ignores unpaid items and preserves standalone paid items", () => {

@@ -483,8 +483,7 @@ export default function AccountantLayout() {
       const res = await fetch(`${API_URL}/api/accountant/physical-count?date=${encodeURIComponent(businessDate)}`);
       if (res.ok) {
         const data = await res.json();
-        const hasData = data.cash > 0 || data.mtn > 0 || data.airtel > 0 || data.card > 0;
-        setHasPhysicalCount(hasData);
+        setHasPhysicalCount(data.has_count === true);
       }
     } catch (e) {
       console.error("Check physical count error:", e);
@@ -560,6 +559,7 @@ export default function AccountantLayout() {
       const res = await fetch(`${API_URL}/api/accountant/physical-count?date=${encodeURIComponent(businessDate)}`);
       if (res.ok) {
         const d = await res.json();
+        setHasPhysicalCount(d.has_count === true);
         setPhysCash(Number(d.cash) || 0);
         setPhysMomoMTN(Number(d.mtn) || 0);
         setPhysMomoAirtel(Number(d.airtel) || 0);

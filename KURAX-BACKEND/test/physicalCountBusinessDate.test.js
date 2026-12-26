@@ -41,6 +41,7 @@ test('physical count reads only the active business date', async () => {
     await withServer(createApp(), async (url) => {
       const response = await fetch(`${url}/api/accountant/physical-count`);
       assert.equal(response.status, 200);
+      assert.equal((await response.json()).has_count, false);
     });
   } finally {
     pool.query = originalQuery;
@@ -48,6 +49,35 @@ test('physical count reads only the active business date', async () => {
 
   assert.match(calls[0].sql, /WHERE count_date = \$1/);
   assert.deepEqual(calls[0].params, ['2026-12-23']);
+});
+
+test('physical count treats a saved all-zero count as present', async () => {
+  pool.query = async () => ({
+    rows: [{
+      cash: '0',
+      mtn: '0',
+      airtel: '0',
+      card: '0',
+      notes: '',
+      credit_settled_today: '0',
+      credit_outstanding_today: '0',
+    }],
+  });
+
+  try {
+    await withServer(createApp(), async (url) => {
+      const response = await fetch(`${url}/api/accountant/physical-count`);
+      assert.equal(response.status, 200);
+      const count = await response.json();
+      assert.equal(count.has_count, true);
+      assert.equal(count.cash, 0);
+      assert.equal(count.mtn, 0);
+      assert.equal(count.airtel, 0);
+      assert.equal(count.card, 0);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
 });
 
 test('physical count saves or updates the active business date only', async () => {
