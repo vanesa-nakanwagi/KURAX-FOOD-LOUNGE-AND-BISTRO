@@ -1,12 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
+import { inflateSync } from 'node:zlib';
 
 process.env.DATABASE_URL = 'postgres://test:test@127.0.0.1:65432/manager_report_pdf_test';
 const [{ default: pool, ensureDatabaseSchema }, { default: managerRoutes }] = await Promise.all([
   import('../db.js'),
   import('../routes/managerRoutes.js'),
 ]);
+
+function extractPdfText(pdf) {
+  const source = pdf.toString('latin1');
+  const streams = [];
+  const streamPattern = /stream\r?\n/g;
+  let match;
+
+  while ((match = streamPattern.exec(source))) {
+    const end = source.indexOf('\nendstream', streamPattern.lastIndex);
+    if (end < 0) break;
+    const stream = Buffer.from(source.slice(streamPattern.lastIndex, end), 'latin1');
+    try {
+      streams.push(inflateSync(stream).toString('latin1'));
+    } catch {
+      // Ignore non-deflated PDF streams such as metadata.
+    }
+    streamPattern.lastIndex = end + '\nendstream'.length;
+  }
+
+  return streams.flatMap(stream => Array.from(
+    stream.matchAll(/<([0-9a-f]+)>/gi),
+    ([, hex]) => Buffer.from(hex, 'hex').toString('latin1')
+  )).join('\n');
+}
 
 test('database startup creates and migrates void-request price and quantity columns', async () => {
   const originalQuery = pool.query;
@@ -102,15 +127,46 @@ test('monthly manager report PDF completes through the monthly financials path',
   let financialAuditQuery = '';
   pool.query = async (sql) => {
     if (sql.includes('FROM orders o') && sql.includes('AS source_id')) {
-      return { rows: [] };
+      return {
+        rows: [
+          {
+            source_id: 1,
+            type: 'order',
+            table_name: 'TABLE 1',
+            staff_name: 'Waiter',
+            amount: '860000',
+            method: 'Cash',
+            timestamp: new Date('2026-12-26T10:00:00Z'),
+            status: 'Paid',
+            items: [{ name: 'Meal', price: 860000, quantity: 1, _rowPaid: true }],
+            payment_confirmed: true,
+            role: 'WAITER',
+            original_order_ids: [],
+          },
+          {
+            source_id: 2,
+            type: 'order',
+            table_name: 'TABLE 2',
+            staff_name: 'Waiter',
+            amount: '290000',
+            method: 'Credit',
+            timestamp: new Date('2026-12-26T11:00:00Z'),
+            status: 'Credit',
+            items: [{ name: 'Meal', price: 290000, quantity: 1, creditRequested: true, payment_method: 'Credit' }],
+            payment_confirmed: false,
+            role: 'WAITER',
+            original_order_ids: [],
+          },
+        ],
+      };
     }
     if (sql.includes('AS gross_sales')) {
       return {
         rows: [{
-          gross_sales: '0',
-          collected_sales: '0',
+          gross_sales: '860000',
+          collected_sales: '860000',
           payable_sales: '0',
-          order_count: '0',
+          order_count: '1',
         }],
       };
     }
@@ -142,9 +198,9 @@ test('monthly manager report PDF completes through the monthly financials path',
     if (sql.includes('COUNT(*) AS total_transactions')) {
       return {
         rows: [{
-          total_transactions: '0',
-          total_revenue: '0',
-          total_cash: '0',
+          total_transactions: '1',
+          total_revenue: '860000',
+          total_cash: '860000',
           total_mtn: '0',
           total_airtel: '0',
           total_card: '0',
@@ -185,8 +241,106 @@ test('monthly manager report PDF completes through the monthly financials path',
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type'), /application\/pdf/);
     assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
+    assert.match(extractPdfText(pdf), /UGX 1,150,000/);
     assert.match(financialAuditQuery, /vr\.original_price/);
     assert.match(financialAuditQuery, /vr\.original_quantity/);
+  } finally {
+    pool.query = originalQuery;
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test('daily manager report includes pending credit sales and matches staff performance totals', async () => {
+  const originalQuery = pool.query;
+  let ordersQuery = '';
+  pool.query = async (sql) => {
+    if (sql.includes('FROM orders o') && sql.includes('AS source_id')) {
+      ordersQuery = sql;
+      return {
+        rows: [
+          {
+            source_id: 1,
+            type: 'order',
+            table_name: 'TABLE 1',
+            staff_name: 'Waiter',
+            amount: '860000',
+            method: 'Cash',
+            timestamp: new Date('2026-12-26T10:00:00Z'),
+            status: 'Paid',
+            items: [{ name: 'Meal', price: 860000, quantity: 1, _rowPaid: true }],
+            payment_confirmed: true,
+            role: 'WAITER',
+            original_order_ids: [],
+          },
+          {
+            source_id: 2,
+            type: 'order',
+            table_name: 'TABLE 2',
+            staff_name: 'Waiter',
+            amount: '290000',
+            method: 'Credit',
+            timestamp: new Date('2026-12-26T11:00:00Z'),
+            status: 'Credit',
+            items: [{ name: 'Meal', price: 290000, quantity: 1, creditRequested: true, payment_method: 'Credit' }],
+            payment_confirmed: false,
+            role: 'WAITER',
+            original_order_ids: [],
+          },
+        ],
+      };
+    }
+    if (sql.includes('FROM credit_settlements cs')) return { rows: [] };
+    if (sql.includes('COUNT(*) AS total_transactions')) {
+      return {
+        rows: [{
+          total_transactions: '1',
+          total_revenue: '860000',
+          total_cash: '860000',
+          total_mtn: '0',
+          total_airtel: '0',
+          total_card: '0',
+        }],
+      };
+    }
+    if (sql.includes('FROM credits c') && sql.includes('partially_paid')) {
+      return {
+        rows: [{
+          total_settled: '0',
+          settled_count: '0',
+          total_approved: '0',
+          approved_count: '0',
+          total_pending: '290000',
+          pending_count: '1',
+          total_rejected: '0',
+          rejected_count: '0',
+          partially_outstanding: '0',
+          partially_count: '0',
+          partially_paid: '0',
+        }],
+      };
+    }
+    if (sql.includes('FROM petty_cash WHERE')) return { rows: [{ total_out: '0', out_count: '0' }] };
+    throw new Error(`Unexpected manager PDF query: ${sql}`);
+  };
+
+  const app = express();
+  app.use('/api/manager', managerRoutes);
+  const server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/manager/export-pdf?type=daily&date=2026-12-26`
+    );
+    const pdf = Buffer.from(await response.arrayBuffer());
+
+    assert.equal(response.status, 200);
+    assert.match(ordersQuery, /COALESCE\(o\.original_order_ids, '\[\]'::jsonb\) = '\[\]'::jsonb/);
+    assert.match(ordersQuery, /COALESCE\(s\.role, 'WAITER'\) IN \('WAITER', 'MANAGER', 'SUPERVISOR'\)/);
+    assert.doesNotMatch(ordersQuery, /AND o\.payment_confirmed = true/);
+    assert.doesNotMatch(ordersQuery, /NOT LIKE '%CREDIT%'/);
+    const pdfText = extractPdfText(pdf);
+    assert.match(pdfText, /UGX 1,150,000/);
+    assert.match(pdfText, /UGX 290,000/);
   } finally {
     pool.query = originalQuery;
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

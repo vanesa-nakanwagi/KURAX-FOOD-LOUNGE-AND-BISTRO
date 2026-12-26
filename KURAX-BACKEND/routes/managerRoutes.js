@@ -1179,13 +1179,6 @@ router.get('/export-pdf', async (req, res) => {
       return res.status(400).json({ error: "Invalid parameters." });
     }
 
-   const statusFilter = `
-  AND (o.public_order_ref IS NOT NULL OR LOWER(o.status) IN ('paid', 'closed', 'confirmed', 'served'))
-  AND o.payment_confirmed = true
-  AND UPPER(COALESCE(o.payment_method,'')) NOT LIKE '%CREDIT%'
-`;
-
-
     const orderTimeFilter = applyTimeFilter('COALESCE(o.timestamp, o.created_at)', start_time, end_time);
     const ordersResult = await pool.query(`
   SELECT 
@@ -1198,16 +1191,17 @@ router.get('/export-pdf', async (req, res) => {
     COALESCE(o.timestamp, o.created_at) AS timestamp,
     o.status,
     o.items,
+    o.payment_confirmed,
+    COALESCE(s.role, 'WAITER') AS role,
     o.original_order_ids
   FROM orders o
   LEFT JOIN staff s ON o.staff_id = s.id
-  WHERE ${dateCondition} ${statusFilter}
+  WHERE ${dateCondition}
+    AND COALESCE(o.timestamp, o.created_at) IS NOT NULL
+    AND COALESCE(o.original_order_ids, '[]'::jsonb) = '[]'::jsonb
+    AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')
+    AND COALESCE(s.role, 'WAITER') IN ('WAITER', 'MANAGER', 'SUPERVISOR')
     ${orderTimeFilter}
-    AND NOT EXISTS (
-      SELECT 1 FROM orders o2 
-      WHERE o2.original_order_ids IS NOT NULL 
-        AND o2.original_order_ids::text LIKE '%' || o.id::text || '%'
-    )
   ORDER BY COALESCE(o.timestamp, o.created_at) DESC
 `, params);
 
@@ -1228,7 +1222,16 @@ router.get('/export-pdf', async (req, res) => {
           }
         }
       }
-      resolvedOrders.push({ ...order, resolved_items: resolvedItems });
+      const performanceSummary = getStaffPerformanceOrderSummary({
+        ...order,
+        items: resolvedItems,
+      });
+      resolvedOrders.push({
+        ...order,
+        amount: performanceSummary.total_sales,
+        performanceSummary,
+        resolved_items: resolvedItems,
+      });
     }
 
     // ─── Credit settlements (unchanged) ─────────────────────────────────────
@@ -1301,11 +1304,16 @@ router.get('/export-pdf', async (req, res) => {
 
     // Count from resolved paid orders (only the paid records, not the archived sources)
     resolvedOrders.forEach(order => {
-      countItemsFromOrder(order.resolved_items, true);
+      if (order.performanceSummary.items_count > 0) {
+        countItemsFromOrder(order.resolved_items, true);
+      }
     });
 
     // Count from original credit orders (via settlements) – these are separate
-    const origOrderIds = settlementsResult.rows.map(s => s.original_order_id).filter(id => id);
+    const includedOrderIds = new Set(resolvedOrders.map(order => String(order.source_id)));
+    const origOrderIds = settlementsResult.rows
+      .map(s => s.original_order_id)
+      .filter(id => id && !includedOrderIds.has(String(id)));
     if (origOrderIds.length) {
       const origOrdersRes = await pool.query(`SELECT items FROM orders WHERE id = ANY($1::int[])`, [origOrderIds]);
       origOrdersRes.rows.forEach(o => countItemsFromOrder(o.items, false));
@@ -1319,11 +1327,11 @@ router.get('/export-pdf', async (req, res) => {
     allDetails.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
     // ─── Summary queries (also exclude archived for daily) ──────────────────
-    const plainDateCond   = dateCondition.replace(/o\./g, '').replace(/AT TIME ZONE 'Africa\/Nairobi'/g, '');
+    const plainDateCond   = dateCondition.replace(/o\./g, '');
    const plainStatusFilter = `
   AND (public_order_ref IS NOT NULL OR LOWER(status) IN ('paid', 'closed', 'confirmed', 'served'))
 `;
-    const plainTimeFilter = applyTimeFilter('created_at', start_time, end_time).replace(/AT TIME ZONE 'Africa\/Nairobi'/g, '');
+    const plainTimeFilter = applyTimeFilter('COALESCE(timestamp, created_at)', start_time, end_time);
 
    const summaryResult = await pool.query(`
   SELECT 
@@ -1378,8 +1386,20 @@ router.get('/export-pdf', async (req, res) => {
     const monthlyFinancials = reportType === 'monthly' && !start_time && !end_time
       ? await getMonthlyFinancials(pool, month)
       : null;
+    const transactionSummary = summaryResult.rows[0];
+    const staffSalesTotal = resolvedOrders.reduce(
+      (total, order) => total + order.performanceSummary.total_sales,
+      0
+    );
+    const summary = {
+      ...transactionSummary,
+      total_transactions: String(resolvedOrders.length),
+      total_revenue: String(Math.round((staffSalesTotal + Number.EPSILON) * 100) / 100),
+    };
     const financials = monthlyFinancials || calculateMonthlyFinancials({
-      grossSales: summaryResult.rows[0].total_revenue,
+      grossSales: summary.total_revenue,
+      collectedSales: Number(summary.total_cash) + Number(summary.total_mtn)
+        + Number(summary.total_airtel) + Number(summary.total_card),
       creditSettlements: totalSettled,
       expenses: petty.total_out,
     });
@@ -1404,8 +1424,7 @@ router.get('/export-pdf', async (req, res) => {
       .text(`Generated: ${new Date().toLocaleString()}`, pageW / 2, 143, { align: 'center' });
 
     let currentY = 170;
-    const summary = summaryResult.rows[0];
-    const grossSales = monthlyFinancials?.grossSales ?? Number(summary.total_revenue);
+    const grossSales = Number(summary.total_revenue);
     const creditSettlements = monthlyFinancials?.creditSettlements ?? totalSettled;
     const totalExpenses = monthlyFinancials?.expenses ?? Number(petty.total_out);
     const cashSummaryLabel = monthlyFinancials ? 'Current Cash' : 'Net Cash After Petty Expenses';
