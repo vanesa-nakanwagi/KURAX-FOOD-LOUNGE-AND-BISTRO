@@ -3,10 +3,32 @@ import assert from 'node:assert/strict';
 import express from 'express';
 
 process.env.DATABASE_URL = 'postgres://test:test@127.0.0.1:65432/manager_report_pdf_test';
-const [{ default: pool }, { default: managerRoutes }] = await Promise.all([
+const [{ default: pool, ensureDatabaseSchema }, { default: managerRoutes }] = await Promise.all([
   import('../db.js'),
   import('../routes/managerRoutes.js'),
 ]);
+
+test('database startup creates and migrates void-request price and quantity columns', async () => {
+  const originalQuery = pool.query;
+  const statements = [];
+  pool.query = async (sql) => {
+    statements.push(sql);
+    return { rows: [] };
+  };
+
+  try {
+    await ensureDatabaseSchema();
+    const createTable = statements.find(sql => sql.includes('CREATE TABLE IF NOT EXISTS public.void_requests'));
+    const migrateColumns = statements.find(sql => sql.includes('ALTER TABLE IF EXISTS public.void_requests'));
+
+    assert.match(createTable, /original_price NUMERIC\(12,2\)/);
+    assert.match(createTable, /original_quantity NUMERIC\(12,3\)/);
+    assert.match(migrateColumns, /ADD COLUMN IF NOT EXISTS original_price NUMERIC\(12,2\)/);
+    assert.match(migrateColumns, /ADD COLUMN IF NOT EXISTS original_quantity NUMERIC\(12,3\)/);
+  } finally {
+    pool.query = originalQuery;
+  }
+});
 
 test('weekly manager report PDF exports without querying nonexistent credit requester fields', async () => {
   const originalQuery = pool.query;
@@ -69,6 +91,102 @@ test('weekly manager report PDF exports without querying nonexistent credit requ
     assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
     assert.match(settlementQuery, /c\.forwarded_by/);
     assert.doesNotMatch(settlementQuery, /c\.requested_by/);
+  } finally {
+    pool.query = originalQuery;
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test('monthly manager report PDF completes through the monthly financials path', async () => {
+  const originalQuery = pool.query;
+  let financialAuditQuery = '';
+  pool.query = async (sql) => {
+    if (sql.includes('FROM orders o') && sql.includes('AS source_id')) {
+      return { rows: [] };
+    }
+    if (sql.includes('AS gross_sales')) {
+      return {
+        rows: [{
+          gross_sales: '0',
+          collected_sales: '0',
+          payable_sales: '0',
+          order_count: '0',
+        }],
+      };
+    }
+    if (sql.includes('AS complimentary_paid')) {
+      return { rows: [{ complimentary_paid: '0', complimentary_waived: '0' }] };
+    }
+    if (sql.includes('AS credit_settlements')) {
+      return { rows: [{ credit_settlements: '0', settlement_count: '0' }] };
+    }
+    if (sql.includes('AS credit_balance')) {
+      return { rows: [{ credit_balance: '0' }] };
+    }
+    if (sql.includes('AS voided_sales')) {
+      financialAuditQuery = sql;
+      return { rows: [{ voided_sales: '0', cancelled_sales: '0' }] };
+    }
+    if (sql.includes('FROM public.chart_of_accounts coa')) {
+      return { rows: [{ cash_balance: '0', bank_balance: '0' }] };
+    }
+    if (sql.includes('FROM public.cashier_queue cq')) {
+      return { rows: [{ cash: '0', card: '0', mtn: '0', airtel: '0' }] };
+    }
+    if (sql.includes('FROM public.purchase_receipts')) {
+      return { rows: [{ total: '0' }] };
+    }
+    if (sql.includes('FROM monthly_expenses')) return { rows: [] };
+    if (sql.includes('FROM petty_cash')) return { rows: [{ total: '0', total_out: '0', out_count: '0' }] };
+    if (sql.includes('source_transaction LIKE')) return { rows: [{ total: '0' }] };
+    if (sql.includes('COUNT(*) AS total_transactions')) {
+      return {
+        rows: [{
+          total_transactions: '0',
+          total_revenue: '0',
+          total_cash: '0',
+          total_mtn: '0',
+          total_airtel: '0',
+          total_card: '0',
+        }],
+      };
+    }
+    if (sql.includes('AS partially_paid')) {
+      return {
+        rows: [{
+          total_settled: '0',
+          settled_count: '0',
+          total_approved: '0',
+          approved_count: '0',
+          total_pending: '0',
+          pending_count: '0',
+          total_rejected: '0',
+          rejected_count: '0',
+          partially_outstanding: '0',
+          partially_count: '0',
+          partially_paid: '0',
+        }],
+      };
+    }
+    if (sql.includes('FROM credit_settlements cs')) return { rows: [] };
+    throw new Error(`Unexpected monthly manager PDF query: ${sql}`);
+  };
+
+  const app = express();
+  app.use('/api/manager', managerRoutes);
+  const server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/manager/export-pdf?type=monthly&month=2026-12`
+    );
+    const pdf = Buffer.from(await response.arrayBuffer());
+
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /application\/pdf/);
+    assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
+    assert.match(financialAuditQuery, /vr\.original_price/);
+    assert.match(financialAuditQuery, /vr\.original_quantity/);
   } finally {
     pool.query = originalQuery;
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

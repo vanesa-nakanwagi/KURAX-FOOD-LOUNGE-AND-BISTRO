@@ -146,6 +146,12 @@ export default function LiveTableGrid() {
       }
       if (!Array.isArray(items)) items = [];
       const activeItems = items.filter(item => !isOrderItemVoided(item));
+      const voidedItems = items
+        .filter(isOrderItemVoided)
+        .map(item => ({
+          ...item,
+          total: (Number(item.price) || 0) * (Number(item.quantity) || 1),
+        }));
 
       let confirmedTotal = 0;
       let hasUnpaidItems = false;
@@ -248,6 +254,7 @@ export default function LiveTableGrid() {
           creditTotal: 0,
           paidItems: [],
           unpaidItems: [],
+          voidedItems: [],
         };
       }
 
@@ -273,6 +280,7 @@ export default function LiveTableGrid() {
       g.creditTotal += creditTotal;
       g.paidItems = [...g.paidItems, ...paidItems];
       g.unpaidItems = [...g.unpaidItems, ...unpaidItems];
+      g.voidedItems = [...g.voidedItems, ...voidedItems];
 
       if (order.staff_name || order.waiterName) g.waiterName = order.staff_name || order.waiterName;
 
@@ -575,7 +583,7 @@ function TableCard({ table, isDark, creditInfo }) {
     tableName, total, itemCount, status, waiterName, minsElapsed,
     isDelayed, allPaid, isVoided, isCredited,
     cashTotal, mtnTotal, airtelTotal, cardTotal, creditTotal,
-    paidItems, unpaidItems, hasUnpaidItems, hasPendingCredit, hasPaidNonCreditItems
+    paidItems, unpaidItems, voidedItems = [], hasUnpaidItems, hasPendingCredit, hasPaidNonCreditItems
   } = table;
 
   let cardStyle = isDark ? "bg-gray-900/70 border-gray-800" : "bg-white border-gray-200";
@@ -714,6 +722,30 @@ function TableCard({ table, isDark, creditInfo }) {
                   {getPaymentIcon(item.paymentMethod || 'CASH')}
                   <span className="font-bold text-green-600">UGX {item.total.toLocaleString()}</span>
                 </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {voidedItems.length > 0 && (
+        <div className="mb-3">
+          <div className="flex items-center gap-1 mb-1.5">
+            <Ban size={10} className="text-red-500" />
+            <span className="text-[10px] font-bold uppercase text-red-500">Voided Items ({voidedItems.length})</span>
+          </div>
+          <div className="space-y-1.5 max-h-[150px] overflow-y-auto">
+            {voidedItems.map((item, idx) => (
+              <div key={`${item.name}-${idx}`} className="p-1.5 rounded bg-red-500/5">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                    {getCategoryIcon(item.category)}
+                    <span className="truncate font-medium line-through text-gray-500">{item.name}</span>
+                    {item.quantity > 1 && <span className="text-gray-500">×{item.quantity}</span>}
+                  </div>
+                  <span className="font-bold line-through text-red-500">UGX {item.total.toLocaleString()}</span>
+                </div>
+                {item.voidReason && <p className="text-[9px] text-gray-500 mt-1">Reason: {item.voidReason}</p>}
               </div>
             ))}
           </div>

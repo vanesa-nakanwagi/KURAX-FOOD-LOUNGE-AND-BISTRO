@@ -332,6 +332,8 @@ CREATE TABLE IF NOT EXISTS void_requests (
   rejected_by   TEXT,
   resolved_by   TEXT,
   resolved_at   TIMESTAMPTZ,
+  original_price NUMERIC(12,2),
+  original_quantity NUMERIC(12,3),
   created_at    TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -696,6 +698,9 @@ CREATE TABLE IF NOT EXISTS physical_counts (
   card         NUMERIC     DEFAULT 0,
   notes        TEXT,
   submitted_by TEXT,
+  credit_settled_today NUMERIC DEFAULT 0,
+  credit_outstanding_today NUMERIC DEFAULT 0,
+  saved        BOOLEAN     NOT NULL DEFAULT true,
   created_at   TIMESTAMPTZ DEFAULT NOW(),
   updated_at   TIMESTAMPTZ
 );

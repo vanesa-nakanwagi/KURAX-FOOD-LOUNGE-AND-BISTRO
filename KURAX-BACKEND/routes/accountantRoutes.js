@@ -686,17 +686,15 @@ router.get('/physical-count', async (req, res) => {
   try {
     const countDate = req.businessDate || req.query.date || kampalaDate();
     const result = await pool.query(
-          `SELECT cash,
-            COALESCE(NULLIF(mtn, 0), momo_mtn, 0) AS mtn,
-            COALESCE(NULLIF(airtel, 0), momo_airtel, 0) AS airtel,
-            card, notes,
-              credit_settled_today, credit_outstanding_today
+      `SELECT cash,
+             COALESCE(momo_mtn, 0) AS mtn,
+             COALESCE(momo_airtel, 0) AS airtel,
+             card, notes,
+             credit_settled_today, credit_outstanding_today
        FROM physical_counts
        WHERE count_date = $1
        ORDER BY CASE WHEN
          COALESCE(cash, 0) <> 0 OR
-         COALESCE(mtn, 0) <> 0 OR
-         COALESCE(airtel, 0) <> 0 OR
          COALESCE(momo_mtn, 0) <> 0 OR
          COALESCE(momo_airtel, 0) <> 0 OR
          COALESCE(card, 0) <> 0 OR
@@ -759,13 +757,13 @@ router.post('/physical-count', async (req, res) => {
 
     const result = await pool.query(
       `INSERT INTO physical_counts
-         (count_date, cash, mtn, airtel, card, notes,
+         (count_date, cash, momo_mtn, momo_airtel, card, notes,
           credit_settled_today, credit_outstanding_today, saved, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, NOW())
        ON CONFLICT (count_date) DO UPDATE SET
          cash = EXCLUDED.cash,
-         mtn = EXCLUDED.mtn,
-         airtel = EXCLUDED.airtel,
+         momo_mtn = EXCLUDED.momo_mtn,
+         momo_airtel = EXCLUDED.momo_airtel,
          card = EXCLUDED.card,
          notes = EXCLUDED.notes,
          credit_settled_today = EXCLUDED.credit_settled_today,

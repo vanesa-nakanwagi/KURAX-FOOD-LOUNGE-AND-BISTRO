@@ -211,6 +211,7 @@ export default function AccountantLayout() {
   const [physNotes, setPhysNotes] = useState("");
   const [physSaving, setPhysSaving] = useState(false);
   const [physSaved, setPhysSaved] = useState(false);
+  const [physSaveError, setPhysSaveError] = useState("");
   const [physLoading, setPhysLoading] = useState(false);
   const [hasPhysicalCount, setHasPhysicalCount] = useState(false);
   const [retrospectiveCounts, setRetrospectiveCounts] = useState({ cash: "", card: "", mtn: "", airtel: "" });
@@ -578,6 +579,8 @@ export default function AccountantLayout() {
   const savePhysicalCount = async () => {
     if (historicalMode) return;
     setPhysSaving(true);
+    setPhysSaved(false);
+    setPhysSaveError("");
     try {
       const u = JSON.parse(localStorage.getItem("kurax_user") || "{}");
       const res = await fetch(`${API_URL}/api/accountant/physical-count`, {
@@ -594,15 +597,25 @@ export default function AccountantLayout() {
           submitted_by: u?.name || "Accountant",
         }),
       });
-      if (res.ok) {
-        setPhysSaved(true);
-        setHasPhysicalCount(true);
-        setTimeout(() => setPhysSaved(false), 3000);
-      } else {
-        console.error("Save failed:", await res.text());
+      if (!res.ok) {
+        const responseText = await res.text();
+        let message = `Could not save physical count (HTTP ${res.status}).`;
+        try {
+          message = JSON.parse(responseText).error || message;
+        } catch {
+          // Keep the HTTP error visible when the server response is not JSON.
+        }
+        throw new Error(message);
       }
-    } catch (e) { console.error("save physical count:", e); }
-    setPhysSaving(false);
+      setPhysSaved(true);
+      setHasPhysicalCount(true);
+      setTimeout(() => setPhysSaved(false), 3000);
+    } catch (e) {
+      console.error("save physical count:", e);
+      setPhysSaveError(e.message || "Could not save physical count. Please try again.");
+    } finally {
+      setPhysSaving(false);
+    }
   };
 
   // ── Credits - Load only current month's credits ───────────────────────────
@@ -1080,6 +1093,7 @@ export default function AccountantLayout() {
               textClass={textClass}
               savingAll={physSaving}
               savedAll={physSaved}
+              saveError={physSaveError}
               saveAllData={savePhysicalCount}
               creditSettledToday={creditSettledToday}
               setCreditSettledToday={setCreditSettledToday}

@@ -34,6 +34,7 @@ export default function PhysicalCount({
   // Combined save
   savingAll,
   savedAll,
+  saveError = "",
   saveAllData,
 }) {
   const subTextClass = "text-gray-500";
@@ -167,21 +168,24 @@ export default function PhysicalCount({
       {/* SINGLE SAVE BUTTON */}
       {!dayClosed && (
         <div className="flex justify-end">
-          <button
-            onClick={saveAllData}
-            disabled={savingAll}
-            className={`px-8 py-4 rounded-2xl font-black uppercase text-sm flex items-center justify-center gap-3 transition-all duration-300 shadow-lg
-              ${savedAll ? "bg-emerald-600 text-white" : "bg-yellow-500 text-black hover:bg-yellow-600"}
-              ${savingAll ? "opacity-60 cursor-not-allowed" : "hover:scale-[1.02]"}`}
-          >
-            {savingAll ? (
-              <><div className="w-4 h-4 border-2 border-black/20 border-t-black rounded-full animate-spin" /> Saving All Data…</>
-            ) : savedAll ? (
-              <><CheckCircle2 size={18} /> Saved!</>
-            ) : (
-              <><Save size={18} /> Save Physical Count & Credit Summary</>
-            )}
-          </button>
+          <div className="flex flex-col items-end gap-2">
+            {saveError && <p role="alert" className="text-sm font-bold text-red-600">{saveError}</p>}
+            <button
+              onClick={saveAllData}
+              disabled={savingAll}
+              className={`px-8 py-4 rounded-2xl font-black uppercase text-sm flex items-center justify-center gap-3 transition-all duration-300 shadow-lg
+                ${savedAll ? "bg-emerald-600 text-white" : "bg-yellow-500 text-black hover:bg-yellow-600"}
+                ${savingAll ? "opacity-60 cursor-not-allowed" : "hover:scale-[1.02]"}`}
+            >
+              {savingAll ? (
+                <><div className="w-4 h-4 border-2 border-black/20 border-t-black rounded-full animate-spin" /> Saving All Data…</>
+              ) : savedAll ? (
+                <><CheckCircle2 size={18} /> Saved!</>
+              ) : (
+                <><Save size={18} /> Save Physical Count & Credit Summary</>
+              )}
+            </button>
+          </div>
         </div>
       )}
     </div>

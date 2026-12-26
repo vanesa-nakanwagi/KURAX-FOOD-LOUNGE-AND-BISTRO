@@ -120,6 +120,26 @@ export async function ensureDatabaseSchema() {
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_payment_group_id UUID;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_fiscal_items JSONB;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS special_bill_discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0;`,
+    `CREATE TABLE IF NOT EXISTS public.void_requests (
+      id SERIAL PRIMARY KEY,
+      order_id INTEGER REFERENCES public.orders(id) ON DELETE CASCADE,
+      item_name TEXT NOT NULL,
+      reason TEXT,
+      table_name TEXT,
+      waiter_name TEXT,
+      requested_by TEXT,
+      status TEXT DEFAULT 'Pending',
+      approved_by TEXT,
+      rejected_by TEXT,
+      resolved_by TEXT,
+      resolved_at TIMESTAMPTZ,
+      original_price NUMERIC(12,2),
+      original_quantity NUMERIC(12,3),
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );`,
+    `ALTER TABLE IF EXISTS public.void_requests
+       ADD COLUMN IF NOT EXISTS original_price NUMERIC(12,2),
+       ADD COLUMN IF NOT EXISTS original_quantity NUMERIC(12,3);`,
     `CREATE TABLE IF NOT EXISTS public.notification_devices (
       id SERIAL PRIMARY KEY,
       user_scope TEXT NOT NULL CHECK (user_scope IN ('restaurant', 'shisha')),
@@ -630,9 +650,16 @@ export async function ensureDatabaseSchema() {
       card NUMERIC DEFAULT 0,
       notes TEXT,
       submitted_by TEXT,
+      credit_settled_today NUMERIC DEFAULT 0,
+      credit_outstanding_today NUMERIC DEFAULT 0,
+      saved BOOLEAN NOT NULL DEFAULT true,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE IF EXISTS public.physical_counts
+       ADD COLUMN IF NOT EXISTS credit_settled_today NUMERIC DEFAULT 0,
+       ADD COLUMN IF NOT EXISTS credit_outstanding_today NUMERIC DEFAULT 0,
+       ADD COLUMN IF NOT EXISTS saved BOOLEAN NOT NULL DEFAULT true;`,
 
     `CREATE TABLE IF NOT EXISTS public.daily_reconciliations (
       id SERIAL PRIMARY KEY,

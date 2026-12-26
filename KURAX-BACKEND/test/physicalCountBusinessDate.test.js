@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 
 process.env.DATABASE_URL = 'postgres://test:test@127.0.0.1:65432/physical_count_business_date_test';
-const { default: pool } = await import('../db.js');
+const { default: pool, ensureDatabaseSchema } = await import('../db.js');
 const originalQuery = pool.query;
 pool.query = async () => ({ rows: [] });
 const { default: accountantRoutes } = await import('../routes/accountantRoutes.js');
@@ -29,6 +29,28 @@ function createApp() {
   app.use('/api/accountant', accountantRoutes);
   return app;
 }
+
+test('database startup creates and migrates the physical count save columns', async () => {
+  const statements = [];
+  pool.query = async (sql) => {
+    statements.push(sql);
+    return { rows: [] };
+  };
+
+  try {
+    await ensureDatabaseSchema();
+  } finally {
+    pool.query = originalQuery;
+  }
+
+  const createTable = statements.find(sql => sql.includes('CREATE TABLE IF NOT EXISTS public.physical_counts'));
+  const migration = statements.find(sql => sql.includes('ALTER TABLE IF EXISTS public.physical_counts'));
+  for (const sql of [createTable, migration]) {
+    assert.match(sql, /credit_settled_today NUMERIC/);
+    assert.match(sql, /credit_outstanding_today NUMERIC/);
+    assert.match(sql, /saved BOOLEAN/);
+  }
+});
 
 test('physical count reads only the active business date', async () => {
   const calls = [];
@@ -102,5 +124,8 @@ test('physical count saves or updates the active business date only', async () =
 
   assert.deepEqual(calls[0].params, ['2026-12-23']);
   assert.match(calls[1].sql, /ON CONFLICT \(count_date\) DO UPDATE/);
+  assert.match(calls[1].sql, /momo_mtn/);
+  assert.match(calls[1].sql, /momo_airtel/);
+  assert.match(calls[1].sql, /saved/);
   assert.equal(calls[1].params[0], '2026-12-23');
 });
