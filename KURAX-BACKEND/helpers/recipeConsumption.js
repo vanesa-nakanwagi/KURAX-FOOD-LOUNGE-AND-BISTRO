@@ -44,6 +44,16 @@ export function getOrderItemInventoryDisposition(item = {}) {
   return isSoldOrderItem(item) ? 'CONSUMPTION' : 'SKIP';
 }
 
+export function getPreparedVoidInventoryTreatment(outcome) {
+  const status = outcome?.status;
+  if (['WASTED', 'WASTED_COST_REVIEW', 'ALREADY_CONSUMED', 'ALREADY_WASTED'].includes(status)) {
+    return status;
+  }
+  return status === 'NO_ACTIVE_RECIPE'
+    ? 'NO_RECIPE_NO_STOCK_DEDUCTION'
+    : 'NO_STOCK_DEDUCTION';
+}
+
 export function directStockQuantity(itemQuantity, item = {}, stock = {}) {
   const servingVolumeMl = Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml);
   const bottleVolumeMl = Number(item.bottle_volume_ml ?? item.drink_serving?.bottle_volume_ml);
@@ -323,7 +333,8 @@ export async function consumeSoldOrderItems({
     station,
     itemKey,
   }) {
-    if (Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0) {
+    const requiresRecipe = item._approvedPreparedVoid === true;
+    if (!requiresRecipe && Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0) {
       return consumeDirectItem({
         client,
         orderItemIndex,
@@ -348,6 +359,13 @@ export async function consumeSoldOrderItems({
     );
     const recipe = recipeResult.rows[0];
     if (!recipe) {
+      if (requiresRecipe) {
+        return {
+          order_item: menuName,
+          status: 'NO_ACTIVE_RECIPE',
+          message: 'No active recipe is configured; no stock was deducted.',
+        };
+      }
       const configuredRecipe = await client.query(
         `SELECT status
          FROM public.inventory_recipes

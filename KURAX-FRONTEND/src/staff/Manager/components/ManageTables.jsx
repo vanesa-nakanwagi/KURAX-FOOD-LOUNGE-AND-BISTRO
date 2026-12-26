@@ -21,6 +21,7 @@ import {
   getServiceTabItems,
   isManagerCreatedOrder,
   isOrderOwnedByStaff,
+  isOrderPartiallyServed,
   isItemFullyPaid,
   isOrderItemServed,
 } from "../../../utils/paymentStatus";
@@ -583,7 +584,7 @@ function OrderCard({
   const isServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item =>
     item.served === true || item._orderStatus === "Served" || isItemFullyPaid(item)
   );
-  const hasServedItems = order.hasServedItems === true || nonVoidedItems.some(isOrderItemServed);
+  const isPartiallyServed = isOrderPartiallyServed(nonVoidedItems);
 
   const hasPendingVoid    = allNonVoidedItems.some(item => item.voidRequested === true && item.voidProcessed !== true);
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
@@ -655,7 +656,7 @@ function OrderCard({
     displayStatus = "Served"; displayColor = "text-blue-400";
     displayBg = "bg-blue-500/10 border-blue-500/20"; displayDot = "bg-blue-400";
     statusIcon = <Utensils size={10} />;
-  } else if (hasServedItems) {
+  } else if (isPartiallyServed) {
     displayStatus = "Partially Served"; displayColor = "text-blue-400";
     displayBg = "bg-blue-500/10 border-blue-500/20"; displayDot = "bg-blue-400";
     statusIcon = <Utensils size={10} />;

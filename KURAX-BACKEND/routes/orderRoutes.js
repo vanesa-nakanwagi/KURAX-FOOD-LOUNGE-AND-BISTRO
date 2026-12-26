@@ -4,6 +4,7 @@ import pool from '../db.js';
 import {
   consumeSoldOrderItems,
   getPreparedVoidQuantity,
+  getPreparedVoidInventoryTreatment,
   getUnpreparedQuantityRatio,
   reverseConsumedOrderItem,
 } from '../helpers/recipeConsumption.js';
@@ -2196,6 +2197,7 @@ router.patch('/void-requests/:id/approve', authenticateVoidReviewer, async (req,
         _voidRequestId: Number(id),
         _voidWasteReason: { requestId: Number(id), reason: vr.reason, unitIndex: voidedUnitIndex },
       };
+      await client.query('SAVEPOINT prepared_void_inventory');
       const wasteResult = await consumeSoldOrderItems({
         orderId: vr.order_id,
         items: [wasteItem],
@@ -2205,14 +2207,14 @@ router.patch('/void-requests/:id/approve', authenticateVoidReviewer, async (req,
         onlyOrderItemIndex: 0,
       });
       const wasteOutcome = wasteResult[0];
-      if (!wasteOutcome || !['WASTED', 'WASTED_COST_REVIEW', 'ALREADY_CONSUMED', 'ALREADY_WASTED'].includes(wasteOutcome.status)) {
-        const error = new Error(
-          `Could not record prepared void as inventory waste${wasteOutcome?.message ? `: ${wasteOutcome.message}` : '.'}`
+      inventoryTreatment = getPreparedVoidInventoryTreatment(wasteOutcome);
+      if (inventoryTreatment === 'NO_RECIPE_NO_STOCK_DEDUCTION' || inventoryTreatment === 'NO_STOCK_DEDUCTION') {
+        await client.query('ROLLBACK TO SAVEPOINT prepared_void_inventory');
+        console.warn(
+          `Prepared void approved without inventory waste for order #${vr.order_id}, item ${voidedItemIndex + 1}: ` +
+          `${wasteOutcome?.message || wasteOutcome?.status || 'no inventory outcome'}`
         );
-        error.statusCode = 409;
-        throw error;
-      }
-      if (wasteOutcome.status === 'ALREADY_CONSUMED') {
+      } else if (inventoryTreatment === 'ALREADY_CONSUMED') {
         const unpreparedRatio = isUnitRequest
           ? 0
           : getUnpreparedQuantityRatio(voidedItem.quantity || 1, preparedQuantity);
@@ -2226,12 +2228,9 @@ router.patch('/void-requests/:id/approve', authenticateVoidReviewer, async (req,
             quantityRatio: unpreparedRatio,
           });
           inventoryTreatment = 'PREPARED_WASTE_RESTOCKED_UNPREPARED';
-        } else {
-          inventoryTreatment = 'ALREADY_CONSUMED';
         }
-      } else {
-        inventoryTreatment = wasteOutcome.status;
       }
+      await client.query('RELEASE SAVEPOINT prepared_void_inventory');
     } else {
       const reversal = await reverseConsumedOrderItem({
         orderId: vr.order_id,

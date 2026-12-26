@@ -9,6 +9,7 @@ import {
   getServiceTabItems,
   hasReadyForServiceItems,
   isPaymentMirrorOrder,
+  isOrderPartiallyServed,
   isOrderOwnedByStaff,
   isItemReadyForService,
 } from "./paymentStatus.js";
@@ -94,6 +95,21 @@ test("served but unpaid items remain visible in Live and Served tabs", () => {
     ["Served meal", "Ready meal"],
   );
   assert.deepEqual(getServiceTabItems(items, "Served").map(item => item.name), ["Served meal"]);
+});
+
+test("an order is partially served only when active items include both served and unserved items", () => {
+  assert.equal(isOrderPartiallyServed([
+    { name: "Served", served: true },
+    { name: "Not served", readyForService: true },
+  ]), true);
+  assert.equal(isOrderPartiallyServed([
+    { name: "Served one", served: true },
+    { name: "Served two", served: true },
+  ]), false);
+  assert.equal(isOrderPartiallyServed([
+    { name: "Not served one" },
+    { name: "Not served two" },
+  ]), false);
 });
 
 test("a paid order status does not hide an unpaid sibling when item-level payment exists", () => {

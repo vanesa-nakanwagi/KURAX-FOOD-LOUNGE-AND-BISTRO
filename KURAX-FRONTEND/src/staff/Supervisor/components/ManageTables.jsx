@@ -20,6 +20,7 @@ import {
   hasOutstandingCreditItems,
   hasReadyForServiceItems,
   isItemFullyPaid,
+  isOrderPartiallyServed,
   isOrderItemServed,
 } from "../../../utils/paymentStatus";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
@@ -121,7 +122,7 @@ function SupervisorOrderCard({
   const allItemsServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item =>
     isOrderItemServed(item) || isItemFullyPaid(item)
   );
-  const hasServedItems = order.hasServedItems === true || nonVoidedItems.some(isOrderItemServed);
+  const isPartiallyServed = isOrderPartiallyServed(nonVoidedItems);
   const hasReadyItems = readyItems.length > 0;
   const hasPendingVoid = allNonVoidedItems.some(item => item.voidRequested === true && item.voidProcessed !== true);
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
@@ -159,7 +160,7 @@ function SupervisorOrderCard({
     displayColor = "text-blue-400";
     displayBg = "bg-blue-500/10 border-blue-500/20";
     statusIcon = <Utensils size={10} />;
-  } else if (hasServedItems) {
+  } else if (isPartiallyServed) {
     displayStatus = "Partially Served";
     displayColor = "text-blue-400";
     displayBg = "bg-blue-500/10 border-blue-500/20";

@@ -5,6 +5,7 @@ import {
   convertRecipeQuantity,
   directStockQuantity,
   getOrderItemInventoryDisposition,
+  getPreparedVoidInventoryTreatment,
   getPreparedVoidQuantity,
   getUnpreparedQuantityRatio,
   isSoldOrderItem,
@@ -88,4 +89,12 @@ test('prepared voids are recorded as waste only for prepared quantities', () => 
     voidProcessed: true,
     _approvedPreparedVoid: false,
   }), 'SKIP');
+});
+
+test('prepared void approval can proceed without a recipe or usable inventory', () => {
+  assert.equal(getPreparedVoidInventoryTreatment({ status: 'WASTED' }), 'WASTED');
+  assert.equal(getPreparedVoidInventoryTreatment({ status: 'WASTED_COST_REVIEW' }), 'WASTED_COST_REVIEW');
+  assert.equal(getPreparedVoidInventoryTreatment({ status: 'NO_ACTIVE_RECIPE' }), 'NO_RECIPE_NO_STOCK_DEDUCTION');
+  assert.equal(getPreparedVoidInventoryTreatment({ status: 'MISSING_INVENTORY_ITEM' }), 'NO_STOCK_DEDUCTION');
+  assert.equal(getPreparedVoidInventoryTreatment({ status: 'INSUFFICIENT_STOCK' }), 'NO_STOCK_DEDUCTION');
 });

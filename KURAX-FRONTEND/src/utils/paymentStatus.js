@@ -110,6 +110,12 @@ export function isOrderItemServed(item) {
   return item?.served === true || String(item?._orderStatus || "").toLowerCase() === "served";
 }
 
+export function isOrderPartiallyServed(items = []) {
+  const activeItems = getActiveOrderItems(items);
+  return activeItems.some(isOrderItemServed)
+    && activeItems.some(item => !isOrderItemServed(item));
+}
+
 export function getOrderServiceState(items = []) {
   const activeItems = (Array.isArray(items) ? items : []).filter(item =>
     item && item.status !== "VOIDED" && item.voidProcessed !== true

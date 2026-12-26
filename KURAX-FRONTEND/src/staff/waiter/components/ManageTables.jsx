@@ -28,6 +28,7 @@ import {
   getServiceTabItems,
   isManagerCreatedOrder,
   isOrderOwnedByStaff,
+  isOrderPartiallyServed,
   isOrderItemServed,
 } from "../../../utils/paymentStatus";
 
@@ -598,7 +599,7 @@ function OrderCard({
 
   const hasReadyItems = readyItems.length > 0;
   const isServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item => isOrderItemServed(item) || item._rowPaid === true);
-  const hasServedItems = order.hasServedItems === true || nonVoidedItems.some(isOrderItemServed);
+  const isPartiallyServed = isOrderPartiallyServed(nonVoidedItems);
   const allItemsPaid      = allNonVoidedItems.length > 0 && allNonVoidedItems.every(item => item._rowPaid === true);
   const hasAnyPaidItems   = allNonVoidedItems.some(item => item._rowPaid === true);
   const hasAnyCreditItems = allNonVoidedItems.some(item => item.creditRequested === true);
@@ -647,11 +648,11 @@ function OrderCard({
     displayBg = "bg-blue-500/10 border-blue-500/20"; displayDot = "bg-blue-400";
     statusIcon = <Banknote size={10} />;
   } else if (hasAnyPendingItems) {
-    if (hasServedItems) {
+    if (isPartiallyServed) {
       displayStatus = "Partially Served"; displayColor = "text-blue-400";
       displayBg = "bg-blue-500/10 border-blue-500/20"; displayDot = "bg-blue-400";
       statusIcon = <Utensils size={10} />;
-    } else if (hasReadyItems) {
+    } else if (!isServed && hasReadyItems) {
       displayStatus = nonVoidedItems.every(item => item.readyForService === true || item.served === true || item._rowPaid)
         ? "Ready" : "Partially Ready";
       displayColor = "text-yellow-900";

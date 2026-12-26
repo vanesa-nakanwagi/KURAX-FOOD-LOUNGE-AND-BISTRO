@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { BarChart3, CalendarDays, Download, Loader2, RefreshCw, ShieldAlert, Users } from "lucide-react";
 import { useData } from "../../customer/components/context/DataContext";
 import API_URL from "../../config/api";
+import Pagination from "./Pagination";
 
 const REPORT_ROLES = ["DIRECTOR", "MANAGER", "SUPERVISOR", "ACCOUNTANT"];
 const STAFF_ROLES = ["", "MANAGER", "SUPERVISOR", "WAITER"];
@@ -95,6 +96,8 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
   const [staffId, setStaffId] = useState("");
   const [staffRole, setStaffRole] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("all");
+  const [staffPage, setStaffPage] = useState(1);
+  const [staffPageSize, setStaffPageSize] = useState(20);
   const [staffDirectory, setStaffDirectory] = useState([]);
   const [report, setReport] = useState(null);
   const [today, setToday] = useState(null);
@@ -172,6 +175,10 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
     return () => { cancelled = true; };
   }, [role, range, reportMonth, reportMonthEdited, selectedBusinessDate, staffId, staffRole, paymentStatus, historicalMode, timeRange.start, timeRange.end]);
 
+  useEffect(() => {
+    setStaffPage(1);
+  }, [range.startDate, range.endDate, staffId, staffRole, paymentStatus, timeRange.start, timeRange.end]);
+
   const generateStaffPerformancePDF = async () => {
     if (!monthlyReport?.staff?.length) {
       alert("No staff performance data available.");
@@ -216,6 +223,12 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
   }
 
   const selectedRows = report?.staff || [];
+  const totalStaffPages = Math.max(1, Math.ceil(selectedRows.length / staffPageSize));
+  const currentStaffPage = Math.min(staffPage, totalStaffPages);
+  const paginatedStaffRows = selectedRows.slice(
+    (currentStaffPage - 1) * staffPageSize,
+    currentStaffPage * staffPageSize,
+  );
   const dailyRows = report?.daily || [];
   const selectedDateLabel = "Selected date's";
   const dailyStaffRows = useMemo(() => {
@@ -300,9 +313,18 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
           </div>
           <div className="overflow-x-auto">
             <table className="min-w-full text-left text-sm"><thead className="bg-zinc-50 text-[10px] uppercase tracking-widest text-zinc-500"><tr><th className="px-5 py-3">Staff</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Items</th><th className="px-5 py-3">Total sales</th><th className="px-5 py-3">Average/day</th><th className="px-5 py-3">Payment breakdown</th></tr></thead>
-              <tbody className="divide-y divide-zinc-100">{selectedRows.map(row => <tr key={row.staff_id || row.staff_name} className="hover:bg-yellow-50/40"><td className="px-5 py-4 font-bold text-zinc-800">{row.staff_name}</td><td className="px-5 py-4 text-xs font-semibold text-zinc-500">{row.role}</td><td className="px-5 py-4 font-bold">{row.items_count}</td><td className="px-5 py-4 font-black text-yellow-700">{formatMoney(row.total_sales)}</td><td className="px-5 py-4 text-zinc-600">{formatMoney(row.average_sales_per_day)}</td><td className="px-5 py-4 text-xs text-zinc-500">{Object.entries(row.payment_breakdown).map(([method, count]) => `${method}: ${count}`).join(" · ") || "No items"}</td></tr>)}{selectedRows.length === 0 && <tr><td colSpan="6" className="px-5 py-10 text-center text-zinc-400">No staff sales found for the selected filters.</td></tr>}</tbody>
+              <tbody className="divide-y divide-zinc-100">{paginatedStaffRows.map(row => <tr key={row.staff_id || row.staff_name} className="hover:bg-yellow-50/40"><td className="px-5 py-4 font-bold text-zinc-800">{row.staff_name}</td><td className="px-5 py-4 text-xs font-semibold text-zinc-500">{row.role}</td><td className="px-5 py-4 font-bold">{row.items_count}</td><td className="px-5 py-4 font-black text-yellow-700">{formatMoney(row.total_sales)}</td><td className="px-5 py-4 text-zinc-600">{formatMoney(row.average_sales_per_day)}</td><td className="px-5 py-4 text-xs text-zinc-500">{Object.entries(row.payment_breakdown).map(([method, count]) => `${method}: ${count}`).join(" · ") || "No items"}</td></tr>)}{selectedRows.length === 0 && <tr><td colSpan="6" className="px-5 py-10 text-center text-zinc-400">No staff sales found for the selected filters.</td></tr>}</tbody>
             </table>
           </div>
+          {selectedRows.length > 0 && <div className="px-5">
+            <Pagination
+              page={currentStaffPage}
+              pageSize={staffPageSize}
+              totalRecords={selectedRows.length}
+              onPageChange={setStaffPage}
+              onPageSizeChange={size => { setStaffPageSize(size); setStaffPage(1); }}
+            />
+          </div>}
         </section>
 
         <section className="rounded-2xl border border-black/5 bg-white p-5 shadow-sm"><h2 className="mb-4 text-sm font-black uppercase tracking-[0.14em] text-zinc-800">Daily breakdown</h2><div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">{dailyRows.map(day => <div key={day.date} className="rounded-xl bg-zinc-50 p-4"><p className="text-xs font-bold text-zinc-500">{day.date}</p><p className="mt-2 font-black text-zinc-900">{formatMoney(day.total_sales)}</p><p className="text-xs text-zinc-500">{day.items_count} items</p></div>)}</div></section>
