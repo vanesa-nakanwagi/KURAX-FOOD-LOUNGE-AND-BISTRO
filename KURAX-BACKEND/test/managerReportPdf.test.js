@@ -192,3 +192,77 @@ test('monthly manager report PDF completes through the monthly financials path',
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
+
+test('daily manager report PDF buffers pages when the order details span multiple pages', async () => {
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    if (sql.includes('FROM orders o') && sql.includes('AS source_id')) {
+      return {
+        rows: Array.from({ length: 80 }, (_, index) => ({
+          source_id: index + 1,
+          type: 'order',
+          table_name: `TABLE ${index + 1}`,
+          staff_name: 'Cashier',
+          amount: '1000',
+          method: 'Cash',
+          timestamp: new Date('2026-12-26T10:00:00Z'),
+          status: 'Paid',
+          items: [],
+          original_order_ids: null,
+        })),
+      };
+    }
+    if (sql.includes('FROM credit_settlements cs')) return { rows: [] };
+    if (sql.includes('COUNT(*) AS total_transactions')) {
+      return {
+        rows: [{
+          total_transactions: '80',
+          total_revenue: '80000',
+          total_cash: '80000',
+          total_mtn: '0',
+          total_airtel: '0',
+          total_card: '0',
+        }],
+      };
+    }
+    if (sql.includes('FROM credits c') && sql.includes('partially_paid')) {
+      return {
+        rows: [{
+          total_settled: '0',
+          settled_count: '0',
+          total_approved: '0',
+          approved_count: '0',
+          total_pending: '0',
+          pending_count: '0',
+          total_rejected: '0',
+          rejected_count: '0',
+          partially_outstanding: '0',
+          partially_count: '0',
+          partially_paid: '0',
+        }],
+      };
+    }
+    if (sql.includes('FROM petty_cash WHERE')) return { rows: [{ total_out: '0', out_count: '0' }] };
+    throw new Error(`Unexpected daily manager PDF query: ${sql}`);
+  };
+
+  const app = express();
+  app.use('/api/manager', managerRoutes);
+  const server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/manager/export-pdf?type=daily&date=2026-12-26`
+    );
+    const pdf = Buffer.from(await response.arrayBuffer());
+
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /application\/pdf/);
+    assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
+    const pageCount = Number(pdf.toString('latin1').match(/\/Count (\d+)/)?.[1]);
+    assert.ok(pageCount > 1, `Expected a multi-page PDF, received ${pageCount} page(s).`);
+  } finally {
+    pool.query = originalQuery;
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});

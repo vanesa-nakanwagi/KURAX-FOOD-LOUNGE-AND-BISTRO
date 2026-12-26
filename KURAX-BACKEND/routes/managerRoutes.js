@@ -1385,7 +1385,7 @@ router.get('/export-pdf', async (req, res) => {
     });
 
     // PDF generation (same as before – uses kitchenCount, baristaCount, barmanCount, allDetails)
-    const doc = new PDFDocument({ margin: 50, size: 'A4', autoFirstPage: true });
+    const doc = new PDFDocument({ margin: 50, size: 'A4', autoFirstPage: true, bufferPages: true });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     doc.pipe(res);
@@ -1576,11 +1576,12 @@ router.get('/export-pdf', async (req, res) => {
       });
     }
 
-    const totalPages = doc.bufferedPageRange().count;
-    for (let i = 0; i < totalPages; i++) {
+    const pageRange = doc.bufferedPageRange();
+    const totalPages = pageRange.count;
+    for (let i = pageRange.start; i < pageRange.start + totalPages; i++) {
       doc.switchToPage(i);
       doc.font('Helvetica').fontSize(8).fillColor('#555555')
-        .text(`KURAX FOOD LOUNGE & BISTRO  ·  Page ${i + 1} of ${totalPages}`, pageW / 2, doc.page.height - 30, { align: 'center' });
+        .text(`KURAX FOOD LOUNGE & BISTRO  ·  Page ${i - pageRange.start + 1} of ${totalPages}`, pageW / 2, doc.page.height - 30, { align: 'center' });
     }
 
     doc.end();

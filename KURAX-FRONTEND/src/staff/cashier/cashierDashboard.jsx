@@ -1468,12 +1468,12 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   Website pastry requests waiting for payment confirmation
                 </p>
               </div>
-              {dayClosed ? (
-                <div className="py-16 text-center border-2 border-dashed border-black/10 rounded-[3rem] bg-zinc-50/50">
-                  <ShieldCheck size={32} className="mx-auto text-zinc-400 mb-4" />
-                  <p className="text-zinc-500 font-black uppercase text-[10px] tracking-widest italic">Day Closed – No payments can be processed</p>
+              {dayClosed && (
+                <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold text-amber-800">
+                  This business date is closed. Pending pastry orders remain here and can be confirmed when the next business date is open.
                 </div>
-              ) : qLoading ? (
+              )}
+              {qLoading ? (
                 <div className="space-y-3">
                   {[...Array(2)].map((_, i) => (
                     <div key={i} className="h-28 rounded-[2.5rem] bg-zinc-100/50 animate-pulse border border-black/5" />
@@ -1494,6 +1494,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                     <LiveOrderCard
                       key={order.id}
                       order={order}
+                      disabled={dayClosed}
                       isAnimating={animatingIds.includes(order.id)}
                       onConfirm={() => openModal(order)}
                       onDelivery={() => setDeliveryOrder(order)}
@@ -2139,7 +2140,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
 }
 
 // ─── LIVE ORDER CARD (full amounts) ──────────────────────────────────────────
-function LiveOrderCard({ order, onConfirm, onDelivery }) {
+function LiveOrderCard({ order, onConfirm, onDelivery, disabled = false }) {
   const isCredit = order.method === "Credit";
   const awaitingManager = isCredit && order.status === "PendingManagerApproval";
   const paymentLabel = order.is_public_order
@@ -2217,7 +2218,7 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
           <>
             <button
               onClick={awaitingManager ? undefined : onConfirm}
-              disabled={awaitingManager || !order.credit_name || !order.credit_phone}
+              disabled={disabled || awaitingManager || !order.credit_name || !order.credit_phone}
               className={`flex-1 py-3 font-black text-[10px] uppercase rounded-xl transition-all flex items-center justify-center gap-2
                 ${(awaitingManager || !order.credit_name || !order.credit_phone)
                   ? "bg-zinc-100 text-zinc-400 cursor-not-allowed"
@@ -2228,7 +2229,8 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
             </button>
             <button
               onClick={onDelivery}
-              className="p-3 bg-zinc-100 border border-black/10 text-zinc-600 rounded-xl hover:bg-orange-100 hover:text-orange-600 hover:border-orange-300 transition-all shrink-0"
+              disabled={disabled}
+              className="p-3 bg-zinc-100 border border-black/10 text-zinc-600 rounded-xl hover:bg-orange-100 hover:text-orange-600 hover:border-orange-300 transition-all shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Bike size={16} />
             </button>
@@ -2237,7 +2239,8 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
           <>
             <button
               onClick={onConfirm}
-              className="flex-1 py-3 bg-yellow-500 text-black font-black text-[10px] uppercase rounded-xl hover:bg-yellow-600 transition-all"
+              disabled={disabled}
+              className="flex-1 py-3 bg-yellow-500 text-black font-black text-[10px] uppercase rounded-xl hover:bg-yellow-600 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {order.is_public_order && order.preparation_status === "NotSent"
                 ? "Confirm Payment & Send to Stations"
@@ -2245,7 +2248,8 @@ function LiveOrderCard({ order, onConfirm, onDelivery }) {
             </button>
             <button
               onClick={onDelivery}
-              className="p-3 bg-zinc-100 border border-black/10 text-zinc-600 rounded-xl hover:bg-orange-100 hover:text-orange-600 hover:border-orange-300 transition-all shrink-0"
+              disabled={disabled}
+              className="p-3 bg-zinc-100 border border-black/10 text-zinc-600 rounded-xl hover:bg-orange-100 hover:text-orange-600 hover:border-orange-300 transition-all shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Bike size={16} />
             </button>

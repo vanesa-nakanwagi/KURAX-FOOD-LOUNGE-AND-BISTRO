@@ -160,6 +160,15 @@ router.post('/close-day', requireAccountant, async (req, res) => {
       AND COALESCE(o.shift_cleared, false) = false
       AND (o.payment_method IS NULL OR o.payment_method = '')
     `;
+    const pendingPastryRequestCondition = `p.status IN ('Pending', 'Rejected')
+      AND EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(p.items) = 'array' THEN p.items ELSE '[]'::jsonb END
+        ) AS pastry_items(item)
+        WHERE LOWER(BTRIM(COALESCE(pastry_items.item->>'category', ''))) IN ('pastry', 'pastries')
+           OR NULLIF(BTRIM(COALESCE(pastry_items.item->>'needed_by', '')), '') IS NOT NULL
+      )`;
     const openWorkResult = await client.query(`
       SELECT
         (
@@ -171,6 +180,10 @@ router.post('/close-day', requireAccountant, async (req, res) => {
             AND COALESCE(o.day_cleared, false) = false
             AND COALESCE(o.is_archived, false) = false
             AND ${activeTableOrderCondition}
+            AND NOT EXISTS (
+              SELECT 1 FROM public.public_payment_requests p
+              WHERE p.order_id = o.id AND ${pendingPastryRequestCondition}
+            )
         ) AS open_table_count,
         (
           SELECT COUNT(*)
@@ -179,6 +192,10 @@ router.post('/close-day', requireAccountant, async (req, res) => {
             AND COALESCE(o.day_cleared, false) = false
             AND COALESCE(o.is_archived, false) = false
             AND ${openOrderCondition}
+            AND NOT EXISTS (
+              SELECT 1 FROM public.public_payment_requests p
+              WHERE p.order_id = o.id AND ${pendingPastryRequestCondition}
+            )
         ) AS open_order_count,
         (
           SELECT COUNT(*)
@@ -222,6 +239,10 @@ router.post('/close-day', requireAccountant, async (req, res) => {
                 SELECT 1 FROM public.public_payment_requests p
                 WHERE p.cashier_queue_id = cq.id AND p.status = 'Rejected'
               )
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM public.public_payment_requests p
+              WHERE p.cashier_queue_id = cq.id AND ${pendingPastryRequestCondition}
             )
         ) AS open_cashier_count
     `, [closingDate]);

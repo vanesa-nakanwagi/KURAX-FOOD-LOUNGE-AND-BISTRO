@@ -303,7 +303,8 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
          SET items = $1::jsonb, total = $2, payment_method = $3, is_paid = true,
              payment_confirmed = true, paid_at = $4, transaction_id = $5,
              status = 'Paid', timestamp = $4, updated_at = $4,
-             date = $8::date, business_date = $8::date
+             date = $8::date, business_date = $8::date,
+             day_cleared = false, shift_cleared = false, is_archived = false
          WHERE id = $6 AND public_order_ref = $7 AND payment_confirmed = false
          RETURNING id`,
         [
@@ -330,6 +331,7 @@ router.patch('/payment-requests/:id/confirm', requireCashier, async (req, res) =
        SET status = 'Confirmed', method = $5, amount = $6, payment_details = $7::jsonb,
            confirmed_by = $1, confirmed_by_staff_id = $2,
            confirmed_at = NOW(), transaction_id = $3, updated_at = NOW(), business_date = $4::date,
+           shift_cleared = false,
            order_ids = $8::jsonb
        WHERE id = $9`,
       [req.cashier.name, req.cashier.id, transactionId, req.businessDate, paymentMethod,
