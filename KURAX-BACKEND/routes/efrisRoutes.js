@@ -2,6 +2,7 @@ import express from 'express';
 import pool from '../db.js';
 import requireCashier from '../middleware/cashierAuth.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
+import { isValidBusinessDate } from '../helpers/businessDateFormat.js';
 import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
 import { buildSafeLegacyFullPaymentSnapshot } from '../helpers/cashierFiscalItems.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
@@ -775,6 +776,8 @@ router.post('/sync-menu', requireMenuSyncAdmin, async (_req, res) => {
           menuId: menu.id,
           name: menu.name,
           goodsCode: sync.menu.efris_goods_code,
+          goodsTypeCode: sync.menu.efris_goods_type_code,
+          measureUnit: sync.menu.efris_measure_unit,
           synced: true,
           alreadySynced: sync.alreadySynced,
         });
@@ -807,6 +810,94 @@ router.post('/sync-menu', requireMenuSyncAdmin, async (_req, res) => {
       environment: 'test',
       error: error.message,
       code: error.code || 'EFRIS_MENU_SYNC_FAILED',
+    });
+  }
+});
+
+router.post('/stock-in/:menuId', requireMenuSyncAdmin, async (req, res) => {
+  const menuId = Number(req.params.menuId);
+  if (!Number.isInteger(menuId) || menuId <= 0) {
+    return res.status(400).json({ ok: false, error: 'A valid menu item is required.' });
+  }
+  if (!efris.isEnabled()) {
+    return res.status(503).json({
+      ok: false,
+      environment: 'test',
+      error: 'EFRIS integration is disabled.',
+      code: 'EFRIS_DISABLED',
+    });
+  }
+
+  const quantity = Number(req.body?.quantity);
+  const unitPrice = Number(req.body?.unitPrice);
+  const stockInDate = req.body?.stockInDate;
+  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Enter a positive stock quantity and actual unit cost.',
+      code: 'EFRIS_INVALID_STOCK_IN',
+    });
+  }
+  if (stockInDate && !isValidBusinessDate(stockInDate)) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Stock-in date must be a valid date in YYYY-MM-DD format.',
+      code: 'EFRIS_INVALID_STOCK_IN',
+    });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT *
+       FROM public.menus
+       WHERE id = $1 AND is_active IS TRUE`,
+      [menuId],
+    );
+    const menu = result.rows[0];
+    if (!menu) {
+      return res.status(404).json({ ok: false, error: 'Active menu item not found.' });
+    }
+
+    const mappings = getEfrisMenuMappings(menu);
+    if (mappings.efris_goods_type_code !== '101') {
+      return res.status(400).json({
+        ok: false,
+        error: `${menu.name} is mapped as a hospitality service and does not use EFRIS goods stock.`,
+        code: 'EFRIS_STOCK_IN_NOT_REQUIRED',
+      });
+    }
+    if (menu.efris_synced !== true || mappingNeedsSync(menu, mappings)) {
+      return res.status(409).json({
+        ok: false,
+        error: 'Sync this menu item with EFRIS before adding stock.',
+        code: 'EFRIS_MENU_SYNC_REQUIRED',
+      });
+    }
+
+    const stockIn = await efris.stockInGoods({
+      goodsCode: mappings.efris_goods_code,
+      measureUnit: mappings.efris_measure_unit,
+      goodsTypeCode: mappings.efris_goods_type_code,
+      quantity,
+      unitPrice,
+      stockInDate,
+      remarks: String(req.body?.remarks || '').trim() || `Opening stock for ${menu.name}`,
+    });
+    return res.json({
+      ok: true,
+      menuId,
+      name: menu.name,
+      stockedIn: stockIn.stockedIn,
+      goodsCode: stockIn.goodsCode,
+      quantity: stockIn.quantity,
+      unitPrice: stockIn.unitPrice,
+    });
+  } catch (error) {
+    console.error(`EFRIS stock-in failed for menu ${menuId}:`, error.message);
+    return res.status(error.statusCode || 502).json({
+      ok: false,
+      error: error.message,
+      code: error.code || 'EFRIS_STOCK_IN_FAILED',
     });
   }
 });

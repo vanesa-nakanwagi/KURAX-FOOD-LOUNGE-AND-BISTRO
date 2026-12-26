@@ -38,6 +38,15 @@ function dateTimeRequestValue(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : '';
 }
 
+function currentKampalaDate() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Kampala',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
 function menuAuthHeaders() {
   try {
     const user = JSON.parse(localStorage.getItem('kurax_user') || localStorage.getItem('user') || 'null');
@@ -137,6 +146,9 @@ export default function Menus() {
   // 👇 New states for visual feedback
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isSyncingEfris, setIsSyncingEfris] = useState(false)
+  const [stockInMenu, setStockInMenu] = useState(null)
+  const [stockInForm, setStockInForm] = useState({ quantity: '', unitPrice: '', stockInDate: currentKampalaDate(), remarks: '' })
+  const [isStockingIn, setIsStockingIn] = useState(false)
   const [statusMessage, setStatusMessage] = useState({ text: '', type: '' }) // type: 'success' | 'error'
   const [barInventoryItems, setBarInventoryItems] = useState([]);
   const [inventoryLoading, setInventoryLoading] = useState(false);
@@ -392,14 +404,22 @@ export default function Menus() {
       if (!response.ok && response.status !== 207) {
         throw new Error(result.error || 'EFRIS menu sync failed.');
       }
-      const syncedIds = new Set((result.results || [])
+      const syncedMenus = new Map((result.results || [])
         .filter(item => item.synced)
-        .map(item => Number(item.menuId)));
-      setMenus(prev => prev.map(item => (
-        syncedIds.has(Number(item.id))
-          ? { ...item, efris_synced: true, efris_synced_at: new Date().toISOString() }
-          : item
-      )));
+        .map(item => [Number(item.menuId), item]));
+      setMenus(prev => prev.map(item => {
+        const synced = syncedMenus.get(Number(item.id));
+        return synced
+          ? {
+            ...item,
+            efris_synced: true,
+            efris_synced_at: new Date().toISOString(),
+            efris_goods_code: synced.goodsCode,
+            efris_goods_type_code: synced.goodsTypeCode,
+            efris_measure_unit: synced.measureUnit,
+          }
+          : item;
+      }));
       const failure = (result.results || []).find(item => !item.synced);
       setStatusMessage({
         text: `${result.synced || 0} menu item(s) synced to EFRIS test; ${result.failed || 0} failed.${failure ? ` ${failure.name}: ${failure.error}` : ''}`,
@@ -409,6 +429,43 @@ export default function Menus() {
       setStatusMessage({ text: error.message || 'EFRIS menu sync failed.', type: 'error' });
     } finally {
       setIsSyncingEfris(false);
+      clearStatusMessage();
+    }
+  };
+
+  const submitEfrisStockIn = async event => {
+    event.preventDefault();
+    if (!stockInMenu) return;
+    const quantity = Number(stockInForm.quantity);
+    const unitPrice = Number(stockInForm.unitPrice);
+    if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+      setStatusMessage({ text: 'Enter a positive stock quantity and actual unit cost.', type: 'error' });
+      return;
+    }
+    if (!window.confirm(`Add ${quantity} ${stockInMenu.name} to EFRIS test stock at UGX ${unitPrice.toLocaleString()} per unit? This posts stock to EFRIS and does not change local inventory.`)) {
+      return;
+    }
+
+    setIsStockingIn(true);
+    setStatusMessage({ text: '', type: '' });
+    try {
+      const response = await fetch(`${API_URL}/api/efris/stock-in/${stockInMenu.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...menuAuthHeaders() },
+        body: JSON.stringify(stockInForm),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || `EFRIS stock-in failed (${response.status}).`);
+      setStatusMessage({
+        text: `${result.quantity} ${result.name} stocked into EFRIS test under ${result.goodsCode}.`,
+        type: 'success',
+      });
+      setStockInMenu(null);
+      setStockInForm({ quantity: '', unitPrice: '', stockInDate: currentKampalaDate(), remarks: '' });
+    } catch (error) {
+      setStatusMessage({ text: error.message || 'EFRIS stock-in failed.', type: 'error' });
+    } finally {
+      setIsStockingIn(false);
       clearStatusMessage();
     }
   };
@@ -458,6 +515,86 @@ export default function Menus() {
             }`}>
               {statusMessage.type === 'success' ? <CheckCircle2 className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
               <span className="text-sm font-medium">{statusMessage.text}</span>
+            </div>
+          )}
+
+          {stockInMenu && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <form
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="efris-stock-in-title"
+                onSubmit={submitEfrisStockIn}
+                className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-2xl"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 id="efris-stock-in-title" className="text-lg font-black text-gray-900">Stock into EFRIS test</h2>
+                    <p className="mt-1 text-sm text-gray-600">{stockInMenu.name} · {stockInMenu.efris_goods_code}</p>
+                  </div>
+                  <button type="button" onClick={() => setStockInMenu(null)} disabled={isStockingIn} aria-label="Close stock-in dialog" className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 disabled:opacity-50">
+                    <X size={18} />
+                  </button>
+                </div>
+                <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  Enter the actual quantity and purchase cost. This adds stock to EFRIS test only; it does not change local inventory.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                    Quantity
+                    <input
+                      required
+                      type="number"
+                      min="0.001"
+                      step="0.001"
+                      value={stockInForm.quantity}
+                      onChange={event => setStockInForm(previous => ({ ...previous, quantity: event.target.value }))}
+                      className="mt-1 w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                    />
+                  </label>
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                    Unit purchase cost (UGX)
+                    <input
+                      required
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={stockInForm.unitPrice}
+                      onChange={event => setStockInForm(previous => ({ ...previous, unitPrice: event.target.value }))}
+                      className="mt-1 w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                    />
+                  </label>
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                    Stock-in date
+                    <input
+                      required
+                      type="date"
+                      max={currentKampalaDate()}
+                      value={stockInForm.stockInDate}
+                      onChange={event => setStockInForm(previous => ({ ...previous, stockInDate: event.target.value }))}
+                      className="mt-1 w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                    />
+                  </label>
+                  <label className="text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                    Notes (optional)
+                    <input
+                      type="text"
+                      maxLength="200"
+                      value={stockInForm.remarks}
+                      onChange={event => setStockInForm(previous => ({ ...previous, remarks: event.target.value }))}
+                      placeholder="Opening stock"
+                      className="mt-1 w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                    />
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setStockInMenu(null)} disabled={isStockingIn} className="rounded-xl px-4 py-2.5 text-sm font-bold text-gray-600 hover:bg-gray-100 disabled:opacity-50">Cancel</button>
+                  <button type="submit" disabled={isStockingIn} className="inline-flex items-center gap-2 rounded-xl bg-yellow-500 px-5 py-2.5 text-sm font-black text-black hover:bg-yellow-600 disabled:opacity-60">
+                    {isStockingIn && <Loader2 size={15} className="animate-spin" />}
+                    {isStockingIn ? 'Stocking...' : 'Add EFRIS Stock'}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
 
@@ -1006,13 +1143,30 @@ export default function Menus() {
                       {item.description || `Signature dish prepared fresh at Kurax.`}
                     </p>
 
-                    <div className="mt-auto w-full flex gap-2 pt-4 border-t border-gray-100">
+                    <div className="mt-auto w-full flex flex-wrap gap-2 pt-4 border-t border-gray-100">
                       <button
                         onClick={() => handleEdit(item)}
-                        className="flex-1 flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 py-2.5 rounded-xl transition text-[11px] font-black uppercase tracking-widest text-gray-700"
+                        className="min-w-[6rem] flex-1 flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 py-2.5 rounded-xl transition text-[11px] font-black uppercase tracking-widest text-gray-700"
                       >
                         <Edit2 className="w-3.5 h-3.5 text-yellow-600" /> Edit
                       </button>
+                      {item.efris_synced === true && String(item.efris_goods_type_code) === '101' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStockInMenu(item);
+                            setStockInForm({
+                              quantity: '',
+                              unitPrice: '',
+                              stockInDate: currentKampalaDate(),
+                              remarks: '',
+                            });
+                          }}
+                          className="flex-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[10px] font-black uppercase tracking-widest text-emerald-800 transition hover:bg-emerald-100"
+                        >
+                          EFRIS Stock In
+                        </button>
+                      )}
                       <button
                         onClick={() => handleDelete(item.id)}
                         className="px-4 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl transition flex items-center justify-center border border-red-100"
