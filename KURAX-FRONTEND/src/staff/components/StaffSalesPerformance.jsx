@@ -288,9 +288,9 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
             <MetricCard label="Items in selected period" value={report?.summary?.total_items || 0} accent="border-yellow-200 bg-yellow-50 text-yellow-950" />
             <MetricCard label="Sales in selected period" value={formatMoney(report?.summary?.total_sales)} accent="border-emerald-200 bg-emerald-50 text-emerald-950" />
           </> : <>
-          <MetricCard label={`${selectedDateLabel} items`} value={today?.summary?.total_items || 0} accent="border-yellow-200 bg-yellow-50 text-yellow-950" />
+          <MetricCard label={`${selectedDateLabel} orders`} value={today?.summary?.total_orders || 0} accent="border-yellow-200 bg-yellow-50 text-yellow-950" />
           <MetricCard label={`${selectedDateLabel} sales`} value={formatMoney(today?.summary?.total_sales)} accent="border-emerald-200 bg-emerald-50 text-emerald-950" />
-          <MetricCard label="Monthly items" value={monthlyReport?.summary?.total_items || 0} accent="border-blue-200 bg-blue-50 text-blue-950" />
+          <MetricCard label="Monthly orders" value={monthlyReport?.summary?.total_orders || 0} accent="border-blue-200 bg-blue-50 text-blue-950" />
           <MetricCard label="Monthly sales" value={formatMoney(monthlyReport?.summary?.total_sales)} accent="border-orange-200 bg-orange-50 text-orange-950" />
           </>}
         </section>
@@ -319,10 +319,9 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
           </label>
         </section>
 
-        <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <BarList title="Daily sales by staff" rows={dailyStaffRows} valueKey="total_sales" formatter={formatMoney} />
           <BarList title="Monthly sales by staff" rows={monthlyReport?.staff || []} valueKey="total_sales" formatter={formatMoney} />
-          <BarList title="Items handled by staff" rows={monthlyReport?.staff || []} valueKey="items_count" formatter={value => Number(value || 0).toLocaleString()} />
         </section>
 
         <section className="overflow-hidden rounded-2xl border border-black/5 bg-white shadow-sm">
@@ -331,8 +330,8 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
             <CalendarDays size={18} className="text-zinc-400" />
           </div>
           <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm"><thead className="bg-zinc-50 text-[10px] uppercase tracking-widest text-zinc-500"><tr><th className="px-5 py-3">Staff</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Items</th><th className="px-5 py-3">Total sales</th><th className="px-5 py-3">Average/day</th><th className="px-5 py-3">Payment breakdown</th></tr></thead>
-              <tbody className="divide-y divide-zinc-100">{paginatedStaffRows.map(row => <tr key={row.staff_id || row.staff_name} className="hover:bg-yellow-50/40"><td className="px-5 py-4 font-bold text-zinc-800">{row.staff_name}</td><td className="px-5 py-4 text-xs font-semibold text-zinc-500">{row.role}</td><td className="px-5 py-4 font-bold">{row.items_count}</td><td className="px-5 py-4 font-black text-yellow-700">{formatMoney(row.total_sales)}</td><td className="px-5 py-4 text-zinc-600">{formatMoney(row.average_sales_per_day)}</td><td className="px-5 py-4 text-xs text-zinc-500">{Object.entries(row.payment_breakdown).map(([method, count]) => `${method}: ${count}`).join(" · ") || "No items"}</td></tr>)}{selectedRows.length === 0 && <tr><td colSpan="6" className="px-5 py-10 text-center text-zinc-400">No staff sales found for the selected filters.</td></tr>}</tbody>
+            <table className="min-w-full text-left text-sm"><thead className="bg-zinc-50 text-[10px] uppercase tracking-widest text-zinc-500"><tr><th className="px-5 py-3">Staff</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Orders</th><th className="px-5 py-3">Items</th><th className="px-5 py-3">Total sales</th><th className="px-5 py-3">Average/day</th><th className="px-5 py-3">Payment breakdown</th></tr></thead>
+              <tbody className="divide-y divide-zinc-100">{paginatedStaffRows.map(row => <tr key={row.staff_id || row.staff_name} className="hover:bg-yellow-50/40"><td className="px-5 py-4 font-bold text-zinc-800">{row.staff_name}</td><td className="px-5 py-4 text-xs font-semibold text-zinc-500">{row.role}</td><td className="px-5 py-4 font-bold">{row.orders_count}</td><td className="px-5 py-4 font-bold">{row.items_count}</td><td className="px-5 py-4 font-black text-yellow-700">{formatMoney(row.total_sales)}</td><td className="px-5 py-4 text-zinc-600">{formatMoney(row.average_sales_per_day)}</td><td className="px-5 py-4 text-xs text-zinc-500">{Object.entries(row.payment_breakdown).map(([method, count]) => `${method}: ${count}`).join(" · ") || "No items"}</td></tr>)}{selectedRows.length === 0 && <tr><td colSpan="7" className="px-5 py-10 text-center text-zinc-400">No staff sales found for the selected filters.</td></tr>}</tbody>
             </table>
           </div>
           {selectedRows.length > 0 && <div className="px-5">
