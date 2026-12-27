@@ -280,6 +280,7 @@ export async function getMonthlyFinancials(pool, month) {
   const settlementBreakdown = settlementsResult.rows[0];
   const inventoryPurchaseTotals = inventoryPurchasesResult.rows[0];
   const inventoryPurchases = Number(inventoryPurchaseTotals.total) || 0;
+  const creditBalance = Number(creditBalanceResult.rows[0].credit_balance) || 0;
   const pettyOut = Number(pettyResult.rows[0].total);
   const fixedTotal = expensesResult.rows.reduce((sum, row) => sum + Number(row.amount), 0);
   const cashierExpenseTotal = Number(cashierExpensesResult.rows[0].total) || 0;
@@ -299,14 +300,14 @@ export async function getMonthlyFinancials(pool, month) {
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
     payableSales: Number(sales.payable_sales) || 0,
-    outstandingBalance: Math.max(0, (Number(sales.payable_sales) || 0) - financials.collectedSales - financials.creditSettlements),
+    outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,
     voidedSales: Number(auditTotalsResult.rows[0]?.voided_sales) || 0,
     cancelledSales: Number(auditTotalsResult.rows[0]?.cancelled_sales) || 0,
     orderCount: Number(sales.order_count),
     complimentaryPaid: Number(complimentaryResult.rows[0].complimentary_paid) || 0,
     complimentaryWaived: Number(complimentaryResult.rows[0].complimentary_waived) || 0,
-    creditBalance: Number(creditBalanceResult.rows[0].credit_balance) || 0,
+    creditBalance,
     settlementCount: Number(settlementBreakdown.settlement_count),
     salesBreakdown: {
       cash: Number(sales.cash) + (Number(splitTendersResult.rows[0]?.cash) || 0),
@@ -482,6 +483,7 @@ export async function getDailyFinancials(pool, date) {
   const settlementBreakdown = settlementsResult.rows[0];
   const inventoryPurchaseTotals = inventoryPurchasesResult.rows[0];
   const inventoryPurchases = Number(inventoryPurchaseTotals.total) || 0;
+  const creditBalance = Number(creditBalanceResult.rows[0].credit_balance) || 0;
   const pettyOut = Number(pettyResult.rows[0].total) || 0;
   const cashierExpenseTotal = Number(cashierExpensesResult.rows[0].total) || 0;
   const financials = calculateMonthlyFinancials({
@@ -500,14 +502,14 @@ export async function getDailyFinancials(pool, date) {
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
     payableSales: Number(sales.payable_sales) || 0,
-    outstandingBalance: Math.max(0, (Number(sales.payable_sales) || 0) - financials.collectedSales - financials.creditSettlements),
+    outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,
     voidedSales: Number(auditTotalsResult.rows[0]?.voided_sales) || 0,
     cancelledSales: Number(auditTotalsResult.rows[0]?.cancelled_sales) || 0,
     orderCount: Number(sales.order_count),
     complimentaryPaid: Number(complimentaryResult.rows[0].complimentary_paid) || 0,
     complimentaryWaived: Number(complimentaryResult.rows[0].complimentary_waived) || 0,
-    creditBalance: Number(creditBalanceResult.rows[0].credit_balance) || 0,
+    creditBalance,
     settlementCount: Number(settlementBreakdown.settlement_count),
     salesBreakdown: {
       cash: Number(sales.cash) + (Number(splitTendersResult.rows[0]?.cash) || 0),

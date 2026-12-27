@@ -62,7 +62,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.equal(financials.totalCollected, 95000);
   assert.equal(financials.totalOrderValue, 100000);
   assert.equal(financials.actualRevenueCollected, 95000);
-  assert.equal(financials.outstandingBalance, 5000);
+  assert.equal(financials.outstandingBalance, 4000);
   assert.equal(financials.voidedSales, 0);
   assert.equal(financials.cancelledSales, 0);
   assert.equal(financials.expenses, 3000);
@@ -148,6 +148,7 @@ test('monthly sales use source order items and include paid public website order
   assert.equal(financials.cashAndBankBalance, 25000);
   assert.equal(financials.cashBalance, 10000);
   assert.equal(financials.bankBalance, 15000);
+  assert.equal(financials.outstandingBalance, 30000);
   assert.equal(financials.creditBalance, 30000);
   assert.match(queries.find(query => query.includes('AS credit_balance')), /month_settlement\.created_at/);
   assert.match(queries.find(query => query.includes('AS credit_balance')), /PARTIALLYSETTLED/);

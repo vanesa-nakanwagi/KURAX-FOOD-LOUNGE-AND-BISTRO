@@ -745,8 +745,8 @@ export default function AccountantLayout() {
     }
 
     const confirmed = window.confirm(historicalMode
-      ? `Close business date ${businessDate}?\n\nThis will archive only completed/cancelled orders and cleared station tickets for this date. Any open waiter orders, cashier items, or active station tickets will block closure. Live tables, today's totals, and Shisha will not be changed.\n\nThe counts you entered will be saved as retrospective counts, with your note, not as a physical count taken on that date.`
-      : "⚠️ CLOSE DAY - THIS ACTION CANNOT BE UNDONE! ⚠️\n\nThis will archive today's orders, clear station ticket boards, reset today's revenue and physical-count totals, expire pending void requests, and save a permanent audit record. Credit ledger will persist for the month.\n\nAre you absolutely sure you want to close the day?");
+      ? `Close business date ${businessDate}?\n\nThis will archive only completed/cancelled orders and cleared station tickets for this date. Outstanding credit orders, tables with complimentary orders, and pastry orders may remain open without blocking closure. Other open waiter orders, cashier items, or active non-pastry station tickets will block closure. Live tables, today's totals, and Shisha will not be changed.\n\nThe counts you entered will be saved as retrospective counts, with your note, not as a physical count taken on that date.`
+      : "⚠️ CLOSE DAY - THIS ACTION CANNOT BE UNDONE! ⚠️\n\nThis will archive completed orders, clear station ticket boards, reset today's revenue and physical-count totals, expire pending void requests, and save a permanent audit record. Outstanding credit orders, tables with complimentary orders, and pastry orders may remain open; they will not block closure. Pending/preparing pastry tickets stay in the kitchen queue until marked Ready. Credit ledger will persist for the month.\n\nAre you absolutely sure you want to close the day?");
     if (!confirmed) return;
 
     dayClosureInFlightRef.current = businessDate;

@@ -144,37 +144,72 @@ router.post('/close-day', requireAccountant, async (req, res) => {
       return res.status(409).json({ error: `Business date ${closingDate} is already closed.` });
     }
 
-    const orderBusinessDate = "COALESCE(o.business_date, (o.date AT TIME ZONE 'Africa/Kampala')::date, (COALESCE(o.created_at, o.timestamp) AT TIME ZONE 'Africa/Kampala')::date)";
-    const openOrderCondition = `(
-      LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
+    const orderBusinessDate = alias => `COALESCE(${alias}.business_date, (${alias}.date AT TIME ZONE 'Africa/Kampala')::date, (COALESCE(${alias}.created_at, ${alias}.timestamp) AT TIME ZONE 'Africa/Kampala')::date)`;
+    const orderHasNonblockingBalance = alias => `(
+      EXISTS (
+        SELECT 1 FROM public.credits c
+        WHERE c.order_id = ${alias}.id
+          AND LOWER(COALESCE(c.status, '')) NOT IN ('fullysettled', 'rejected')
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(${alias}.items) = 'array' THEN ${alias}.items ELSE '[]'::jsonb END
+        ) AS closure_order_items(item)
+        WHERE COALESCE(closure_order_items.item->>'complimentary', 'false') = 'true'
+          OR COALESCE(NULLIF(closure_order_items.item->>'complimentaryWaivedAmount', '')::numeric, 0) > 0
+      )
+    )`;
+    const tableHasNonblockingOrder = alias => `(
+      ${orderHasNonblockingBalance(alias)}
       OR (
-        LOWER(COALESCE(o.status, '')) <> 'closed'
+        ${alias}.table_name IS NOT NULL
+        AND UPPER(TRIM(${alias}.table_name)) <> 'WALK-IN'
         AND EXISTS (
-          SELECT 1 FROM public.credits c
-          WHERE c.order_id = o.id AND c.status <> 'FullySettled'
+          SELECT 1
+          FROM public.orders closure_table_order
+          WHERE ${orderBusinessDate('closure_table_order')} = $1::date
+            AND UPPER(TRIM(closure_table_order.table_name)) = UPPER(TRIM(${alias}.table_name))
+            AND ${orderHasNonblockingBalance('closure_table_order')}
         )
       )
+    )`;
+    const pastryItemCondition = item => `(
+      LOWER(BTRIM(COALESCE(${item}->>'category', ''))) IN ('pastry', 'pastries')
+      OR NULLIF(BTRIM(COALESCE(${item}->>'needed_by', '')), '') IS NOT NULL
+    )`;
+    const pastryItemsExist = (items, alias) => `EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(${items}) = 'array' THEN ${items} ELSE '[]'::jsonb END
+      ) AS ${alias}(item)
+      WHERE ${pastryItemCondition(`${alias}.item`)}
+    )`;
+    const openOrderCondition = `(
+      LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
+      AND NOT ${tableHasNonblockingOrder('o')}
+      AND NOT ${pastryItemsExist('o.items', 'closure_order_pastry_items')}
     )`;
     const activeTableOrderCondition = `
       LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
       AND COALESCE(o.shift_cleared, false) = false
       AND (o.payment_method IS NULL OR o.payment_method = '')
+      AND NOT ${tableHasNonblockingOrder('o')}
+      AND NOT ${pastryItemsExist('o.items', 'closure_table_pastry_items')}
     `;
-    const pendingPastryRequestCondition = `p.status IN ('Pending', 'Rejected')
-      AND EXISTS (
+    const pastryRequestCondition = `EXISTS (
         SELECT 1
         FROM jsonb_array_elements(
           CASE WHEN jsonb_typeof(p.items) = 'array' THEN p.items ELSE '[]'::jsonb END
         ) AS pastry_items(item)
-        WHERE LOWER(BTRIM(COALESCE(pastry_items.item->>'category', ''))) IN ('pastry', 'pastries')
-           OR NULLIF(BTRIM(COALESCE(pastry_items.item->>'needed_by', '')), '') IS NOT NULL
+        WHERE ${pastryItemCondition('pastry_items.item')}
       )`;
     const openWorkResult = await client.query(`
       SELECT
         (
           SELECT COUNT(DISTINCT UPPER(TRIM(o.table_name)))
           FROM public.orders o
-          WHERE ${orderBusinessDate} = $1::date
+          WHERE ${orderBusinessDate('o')} = $1::date
             AND o.table_name IS NOT NULL
             AND UPPER(TRIM(o.table_name)) <> 'WALK-IN'
             AND COALESCE(o.day_cleared, false) = false
@@ -182,19 +217,19 @@ router.post('/close-day', requireAccountant, async (req, res) => {
             AND ${activeTableOrderCondition}
             AND NOT EXISTS (
               SELECT 1 FROM public.public_payment_requests p
-              WHERE p.order_id = o.id AND ${pendingPastryRequestCondition}
+              WHERE p.order_id = o.id AND ${pastryRequestCondition}
             )
         ) AS open_table_count,
         (
           SELECT COUNT(*)
           FROM public.orders o
-          WHERE ${orderBusinessDate} = $1::date
+          WHERE ${orderBusinessDate('o')} = $1::date
             AND COALESCE(o.day_cleared, false) = false
             AND COALESCE(o.is_archived, false) = false
             AND ${openOrderCondition}
             AND NOT EXISTS (
               SELECT 1 FROM public.public_payment_requests p
-              WHERE p.order_id = o.id AND ${pendingPastryRequestCondition}
+              WHERE p.order_id = o.id AND ${pastryRequestCondition}
             )
         ) AS open_order_count,
         (
@@ -209,6 +244,16 @@ router.post('/close-day', requireAccountant, async (req, res) => {
               AND COALESCE(o.day_cleared, false) = false
               AND COALESCE(o.shift_cleared, false) = false
               AND COALESCE(o.is_archived, false) = false
+              AND (
+                NOT ${pastryItemsExist('t.items', 'ticket_pastry_items')}
+                OR EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(t.items) = 'array' THEN t.items ELSE '[]'::jsonb END
+                  ) AS ticket_nonpastry_items(item)
+                  WHERE NOT ${pastryItemCondition('ticket_nonpastry_items.item')}
+                )
+              )
             UNION ALL
             SELECT t.id FROM public.barman_tickets t
             JOIN public.orders o ON o.id = t.order_id
@@ -218,6 +263,16 @@ router.post('/close-day', requireAccountant, async (req, res) => {
               AND COALESCE(o.day_cleared, false) = false
               AND COALESCE(o.shift_cleared, false) = false
               AND COALESCE(o.is_archived, false) = false
+              AND (
+                NOT ${pastryItemsExist('t.items', 'barman_pastry_items')}
+                OR EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(t.items) = 'array' THEN t.items ELSE '[]'::jsonb END
+                  ) AS barman_nonpastry_items(item)
+                  WHERE NOT ${pastryItemCondition('barman_nonpastry_items.item')}
+                )
+              )
             UNION ALL
             SELECT t.id FROM public.barista_tickets t
             JOIN public.orders o ON o.id = t.order_id
@@ -227,6 +282,16 @@ router.post('/close-day', requireAccountant, async (req, res) => {
               AND COALESCE(o.day_cleared, false) = false
               AND COALESCE(o.shift_cleared, false) = false
               AND COALESCE(o.is_archived, false) = false
+              AND (
+                NOT ${pastryItemsExist('t.items', 'barista_pastry_items')}
+                OR EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(t.items) = 'array' THEN t.items ELSE '[]'::jsonb END
+                  ) AS barista_nonpastry_items(item)
+                  WHERE NOT ${pastryItemCondition('barista_nonpastry_items.item')}
+                )
+              )
           ) AS station_tickets
         ) AS open_station_ticket_count,
         (
@@ -240,9 +305,28 @@ router.post('/close-day', requireAccountant, async (req, res) => {
                 WHERE p.cashier_queue_id = cq.id AND p.status = 'Rejected'
               )
             )
+            AND COALESCE(cq.method, '') <> 'Credit'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM public.credits cashier_credit
+              WHERE cashier_credit.cashier_queue_id = cq.id
+                AND LOWER(COALESCE(cashier_credit.status, '')) NOT IN ('fullysettled', 'rejected')
+            )
+            AND NOT (
+              (cq.is_item IS TRUE AND (
+                COALESCE(cq.item->>'complimentary', 'false') = 'true'
+                OR COALESCE(NULLIF(cq.item->>'complimentaryWaivedAmount', '')::numeric, 0) > 0
+              ))
+              OR EXISTS (
+                SELECT 1
+                FROM public.orders cashier_order
+                WHERE cq.order_ids::jsonb @> jsonb_build_array(cashier_order.id)
+                  AND ${tableHasNonblockingOrder('cashier_order')}
+              )
+            )
             AND NOT EXISTS (
               SELECT 1 FROM public.public_payment_requests p
-              WHERE p.cashier_queue_id = cq.id AND ${pendingPastryRequestCondition}
+              WHERE p.cashier_queue_id = cq.id AND ${pastryRequestCondition}
             )
         ) AS open_cashier_count
     `, [closingDate]);
@@ -253,7 +337,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
     if (openTableCount > 0 || openOrderCount > 0 || openStationTicketCount > 0 || openCashierCount > 0) {
       await client.query('ROLLBACK');
       return res.status(409).json({
-        error: `Day cannot be closed while there are ${openTableCount} open table(s), ${openOrderCount} open order(s), ${openCashierCount} pending cashier item(s), and ${openStationTicketCount} active kitchen/bar/barista ticket(s). Finish or cancel all work for this business date first; unsettled credited orders may remain only when marked Closed.`,
+        error: `Day cannot be closed while there are ${openTableCount} open table(s), ${openOrderCount} open order(s), ${openCashierCount} pending cashier item(s), and ${openStationTicketCount} active kitchen/bar/barista ticket(s). Finish or cancel all other work for this business date first; outstanding credit, complimentary orders, and pastry orders do not block closure.`,
         open_tables: openTableCount,
         open_orders: openOrderCount,
         open_station_tickets: openStationTicketCount,
@@ -338,7 +422,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
           is_archived = true,
           updated_at = NOW()
       WHERE COALESCE(o.day_cleared, false) = false
-        AND ${orderBusinessDate} = $1::date
+        AND ${orderBusinessDate('o')} = $1::date
         AND LOWER(COALESCE(o.status, '')) IN ('paid', 'closed', 'voided', 'cancelled')
         AND NOT EXISTS (
           SELECT 1
@@ -351,35 +435,47 @@ router.post('/close-day', requireAccountant, async (req, res) => {
     const clearedOrdersCount = ordersResult.rowCount;
 
     const ticketsResult = await client.query(`
-      UPDATE kitchen_tickets
+      UPDATE public.kitchen_tickets AS t
       SET cleared_by_kitchen = true,
           cleared_by = $1,
           cleared_at = NOW(),
           updated_at = NOW()
       WHERE COALESCE(cleared_by_kitchen, false) = false
         AND ticket_date = $2::date
+        AND NOT (
+          LOWER(COALESCE(t.status, '')) NOT IN ('ready', 'served', 'paid', 'closed')
+          AND ${pastryItemsExist('t.items', 'closure_pastry_items')}
+        )
       RETURNING id
     `, [actor, closingDate]);
 
     const baristaTicketsResult = await client.query(`
-      UPDATE barista_tickets
+      UPDATE public.barista_tickets AS t
       SET cleared_by_kitchen = true,
           cleared_by = $1,
           cleared_at = NOW(),
           updated_at = NOW()
-      WHERE COALESCE(cleared_by_kitchen, false) = false
-        AND ticket_date = $2::date
+      WHERE COALESCE(t.cleared_by_kitchen, false) = false
+        AND t.ticket_date = $2::date
+        AND NOT (
+          LOWER(COALESCE(t.status, '')) NOT IN ('ready', 'served', 'paid', 'closed')
+          AND ${pastryItemsExist('t.items', 'closure_barista_pastry_items')}
+        )
       RETURNING id
     `, [actor, closingDate]);
 
     const barmanTicketsResult = await client.query(`
-      UPDATE barman_tickets
+      UPDATE public.barman_tickets AS t
       SET cleared_by_kitchen = true,
           cleared_by = $1,
           cleared_at = NOW(),
           updated_at = NOW()
-      WHERE COALESCE(cleared_by_kitchen, false) = false
-        AND ticket_date = $2::date
+      WHERE COALESCE(t.cleared_by_kitchen, false) = false
+        AND t.ticket_date = $2::date
+        AND NOT (
+          LOWER(COALESCE(t.status, '')) NOT IN ('ready', 'served', 'paid', 'closed')
+          AND ${pastryItemsExist('t.items', 'closure_barman_pastry_items')}
+        )
       RETURNING id
     `, [actor, closingDate]);
     const clearedTicketsCount = ticketsResult.rowCount
@@ -432,12 +528,20 @@ router.post('/close-day', requireAccountant, async (req, res) => {
 
       // Only a live close may reset the live table state.
       await client.query(`
-        UPDATE tables
+        UPDATE public.tables AS t
         SET status = 'Available',
             last_order_id = NULL,
             updated_at = NOW()
         WHERE status = 'Occupied'
-      `);
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.orders open_nonblocking_order
+            WHERE ${orderBusinessDate('open_nonblocking_order')} = $1::date
+              AND UPPER(TRIM(open_nonblocking_order.table_name)) = UPPER(TRIM(t.name))
+              AND LOWER(COALESCE(open_nonblocking_order.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
+              AND ${tableHasNonblockingOrder('open_nonblocking_order')}
+          )
+      `, [closingDate]);
 
       await client.query(`DELETE FROM physical_counts WHERE count_date = $1`, [closingDate]);
       await client.query(`DELETE FROM daily_reconciliations WHERE recon_date = $1`, [closingDate]);

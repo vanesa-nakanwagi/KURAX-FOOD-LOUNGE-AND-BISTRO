@@ -152,17 +152,33 @@ router.get('/tickets', async (req, res) => {
       return res.status(400).json({ error: 'order_id must be a positive integer.' });
     }
     await syncRoutableStationTickets(pool, 'barista', orderId);
+    const pastryTicketCondition = `EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(t.items) = 'array' THEN t.items ELSE '[]'::jsonb END
+      ) AS pastry_ticket_items(item)
+      WHERE LOWER(BTRIM(COALESCE(pastry_ticket_items.item->>'category', ''))) IN ('pastry', 'pastries')
+         OR NULLIF(BTRIM(COALESCE(pastry_ticket_items.item->>'needed_by', '')), '') IS NOT NULL
+    )`;
     const result = req.query.active === 'true'
       ? await pool.query(
         `SELECT t.* FROM barista_tickets t
          JOIN public.orders o ON o.id = t.order_id
          WHERE t.status IN ('Pending', 'Preparing', 'Ready')
-           AND t.ticket_date = $1::date
            AND t.cleared_at IS NULL
-           AND COALESCE(o.day_cleared, false) = false
-           AND COALESCE(o.shift_cleared, false) = false
            AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
-           AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided', 'closed', 'served')
+           AND (
+             (
+               t.ticket_date = $1::date
+               AND COALESCE(o.day_cleared, false) = false
+               AND COALESCE(o.shift_cleared, false) = false
+               AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided', 'closed', 'served')
+             )
+             OR (
+               t.status IN ('Pending', 'Preparing')
+               AND ${pastryTicketCondition}
+             )
+           )
          ORDER BY t.created_at ASC`,
         [date]
       )
