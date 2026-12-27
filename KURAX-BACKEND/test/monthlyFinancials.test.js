@@ -32,7 +32,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
       if (sql.includes('FROM petty_cash')) return { rows: [{ total: '2000' }] };
       if (sql.includes('cashier_expense:%')) return { rows: [{ total: '1000' }] };
       if (sql.includes('AS credit_balance')) return { rows: [{ credit_balance: '4000' }] };
-      if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '0', cancelled_sales: '0' }] };
+      if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '0', voided_cogs: '0' }] };
       if (sql.includes('FROM public.purchase_receipts')) {
         return { rows: [{ total: '2000', cash: '1000', card: '500', mtn: '300', airtel: '200', bought_on_credit: '750', bank: '0', other: '0' }] };
       }
@@ -54,6 +54,10 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.ok(queries.some(({ sql }) => sql.includes("direction = 'OUT' AND entry_date = $1::date")));
   const purchaseQuery = queries.find(({ sql }) => sql.includes('FROM public.purchase_receipts'));
   assert.ok(purchaseQuery);
+  const voidAuditQuery = queries.find(({ sql }) => sql.includes('AS voided_cogs'));
+  assert.ok(voidAuditQuery);
+  assert.match(voidAuditQuery.sql, /it\.business_date = \$1::date/);
+  assert.match(voidAuditQuery.sql, /it\.transaction_type = 'WASTE'/);
   assert.match(purchaseQuery.sql, /COALESCE\(business_date, \(created_at AT TIME ZONE 'Africa\/Kampala'\)::date\) = \$1::date/);
   assert.match(purchaseQuery.sql, /AS bought_on_credit/);
   assert.match(purchaseQuery.sql, /payment_method[\s\S]*LIKE '%credit%'/);
@@ -64,7 +68,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.equal(financials.actualRevenueCollected, 95000);
   assert.equal(financials.outstandingBalance, 4000);
   assert.equal(financials.voidedSales, 0);
-  assert.equal(financials.cancelledSales, 0);
+  assert.equal(financials.voidedCogs, 0);
   assert.equal(financials.expenses, 3000);
   assert.equal(financials.inventoryPurchases, 2000);
   assert.equal(financials.inventoryPurchaseBreakdown.cash, 1000);
@@ -114,7 +118,7 @@ test('monthly sales include paid public orders and approved void audit values', 
         return { rows: [{ credit_settlements: '0', cash: '0', card: '0', mtn: '0', airtel: '0', settlement_count: '0' }] };
       }
       if (sql.includes('AS credit_balance')) return { rows: [{ credit_balance: '30000' }] };
-      if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '15000', cancelled_sales: '0' }] };
+      if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '15000', voided_cogs: '2500' }] };
       if (sql.includes('FROM public.purchase_receipts')) {
         return { rows: [{ total: '5000', cash: '0', card: '0', mtn: '5000', airtel: '0', bank: '0', other: '0' }] };
       }
@@ -151,12 +155,16 @@ test('monthly sales include paid public orders and approved void audit values', 
   assert.equal(financials.outstandingBalance, 30000);
   assert.equal(financials.creditBalance, 30000);
   assert.equal(financials.voidedSales, 15000);
-  assert.equal(financials.cancelledSales, 0);
+  assert.equal(financials.voidedCogs, 2500);
   assert.match(queries.find(query => query.includes('AS credit_balance')), /month_settlement\.created_at/);
   assert.match(queries.find(query => query.includes('AS credit_balance')), /PARTIALLYSETTLED/);
   assert.equal(financials.orderCount, 1);
   const voidAuditQuery = queries.find(query => query.includes('AS voided_sales'));
   assert.match(voidAuditQuery, /FROM public\.void_requests/);
+  assert.match(voidAuditQuery, /FROM public\.inventory_transactions it/);
+  assert.match(voidAuditQuery, /it\.transaction_type = 'WASTE'/);
+  assert.match(voidAuditQuery, /WASTE-ORDER-/);
+  assert.match(voidAuditQuery, /AS voided_cogs/);
   assert.match(voidAuditQuery, /NULLIF\(vr\.original_price, 0\)/);
   assert.match(voidAuditQuery, /originalLineAmount/);
   assert.match(voidAuditQuery, /unit_selling_price/);

@@ -59,13 +59,13 @@ export function monthlyOrderDateSql(order = 'o', monthParameter = '$1') {
 
 function financialAuditTotalsSql(period) {
   const isMonth = period === 'month';
-  const orderDateFilter = isMonth
-    ? `TO_CHAR(COALESCE(o.business_date, DATE(COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala'))::timestamp, 'YYYY-MM') = $1`
-    : `COALESCE(o.business_date, DATE(COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')) = $1::date`;
   const isUnitVoidRequest = `vr.item_name ~* (' ' || CHR(183) || ' Unit [0-9]+$')`;
   const voidDateFilter = isMonth
     ? `TO_CHAR((COALESCE(vr.resolved_at, vr.created_at) AT TIME ZONE 'Africa/Kampala')::date::timestamp, 'YYYY-MM') = $1`
     : `(COALESCE(vr.resolved_at, vr.created_at) AT TIME ZONE 'Africa/Kampala')::date = $1::date`;
+  const inventoryDateFilter = isMonth
+    ? `TO_CHAR(it.business_date::timestamp, 'YYYY-MM') = $1`
+    : `it.business_date = $1::date`;
   const originalLineAmount = `NULLIF(NULLIF(voided_order_item.item->>'originalLineAmount', '')::numeric, 0)`;
   const itemQuantity = `GREATEST(COALESCE(NULLIF(voided_order_item.item->>'quantity', '')::numeric, 1), 1)`;
   const itemUnitPrice = `COALESCE(
@@ -138,10 +138,15 @@ function financialAuditTotalsSql(period) {
       WHERE UPPER(COALESCE(vr.status,'')) = 'APPROVED' AND ${voidDateFilter}
     ),0) AS voided_sales,
     COALESCE((
-      SELECT SUM(GREATEST(COALESCE(o.total,0),0))
-      FROM public.orders o
-      WHERE LOWER(COALESCE(o.status,'')) = 'cancelled' AND ${orderDateFilter}
-    ),0) AS cancelled_sales`;
+      SELECT SUM(GREATEST(COALESCE(it.total_value, 0), 0))
+      FROM public.inventory_transactions it
+      JOIN public.void_requests vr ON vr.order_id = it.order_id
+      WHERE UPPER(COALESCE(vr.status,'')) = 'APPROVED'
+        AND it.transaction_type = 'WASTE'
+        AND it.reference_number LIKE
+          'WASTE-ORDER-' || it.order_id::text || '-VOID-' || vr.id::text || '-%'
+        AND ${inventoryDateFilter}
+    ),0) AS voided_cogs`;
 }
 
 function inventoryPurchaseTotalsSql(period) {
@@ -369,7 +374,7 @@ export async function getMonthlyFinancials(pool, month) {
     outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,
     voidedSales: Number(auditTotalsResult.rows[0]?.voided_sales) || 0,
-    cancelledSales: Number(auditTotalsResult.rows[0]?.cancelled_sales) || 0,
+    voidedCogs: Number(auditTotalsResult.rows[0]?.voided_cogs) || 0,
     orderCount: Number(sales.order_count),
     complimentaryPaid: Number(complimentaryResult.rows[0].complimentary_paid) || 0,
     complimentaryWaived: Number(complimentaryResult.rows[0].complimentary_waived) || 0,
@@ -571,7 +576,7 @@ export async function getDailyFinancials(pool, date) {
     outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,
     voidedSales: Number(auditTotalsResult.rows[0]?.voided_sales) || 0,
-    cancelledSales: Number(auditTotalsResult.rows[0]?.cancelled_sales) || 0,
+    voidedCogs: Number(auditTotalsResult.rows[0]?.voided_cogs) || 0,
     orderCount: Number(sales.order_count),
     complimentaryPaid: Number(complimentaryResult.rows[0].complimentary_paid) || 0,
     complimentaryWaived: Number(complimentaryResult.rows[0].complimentary_waived) || 0,

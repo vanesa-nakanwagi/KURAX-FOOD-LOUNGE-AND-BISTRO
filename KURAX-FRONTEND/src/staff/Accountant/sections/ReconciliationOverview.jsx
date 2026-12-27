@@ -266,7 +266,7 @@ export default function ReconciliationOverview({
           collectedSales={financialSummary.collectedSales}
           outstandingBalance={financialSummary.outstandingBalance}
           voidedSales={financialSummary.voidedSales}
-          cancelledSales={financialSummary.cancelledSales}
+          voidedCogs={financialSummary.voidedCogs}
           salesBreakdown={financialSummary.salesBreakdown}
           settlementBreakdown={financialSummary.settlementBreakdown}
           complimentaryPaid={financialSummary.complimentaryPaid}

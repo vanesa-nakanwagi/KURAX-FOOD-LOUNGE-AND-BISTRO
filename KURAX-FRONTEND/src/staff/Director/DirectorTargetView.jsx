@@ -169,7 +169,7 @@ export default function DirectorTargetView() {
             collectedSales={chartSummary.collectedSales}
             outstandingBalance={chartSummary.outstandingBalance}
             voidedSales={chartSummary.voidedSales}
-            cancelledSales={chartSummary.cancelledSales}
+            voidedCogs={chartSummary.voidedCogs}
             salesBreakdown={chartSummary.salesBreakdown}
             settlementBreakdown={chartSummary.settlementBreakdown}
             complimentaryPaid={chartSummary.complimentaryPaid}

@@ -12,7 +12,7 @@ export default function MonthlyFinancialBreakdown({
   collectedSales,
   outstandingBalance,
   voidedSales = 0,
-  cancelledSales = 0,
+  voidedCogs = 0,
   salesBreakdown = {},
   settlementBreakdown = {},
   complimentaryPaid = 0,
@@ -85,10 +85,10 @@ export default function MonthlyFinancialBreakdown({
       ],
     },
     {
-      title: "Voids & Cancellations",
+      title: "Voided Sales & Cost",
       items: [
         ["Voided Value", voidedSales, "#ef4444"],
-        ["Cancelled Orders Value", cancelledSales, "#71717a"],
+        ["Total Voided COGS", voidedCogs, "#71717a"],
       ],
     },
     {

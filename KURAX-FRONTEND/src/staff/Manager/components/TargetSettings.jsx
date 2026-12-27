@@ -154,7 +154,7 @@ export default function TargetSettings() {
     collectedSales: 0,
     outstandingBalance: 0,
     voidedSales: 0,
-    cancelledSales: 0,
+    voidedCogs: 0,
     salesBreakdown: {},
     settlementBreakdown: {},
     complimentaryPaid: 0,
@@ -221,7 +221,7 @@ export default function TargetSettings() {
           collectedSales: Number(data.collectedSales) || 0,
           outstandingBalance: Number(data.outstandingBalance) || 0,
           voidedSales: Number(data.voidedSales) || 0,
-          cancelledSales: Number(data.cancelledSales) || 0,
+          voidedCogs: Number(data.voidedCogs) || 0,
           salesBreakdown: data.salesBreakdown || {},
           settlementBreakdown: data.settlementBreakdown || {},
           complimentaryPaid: Number(data.complimentaryPaid) || 0,
@@ -712,7 +712,7 @@ export default function TargetSettings() {
               collectedSales={chartProgress.collectedSales}
               outstandingBalance={chartProgress.outstandingBalance}
               voidedSales={chartProgress.voidedSales}
-              cancelledSales={chartProgress.cancelledSales}
+              voidedCogs={chartProgress.voidedCogs}
               salesBreakdown={chartProgress.salesBreakdown}
               settlementBreakdown={chartProgress.settlementBreakdown}
               inventoryPurchases={chartProgress.inventoryPurchases}

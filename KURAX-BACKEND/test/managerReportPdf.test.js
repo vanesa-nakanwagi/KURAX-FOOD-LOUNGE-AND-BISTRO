@@ -181,7 +181,7 @@ test('monthly manager report PDF completes through the monthly financials path',
     }
     if (sql.includes('AS voided_sales')) {
       financialAuditQuery = sql;
-      return { rows: [{ voided_sales: '0', cancelled_sales: '0' }] };
+      return { rows: [{ voided_sales: '0', voided_cogs: '0' }] };
     }
     if (sql.includes('FROM public.chart_of_accounts coa')) {
       return { rows: [{ cash_balance: '0', bank_balance: '0' }] };
