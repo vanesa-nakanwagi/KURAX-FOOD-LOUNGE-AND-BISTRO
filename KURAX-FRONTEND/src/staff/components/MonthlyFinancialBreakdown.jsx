@@ -46,7 +46,7 @@ export default function MonthlyFinancialBreakdown({
   };
   const salesProgress = Math.min(Number(grossSales) || 0, Number(target) || 0);
   const targetData = [
-    { name: "Total Order Value", value: salesProgress },
+    { name: "Gross Sales", value: salesProgress },
     { name: "Remaining", value: Math.max(Number(remaining) || 0, 0) },
   ];
   const collectionData = [
@@ -93,7 +93,7 @@ export default function MonthlyFinancialBreakdown({
   };
   const legendGroups = [
     { title: "Target", items: [["Target", target, "#eab308"]] },
-    { title: "Target Progress", items: [["Total Order Value", grossSales, "#eab308"], ["Remaining", remaining, isDark ? "#52525b" : "#a1a1aa"]] },
+    { title: "Target Progress", items: [["Gross Sales", grossSales, "#eab308"], ["Remaining", remaining, isDark ? "#52525b" : "#a1a1aa"]] },
     {
       title: hasOutstandingBalance ? "Collections & Outstanding Balance" : "Collections",
       items: [

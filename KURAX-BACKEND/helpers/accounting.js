@@ -1508,8 +1508,19 @@ export async function getTrialBalance(startDate, endDate, startTime = null, endT
 
 export async function getIncomeStatement(startDate, endDate, startTime = null, endTime = null) {
   const recognizedItem = orderItemSalesRecognizedSql('item');
-  const collectedAmount = orderItemCollectedAmountSql('item');
-  const payableAmount = orderItemPayableAmountSql('item');
+  const grossItemAmount = orderItemGrossAmountSql('item');
+  const rawPayableAmount = orderItemPayableAmountSql('item');
+  const payableAmount = `CASE
+    WHEN UPPER(COALESCE(item->>'payment_method', '')) = 'COMPLIMENTARY' THEN 0
+    ELSE GREATEST(
+      0,
+      LEAST(
+        ${rawPayableAmount},
+        ${grossItemAmount} - COALESCE(NULLIF(item->>'complimentaryWaivedAmount', '')::numeric, 0)
+      )
+    )
+  END`;
+  const collectedAmount = `LEAST(${payableAmount}, ${orderItemCollectedAmountSql('item')})`;
   const recognizedAmount = `CASE
     WHEN approved_credit.id IS NOT NULL
       OR COALESCE(item->>'creditApproved', 'false') = 'true'
@@ -1523,8 +1534,8 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   END`;
   const recognizedGrossAmount = `CASE
     WHEN ${payableAmount} > 0
-    THEN ${orderItemGrossAmountSql('item')} * (${recognizedAmount} / ${payableAmount})
-    ELSE ${orderItemGrossAmountSql('item')}
+    THEN ${grossItemAmount} * (${recognizedAmount} / ${payableAmount})
+    ELSE ${grossItemAmount}
   END`;
   const [result, salesResult, refundsResult] = await Promise.all([pool.query(
     `SELECT
