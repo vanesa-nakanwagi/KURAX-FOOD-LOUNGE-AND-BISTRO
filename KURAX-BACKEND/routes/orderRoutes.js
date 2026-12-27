@@ -984,9 +984,7 @@ router.post('/void-item', async (req, res) => {
     }
     
     const unitCount = getOrderItemUnitCount(targetItem);
-    const originalPrice = unitIndex === null
-      ? Number(targetItem.price || 0)
-      : getOrderItemOriginalAmount(targetItem) / unitCount;
+    const originalPrice = getOrderItemOriginalAmount(targetItem) / unitCount;
     const originalQuantity = unitIndex === null ? Number(targetItem.quantity || 1) : 1;
     const itemTotal = unitIndex === null
       ? getOrderItemPayableAmount(targetItem)

@@ -17,10 +17,12 @@ import {
   getOrderServiceState,
   getReadyOrderItemLines,
   getServiceTabItems,
+  hasVoidedOrderItems,
   hasOutstandingCreditItems,
   hasReadyForServiceItems,
   isItemFullyPaid,
   isOrderPartiallyServed,
+  isOrderItemVoided,
   isOrderItemServed,
 } from "../../../utils/paymentStatus";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
@@ -363,6 +365,42 @@ function PendingVoidsPanel({ pendingVoids, onApprove, onReject, theme, readOnlyD
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+function VoidedOrderItemsPanel({ voidedItems, theme }) {
+  const isDark = theme === "dark";
+  return (
+    <div className="space-y-3">
+      <h3 className={`text-xs font-black uppercase tracking-widest ${isDark ? "text-zinc-400" : "text-zinc-500"}`}>
+        Processed voids · {voidedItems.length}
+      </h3>
+      {voidedItems.length === 0 ? (
+        <p className={`rounded-xl border p-4 text-sm ${isDark ? "border-white/10 text-zinc-500" : "border-zinc-200 text-zinc-500"}`}>
+          No processed voided items.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {voidedItems.map((item, index) => (
+            <div
+              key={`${item._orderId}-${item._orderItemIndex}-${item._unitIndex ?? index}`}
+              className={`flex flex-col gap-1 rounded-xl border p-3 sm:flex-row sm:items-start sm:justify-between sm:gap-3 ${isDark ? "border-red-500/20 bg-red-500/5" : "border-red-200 bg-red-50/60"}`}
+            >
+              <div className="min-w-0">
+                <p className={`text-sm font-bold ${isDark ? "text-white" : "text-zinc-900"}`}>
+                  {item.name}{item._unitCount > 1 ? ` · Unit ${item._unitIndex + 1}` : ""}
+                </p>
+                <p className={`text-xs ${isDark ? "text-zinc-400" : "text-zinc-600"}`}>
+                  Table: {item.tableName} · Order #{item._orderId}
+                </p>
+                {item.voidReason && <p className={`mt-1 text-xs ${isDark ? "text-zinc-500" : "text-zinc-500"}`}>Reason: {item.voidReason}</p>}
+              </div>
+              <span className="shrink-0 text-xs font-black uppercase text-red-500">Voided</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -890,6 +928,7 @@ export default function SupervisorDashboard({ onAddItems }) {
       const hasOutstandingCredit = hasOutstandingCreditItems({ items: g.items || [] });
       return matchSearch
         && !hasOutstandingCredit
+        && !(activeTab === "Live" && hasVoidedOrderItems(g.items || []))
         && getServiceTabItems(g.items || [], activeTab).length > 0;
     }).map(g => ({
       ...g,
@@ -897,6 +936,12 @@ export default function SupervisorDashboard({ onAddItems }) {
       items: getServiceTabItems(g.items || [], activeTab),
     }));
   }, [groupedTableOrders, searchQuery, activeTab]);
+
+  const voidedItemsList = useMemo(() => Object.values(groupedTableOrders)
+    .flatMap(group => (group.items || [])
+      .filter(isOrderItemVoided)
+      .map(item => ({ ...item, tableName: group.tableName }))),
+  [groupedTableOrders]);
 
   // ── Counts for tabs ──
   const totalPaidItems = useMemo(() => {
@@ -910,16 +955,16 @@ export default function SupervisorDashboard({ onAddItems }) {
       Paid: totalPaidItems,
       Credits: creditsData.length,
       Approvals: pendingCredits.length,
-      Voided: pendingVoids.length,
+      Voided: pendingVoids.length + voidedItemsList.length,
     };
     const allGroups = Object.values(groupedTableOrders);
     allGroups.forEach(g => {
       if (hasOutstandingCreditItems({ items: g.items || [] })) return;
-      if (getServiceTabItems(g.items || [], "Live").length > 0) acc.Live++;
+      if (!hasVoidedOrderItems(g.items || []) && getServiceTabItems(g.items || [], "Live").length > 0) acc.Live++;
       if (getServiceTabItems(g.items || [], "Served").length > 0) acc.Served++;
     });
     return acc;
-  }, [groupedTableOrders, pendingCredits, pendingVoids, totalPaidItems, creditsData.length]);
+  }, [groupedTableOrders, pendingCredits, pendingVoids, totalPaidItems, creditsData.length, voidedItemsList.length]);
 
   // ── Render ──
   return (
@@ -998,13 +1043,18 @@ export default function SupervisorDashboard({ onAddItems }) {
         ) : (
           <>
             {activeTab === "Voided" && (
-              <PendingVoidsPanel
-                pendingVoids={pendingVoids}
-                onApprove={handleApprove}
-                onReject={handleReject}
-                theme={theme}
-                readOnlyDate={isReadOnlyDate}
-              />
+              <div className="space-y-6">
+                {pendingVoids.length > 0 && (
+                  <PendingVoidsPanel
+                    pendingVoids={pendingVoids}
+                    onApprove={handleApprove}
+                    onReject={handleReject}
+                    theme={theme}
+                    readOnlyDate={isReadOnlyDate}
+                  />
+                )}
+                <VoidedOrderItemsPanel voidedItems={voidedItemsList} theme={theme} />
+              </div>
             )}
             {activeTab === "Credits" && (
               <CreditedItemsPanel creditedItems={creditsData} theme={theme} />

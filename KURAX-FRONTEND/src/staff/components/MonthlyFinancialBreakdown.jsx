@@ -88,7 +88,7 @@ export default function MonthlyFinancialBreakdown({
       title: "Voids & Cancellations",
       items: [
         ["Voided Value", voidedSales, "#ef4444"],
-        ["Cancelled Value", cancelledSales, "#71717a"],
+        ["Cancelled Orders Value", cancelledSales, "#71717a"],
       ],
     },
     {

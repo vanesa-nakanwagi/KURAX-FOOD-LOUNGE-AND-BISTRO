@@ -7,6 +7,7 @@ import {
   getPaidOrderItems,
   getReadyOrderItemLines,
   getServiceTabItems,
+  hasVoidedOrderItems,
   hasReadyForServiceItems,
   isPaymentMirrorOrder,
   isOrderPartiallyServed,
@@ -185,6 +186,17 @@ test("paid-only tables stay out of service tabs", () => {
     isLive: false,
     isServed: false,
   });
+  assert.deepEqual(getServiceTabItems(items, "Served"), []);
+});
+
+test("processed voids are recognized and excluded from service tabs", () => {
+  const items = [
+    { name: "Voided meal", status: "VOIDED" },
+    { name: "Active meal" },
+  ];
+
+  assert.equal(hasVoidedOrderItems(items), true);
+  assert.deepEqual(getServiceTabItems(items, "Live").map(item => item.name), ["Active meal"]);
   assert.deepEqual(getServiceTabItems(items, "Served"), []);
 });
 

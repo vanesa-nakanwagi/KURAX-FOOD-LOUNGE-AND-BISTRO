@@ -86,7 +86,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.doesNotMatch(salesQuery, /mirror\.original_order_ids/);
 });
 
-test('monthly sales use source order items and include paid public website orders while fulfillment is pending', async () => {
+test('monthly sales include paid public orders and approved void audit values', async () => {
   const queries = [];
   const fakePool = {
     async query(sql) {
@@ -114,7 +114,7 @@ test('monthly sales use source order items and include paid public website order
         return { rows: [{ credit_settlements: '0', cash: '0', card: '0', mtn: '0', airtel: '0', settlement_count: '0' }] };
       }
       if (sql.includes('AS credit_balance')) return { rows: [{ credit_balance: '30000' }] };
-      if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '0', cancelled_sales: '0' }] };
+      if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '15000', cancelled_sales: '0' }] };
       if (sql.includes('FROM public.purchase_receipts')) {
         return { rows: [{ total: '5000', cash: '0', card: '0', mtn: '5000', airtel: '0', bank: '0', other: '0' }] };
       }
@@ -150,10 +150,16 @@ test('monthly sales use source order items and include paid public website order
   assert.equal(financials.bankBalance, 15000);
   assert.equal(financials.outstandingBalance, 30000);
   assert.equal(financials.creditBalance, 30000);
+  assert.equal(financials.voidedSales, 15000);
+  assert.equal(financials.cancelledSales, 0);
   assert.match(queries.find(query => query.includes('AS credit_balance')), /month_settlement\.created_at/);
   assert.match(queries.find(query => query.includes('AS credit_balance')), /PARTIALLYSETTLED/);
   assert.equal(financials.orderCount, 1);
-  assert.match(queries.find(query => query.includes('AS voided_sales')), /FROM public\.void_requests/);
+  const voidAuditQuery = queries.find(query => query.includes('AS voided_sales'));
+  assert.match(voidAuditQuery, /FROM public\.void_requests/);
+  assert.match(voidAuditQuery, /NULLIF\(vr\.original_price, 0\)/);
+  assert.match(voidAuditQuery, /originalLineAmount/);
+  assert.match(voidAuditQuery, /unit_selling_price/);
   assert.match(queries.find(query => query.includes('FROM public.cashier_queue cq')), /UPPER\(COALESCE\(cq\.method,''\)\) = 'SPLIT'/);
 });
 

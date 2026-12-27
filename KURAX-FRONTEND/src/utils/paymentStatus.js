@@ -63,6 +63,10 @@ export function isOrderItemVoided(item) {
     || voidProcessed === "t";
 }
 
+export function hasVoidedOrderItems(items = []) {
+  return (Array.isArray(items) ? items : []).some(isOrderItemVoided);
+}
+
 export function isItemFullyPaid(item) {
   if (!item) return false;
 
@@ -138,7 +142,9 @@ export function getOrderServiceState(items = []) {
 export function getServiceTabItems(items = [], tab) {
   const rows = Array.isArray(items) ? items : [];
   const isOutstandingServiceItem = item =>
-    !isItemFullyPaid(item) && !hasOutstandingCreditItems({ items: [item] });
+    !isOrderItemVoided(item)
+    && !isItemFullyPaid(item)
+    && !hasOutstandingCreditItems({ items: [item] });
   if (tab === "Served") {
     return rows.filter(item => isOrderItemServed(item) && isOutstandingServiceItem(item));
   }

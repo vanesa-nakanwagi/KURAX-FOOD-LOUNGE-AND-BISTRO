@@ -14,6 +14,14 @@ export default function LiveAudit({
 }) {
   const textClass = "text-gray-900";
   const subTextClass = "text-gray-500";
+  const confirmVoidDecision = (decision, request) => {
+    const action = decision === "approve" ? "approve" : "reject";
+    const effect = decision === "approve"
+      ? "Approval will void the item from the order."
+      : "Rejection will decline the void request.";
+    if (!window.confirm(`Are you sure you want to ${action} the void request for "${request.item_name}"?\n\n${effect} This decision will be recorded.`)) return;
+    (decision === "approve" ? approveVoid : rejectVoid)(request.id);
+  };
   
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
@@ -91,11 +99,11 @@ export default function LiveAudit({
                   </div>
                 </div>
                 <div className="flex gap-2 shrink-0">
-                  <button onClick={() => approveVoid(vr.id)}
+                  <button onClick={() => confirmVoidDecision("approve", vr)}
                     className="bg-rose-600 text-white px-5 py-2.5 rounded-xl text-[9px] font-black uppercase hover:bg-rose-700 transition-all duration-300 hover:scale-105 shadow-sm">
                     Approve
                   </button>
-                  <button onClick={() => rejectVoid(vr.id)}
+                  <button onClick={() => confirmVoidDecision("reject", vr)}
                     className="bg-gray-100 text-gray-600 px-5 py-2.5 rounded-xl text-[9px] font-black uppercase border border-gray-200 hover:bg-gray-200 transition-all duration-300">
                     Reject
                   </button>

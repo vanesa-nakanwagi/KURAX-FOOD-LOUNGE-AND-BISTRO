@@ -1053,7 +1053,8 @@ export default function AccountantDashboard() {
 
   const loggedInUser = JSON.parse(localStorage.getItem("kurax_user") || "{}");
 
-  const approveVoid = async (id) => {
+  const approveVoid = async (id, itemName) => {
+    if (!window.confirm(`Are you sure you want to approve the void request for "${itemName}"?\n\nApproval will void the item from the order. This decision will be recorded.`)) return;
     try {
       await fetch(`${API_URL}/api/orders/void-requests/${id}/approve`, {
         method: "PATCH",
@@ -1066,7 +1067,8 @@ export default function AccountantDashboard() {
     }
   };
 
-  const rejectVoid = async (id) => {
+  const rejectVoid = async (id, itemName) => {
+    if (!window.confirm(`Are you sure you want to reject the void request for "${itemName}"?\n\nRejection will decline the void request. This decision will be recorded.`)) return;
     try {
       await fetch(`${API_URL}/api/orders/void-requests/${id}/reject`, {
         method: "PATCH",
@@ -1699,10 +1701,10 @@ export default function AccountantDashboard() {
                           </div>
                         </div>
                         <div className="flex gap-2 shrink-0">
-                          <button onClick={() => approveVoid(vr.id)} className="bg-rose-600 text-white px-5 py-2.5 rounded-xl text-[9px] font-black uppercase hover:bg-rose-500 transition-all duration-300 hover:scale-105">
+                          <button onClick={() => approveVoid(vr.id, vr.item_name)} className="bg-rose-600 text-white px-5 py-2.5 rounded-xl text-[9px] font-black uppercase hover:bg-rose-500 transition-all duration-300 hover:scale-105">
                             Approve
                           </button>
-                          <button onClick={() => rejectVoid(vr.id)} className="bg-zinc-800 text-zinc-400 px-5 py-2.5 rounded-xl text-[9px] font-black uppercase border border-white/5 hover:bg-zinc-700 transition-all duration-300">
+                          <button onClick={() => rejectVoid(vr.id, vr.item_name)} className="bg-zinc-800 text-zinc-400 px-5 py-2.5 rounded-xl text-[9px] font-black uppercase border border-white/5 hover:bg-zinc-700 transition-all duration-300">
                             Reject
                           </button>
                         </div>

@@ -62,13 +62,79 @@ function financialAuditTotalsSql(period) {
   const orderDateFilter = isMonth
     ? `TO_CHAR(COALESCE(o.business_date, DATE(COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala'))::timestamp, 'YYYY-MM') = $1`
     : `COALESCE(o.business_date, DATE(COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')) = $1::date`;
+  const isUnitVoidRequest = `vr.item_name ~* (' ' || CHR(183) || ' Unit [0-9]+$')`;
   const voidDateFilter = isMonth
-    ? `TO_CHAR((vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date::timestamp, 'YYYY-MM') = $1`
-    : `(vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date = $1::date`;
+    ? `TO_CHAR((COALESCE(vr.resolved_at, vr.created_at) AT TIME ZONE 'Africa/Kampala')::date::timestamp, 'YYYY-MM') = $1`
+    : `(COALESCE(vr.resolved_at, vr.created_at) AT TIME ZONE 'Africa/Kampala')::date = $1::date`;
+  const originalLineAmount = `NULLIF(NULLIF(voided_order_item.item->>'originalLineAmount', '')::numeric, 0)`;
+  const itemQuantity = `GREATEST(COALESCE(NULLIF(voided_order_item.item->>'quantity', '')::numeric, 1), 1)`;
+  const itemUnitPrice = `COALESCE(
+    NULLIF(voided_order_item.item->'drink_serving'->>'unit_selling_price', '')::numeric,
+    NULLIF(voided_order_item.item->>'originalUnitPrice', '')::numeric,
+    NULLIF(voided_order_item.item->>'original_unit_price', '')::numeric,
+    NULLIF(voided_order_item.item->>'price', '')::numeric,
+    NULLIF(voided_order_item.item->>'unit_price', '')::numeric,
+    0
+  )`;
+  const fallbackVoidAmount = `CASE
+    WHEN ${originalLineAmount} IS NOT NULL THEN
+      CASE WHEN ${isUnitVoidRequest} THEN ${originalLineAmount} / ${itemQuantity}
+        ELSE ${originalLineAmount}
+      END
+    ELSE ${itemUnitPrice} * COALESCE(
+      NULLIF(vr.original_quantity, 0),
+      CASE WHEN ${isUnitVoidRequest} THEN 1
+        ELSE NULLIF(voided_order_item.item->>'quantity', '')::numeric
+      END,
+      1
+    )
+  END`;
   return `SELECT
     COALESCE((
-      SELECT SUM(GREATEST(COALESCE(vr.original_price,0) * COALESCE(vr.original_quantity,1),0))
+      SELECT SUM(GREATEST(COALESCE(
+        NULLIF(vr.original_price, 0) * COALESCE(
+          NULLIF(vr.original_quantity, 0),
+          CASE WHEN ${isUnitVoidRequest} THEN 1
+            ELSE NULLIF(voided_order_item.item->>'quantity', '')::numeric
+          END,
+          1
+        ),
+        ${fallbackVoidAmount},
+        0
+      ), 0))
       FROM public.void_requests vr
+      LEFT JOIN public.orders voided_order ON voided_order.id = vr.order_id
+      LEFT JOIN LATERAL (
+        SELECT order_items.item
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(voided_order.items) = 'array' THEN voided_order.items ELSE '[]'::jsonb END
+        ) AS order_items(item)
+        WHERE order_items.item->>'voidRequestId' = vr.id::text
+          OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(order_items.item->'unitStates') = 'array'
+                THEN order_items.item->'unitStates' ELSE '[]'::jsonb END
+            ) AS unit_states(state)
+            WHERE unit_states.state->>'voidRequestId' = vr.id::text
+          )
+          OR LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(
+            REGEXP_REPLACE(vr.item_name, ' ' || CHR(183) || ' Unit [0-9]+$', '', 'i')
+          ))
+        ORDER BY CASE
+          WHEN order_items.item->>'voidRequestId' = vr.id::text THEN 0
+          WHEN EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(order_items.item->'unitStates') = 'array'
+                THEN order_items.item->'unitStates' ELSE '[]'::jsonb END
+            ) AS unit_states(state)
+            WHERE unit_states.state->>'voidRequestId' = vr.id::text
+          ) THEN 0
+          ELSE 1
+        END
+        LIMIT 1
+      ) voided_order_item ON true
       WHERE UPPER(COALESCE(vr.status,'')) = 'APPROVED' AND ${voidDateFilter}
     ),0) AS voided_sales,
     COALESCE((

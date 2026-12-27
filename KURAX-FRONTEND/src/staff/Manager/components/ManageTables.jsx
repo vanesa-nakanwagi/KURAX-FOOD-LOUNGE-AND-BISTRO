@@ -19,11 +19,13 @@ import {
   getOrderServiceState,
   getReadyOrderItemLines,
   getServiceTabItems,
+  hasVoidedOrderItems,
   hasOutstandingCreditItems,
   isManagerCreatedOrder,
   isOrderOwnedByStaff,
   isOrderPartiallyServed,
   isItemFullyPaid,
+  isOrderItemVoided,
   isOrderItemServed,
 } from "../../../utils/paymentStatus";
 import ComplimentaryItemControl from "../../components/ComplimentaryItemControl";
@@ -861,7 +863,7 @@ function VoidedItemsPanel({ voidedItems, theme }) {
   return (
     <div className="space-y-3 sm:space-y-4 pb-6 sm:pb-8">
       <div className={`rounded-xl sm:rounded-2xl border p-3 sm:p-4 ${isDark ? "bg-red-500/5 border-red-500/20" : "bg-red-50 border-red-100"}`}>
-        <p className="text-[7px] sm:text-[8px] font-black uppercase tracking-widest text-red-400 mb-1">Total Cancelled Value</p>
+        <p className="text-[7px] sm:text-[8px] font-black uppercase tracking-widest text-red-400 mb-1">Total Voided Value</p>
         <p className="text-lg sm:text-2xl font-black text-red-400">{fmtUGX(totalVoided)}</p>
         <p className={`text-[8px] sm:text-[9px] font-bold mt-0.5 ${isDark ? "text-zinc-500" : "text-zinc-400"}`}>{voidedItems.length} item{voidedItems.length !== 1 ? "s" : ""} voided</p>
       </div>
@@ -1074,7 +1076,7 @@ export default function OrderHistory({ onAddItems }) {
     const items = [];
     enrichedGroups.forEach(group => {
       (group.items || []).forEach(item => {
-        if (item.status === "VOIDED" || item.voidProcessed === true) {
+        if (isOrderItemVoided(item)) {
           items.push({ ...item, tableName: group.tableName });
         }
       });
@@ -1297,6 +1299,7 @@ export default function OrderHistory({ onAddItems }) {
       const hasOutstandingCredit = hasOutstandingCreditItems({ items: g.items || [] });
       return matchSearch
         && !hasOutstandingCredit
+        && !(activeTab === "Live" && hasVoidedOrderItems(g.items || []))
         && getServiceTabItems(g.items || [], activeTab).length > 0;
     }).map(g => ({
       ...g,
@@ -1322,7 +1325,7 @@ export default function OrderHistory({ onAddItems }) {
     const acc = { Live: 0, Served: 0, Paid: totalPaidItemsCount, Credits: managerCredits.length, Voided: voidedItemsList.length };
     enrichedGroups.forEach(g => {
       if (hasOutstandingCreditItems({ items: g.items || [] })) return;
-      if (getServiceTabItems(g.items || [], "Live").length > 0) acc.Live++;
+      if (!hasVoidedOrderItems(g.items || []) && getServiceTabItems(g.items || [], "Live").length > 0) acc.Live++;
       if (getServiceTabItems(g.items || [], "Served").length > 0) acc.Served++;
     });
     return acc;
