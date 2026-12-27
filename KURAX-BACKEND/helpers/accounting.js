@@ -1607,7 +1607,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     [startDate, endDate, startTime, endTime]
   ), pool.query(
     `SELECT item->>'station' AS station, item->>'category' AS category,
-            ${orderItemGrossAmountSql('item')} AS amount
+            ${recognizedAmount} AS amount
      FROM public.void_requests vr
      JOIN public.orders o ON o.id = vr.order_id
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)

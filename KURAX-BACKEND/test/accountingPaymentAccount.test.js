@@ -129,6 +129,43 @@ test('income statement excludes source orders that have cashier payment copies',
   assert.equal(report.totalRevenue, 35000);
 });
 
+test('income statement excludes fully waived and voided amounts but retains partial complimentary revenue', async (t) => {
+  const queries = [];
+  let salesRows = [];
+  let refundRows = [];
+  t.mock.method(pool, 'query', async (sql) => {
+    queries.push(sql);
+    if (sql.includes('FROM public.chart_of_accounts coa')) {
+      return {
+        rows: [
+          { code: '4001', name: 'Food Sales', category: 'Revenue', credit_total: '0', debit_total: '0' },
+        ],
+      };
+    }
+    if (sql.includes('FROM public.orders o')) return { rows: salesRows };
+    if (sql.includes('FROM public.void_requests vr')) return { rows: refundRows };
+    return { rows: [] };
+  });
+
+  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '5000' }];
+  const fullComp = await getIncomeStatement('2026-12-26', '2026-12-26');
+  assert.equal(fullComp.totalRevenue, 0);
+  assert.equal(fullComp.grossSales, 5000);
+
+  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '4000', gross_amount: '5000' }];
+  const partialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
+  assert.equal(partialComp.totalRevenue, 4000);
+
+  refundRows = [{ station: 'Kitchen', category: 'Food', amount: '4000' }];
+  const voidedPartialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
+  assert.equal(voidedPartialComp.totalRevenue, 0);
+
+  const refundsQuery = queries.find((sql) => sql.includes('FROM public.void_requests vr'));
+  const refundProjection = refundsQuery.slice(0, refundsQuery.indexOf('FROM public.void_requests vr'));
+  assert.match(refundProjection, /LEAST\(/);
+  assert.match(refundProjection, /complimentaryWaivedAmount/);
+});
+
 test('sales revenue is proportionally assigned to item departments and excludes voided items', () => {
   const breakdown = buildSalesRevenueBreakdown([
     { station: 'Kitchen', price: 10000, quantity: 2 },
