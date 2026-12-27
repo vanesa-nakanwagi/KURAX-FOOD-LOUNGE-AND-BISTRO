@@ -22,6 +22,7 @@ import ComplimentaryRequestsPanel from "./ComplimentaryRequestsPanel";
 import { useData } from "../../customer/components/context/DataContext";
 import { cashierAuthHeaders, readCashierSession } from "./cashierApi";
 import { getCashierSectionUrl, resolveCashierLocation } from "./cashierNavigation";
+import { findCashierClosingSummary, getCashierClosingCardValues } from "./cashierClosingSummary";
 import { getOrderItemPayableAmount } from "../../utils/orderItemAmounts";
 import { formatKampalaDateTime } from "../../utils/kampalaDateTime";
 import ReceiptPrint from "../components/ReceiptPrint";
@@ -318,6 +319,8 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const [pettyCashOutTotal,  setPettyCashOutTotal]  = useState(0);
   const [cashCounterFromSummary, setCashCounterFromSummary] = useState(null);
   const [bankCardBalanceFromSummary, setBankCardBalanceFromSummary] = useState(null);
+  const [closedDaySummary, setClosedDaySummary] = useState(null);
+  const [closedDaySummaryUnavailable, setClosedDaySummaryUnavailable] = useState(false);
 
   const [deliveryOrder,      setDeliveryOrder]      = useState(null);
   const [deliveryRefreshKey, setDeliveryRefreshKey] = useState(0);
@@ -336,18 +339,77 @@ export default function CashierDashboard({ onCashCounterChange }) {
     setBankCardBalanceFromSummary(null);
   }, [activeBusinessDate]);
 
-  const cashRevenue = Number(todaySummary?.total_cash ?? 0);
-  const cardRevenue = Number(todaySummary?.total_card ?? 0);
-  const momoMTN = Number(todaySummary?.total_mtn ?? 0);
-  const momoAirtel = Number(todaySummary?.total_airtel ?? 0);
+  useEffect(() => {
+    let active = true;
+    setClosedDaySummary(null);
+    setClosedDaySummaryUnavailable(false);
+    if (!dayClosed) return () => { active = false; };
+
+    const params = new URLSearchParams({
+      from: activeBusinessDate,
+      to: activeBusinessDate,
+      limit: "1",
+    });
+    fetch(`${API_URL}/api/day-closure/closing-history?${params}`, { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Could not load archived cashier totals (HTTP ${response.status}).`);
+        }
+        const rows = await response.json();
+        if (!Array.isArray(rows)) throw new Error("Archived cashier totals response was invalid.");
+        const snapshot = findCashierClosingSummary(rows, activeBusinessDate);
+        if (!snapshot) throw new Error(`No archived cashier totals found for ${activeBusinessDate}.`);
+        if (active) setClosedDaySummary(snapshot);
+      })
+      .catch((error) => {
+        console.error("Closed-day cashier totals unavailable:", error);
+        if (active) setClosedDaySummaryUnavailable(true);
+      });
+
+    return () => { active = false; };
+  }, [activeBusinessDate, dayClosed]);
+
+  const summaryMatchesBusinessDate =
+    String(todaySummary?.summary_date || "").slice(0, 10) === activeBusinessDate;
+  const summaryForBusinessDate = summaryMatchesBusinessDate ? todaySummary : null;
+  const closedSummaryMatchesBusinessDate =
+    dayClosed && String(closedDaySummary?.closing_date || "").slice(0, 10) === activeBusinessDate;
+  const closedCardValues = getCashierClosingCardValues(closedSummaryMatchesBusinessDate ? closedDaySummary : null);
+  const cashRevenue = Number(summaryForBusinessDate?.total_cash ?? 0);
+  const cardRevenue = Number(summaryForBusinessDate?.total_card ?? 0);
+  const momoMTN = Number(summaryForBusinessDate?.total_mtn ?? 0);
+  const momoAirtel = Number(summaryForBusinessDate?.total_airtel ?? 0);
   const grossRevenue = cashRevenue + cardRevenue + momoMTN + momoAirtel;
-  const creditSettledToday = Number(todaySummary?.credit_settlements_today ?? 0);
+  const creditSettledToday = Number(
+    summaryForBusinessDate?.credit_settlements_today ??
+    summaryForBusinessDate?.total_settled_credits ??
+    0
+  );
 
   const totalMobileMoney = momoMTN + momoAirtel;
   const netCashAfterPetty = cashRevenue - pettyCashOutTotal;
   const cashOnCounter = cashCounterFromSummary ?? netCashAfterPetty;
   const bankCardAvailableBalance = bankCardBalanceFromSummary
-    ?? Number(todaySummary?.bank_card_available_balance ?? 0);
+    ?? Number(summaryForBusinessDate?.bank_card_available_balance ?? 0);
+  const displayedCashRevenue = closedSummaryMatchesBusinessDate
+    ? closedCardValues.cashRevenue
+    : cashRevenue;
+  const displayedCardRevenue = closedSummaryMatchesBusinessDate
+    ? closedCardValues.cardRevenue
+    : cardRevenue;
+  const displayedMtnRevenue = closedSummaryMatchesBusinessDate
+    ? closedCardValues.mtnRevenue
+    : momoMTN;
+  const displayedAirtelRevenue = closedSummaryMatchesBusinessDate
+    ? closedCardValues.airtelRevenue
+    : momoAirtel;
+  const displayedGrossRevenue = displayedCashRevenue
+    + displayedCardRevenue
+    + displayedMtnRevenue
+    + displayedAirtelRevenue;
+  const displayedCashOnCounter = closedSummaryMatchesBusinessDate
+    ? closedCardValues.cashOnCounter
+    : cashOnCounter;
 
   useEffect(() => {
     onCashCounterChange?.(cashCounterFromSummary === null ? null : (dayClosed ? 0 : cashOnCounter));
@@ -1330,9 +1392,14 @@ export default function CashierDashboard({ onCashCounterChange }) {
               <div className="flex items-center justify-center gap-2">
                 <CheckCircle2 size={18} className="text-emerald-500" />
                 <p className="text-[10px] font-black text-emerald-600 uppercase tracking-wider">
-                  Day Closed - All revenue totals have been reset. Credits persist for the month.
+                  Day Closed - Showing the recorded totals for this business date.
                 </p>
               </div>
+              {closedDaySummaryUnavailable && (
+                <p role="status" className="mt-2 text-[10px] font-bold text-amber-700">
+                  Archived totals could not be loaded; the cards show daily-summary values where available.
+                </p>
+              )}
               {dayClosureInfo && (
                 <p className="text-[8px] text-emerald-500/70 mt-1">
                   Closed by {dayClosureInfo.closed_by} at {dayClosureInfo.closed_at ? new Date(dayClosureInfo.closed_at).toLocaleTimeString() : new Date().toLocaleTimeString()}
@@ -1368,7 +1435,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 <StatCard
                   icon={<Banknote size={18} className="text-emerald-600" />}
                   label="Cash on Counter"
-                  value={dayClosed ? 0 : cashOnCounter}
+                  value={displayedCashOnCounter}
                   color="text-emerald-600"
                   note={pettyCashOutTotal > 0 ? `-${formatFullAmount(pettyCashOutTotal)} petty expenses` : null}
                   dateLabel={businessDateLabel}
@@ -1378,36 +1445,36 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   label="Bank / Card Balance"
                   value={bankCardAvailableBalance}
                   color="text-blue-600"
-                  note={`Card receipts today: ${formatFullAmount(cardRevenue)}`}
+                  note={`Card receipts for this date: ${formatFullAmount(displayedCardRevenue)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<Smartphone size={18} className="text-yellow-600" />}
                   label="MTN Money Collected"
-                  value={dayClosed ? 0 : momoMTN}
+                  value={displayedMtnRevenue}
                   color="text-yellow-600"
-                  note="Today's MTN receipts"
+                  note="MTN receipts for this date"
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<Smartphone size={18} className="text-rose-600" />}
                   label="Airtel Money Collected"
-                  value={dayClosed ? 0 : momoAirtel}
+                  value={displayedAirtelRevenue}
                   color="text-rose-600"
-                  note="Today's Airtel receipts"
+                  note="Airtel receipts for this date"
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<Wallet size={18} className="text-rose-600" />}
                   label="Petty Expenses"
-                  value={dayClosed ? 0 : pettyCashOutTotal}
+                  value={pettyCashOutTotal}
                   color="text-rose-600"
                   note="spent from petty"
                   dateLabel={businessDateLabel}
                 />
                 <GrossRevenueCard
-                  grossSales={dayClosed ? 0 : grossRevenue}
-                  creditSettledToday={dayClosed ? 0 : creditSettledToday}
+                  grossSales={displayedGrossRevenue}
+                  creditSettledToday={creditSettledToday}
                   dateLabel={businessDateLabel}
                 />
               </div>

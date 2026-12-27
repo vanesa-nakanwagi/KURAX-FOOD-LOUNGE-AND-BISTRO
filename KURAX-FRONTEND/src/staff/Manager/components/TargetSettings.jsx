@@ -166,6 +166,7 @@ export default function TargetSettings() {
     inventoryPurchaseBreakdown: {},
     cashBalance: 0,
     bankBalance: 0,
+    balanceSheetAssets: {},
     remaining: 7000000,
     percentage: 0,
     cash_on_counter: 0,
@@ -233,6 +234,7 @@ export default function TargetSettings() {
           inventoryPurchaseBreakdown: data.inventoryPurchaseBreakdown || {},
           cashBalance: Number(data.cashBalance) || 0,
           bankBalance: Number(data.bankBalance) || 0,
+          balanceSheetAssets: data.balanceSheetAssets || {},
           remaining: Number(data.remaining) || 0,
           percentage: data.percentage || 0,
           cash_on_counter: Number(data.cash_on_counter) || 0,
@@ -723,6 +725,7 @@ export default function TargetSettings() {
               expenses={chartProgress.expenses}
               cashBalance={chartProgress.cashBalance}
               bankBalance={chartProgress.bankBalance}
+              balanceSheetAssets={chartProgress.balanceSheetAssets}
               remaining={chartProgress.remaining}
               percentage={chartProgress.percentage}
               isDark={isDark}

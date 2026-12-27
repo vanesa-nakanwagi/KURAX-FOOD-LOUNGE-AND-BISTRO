@@ -24,6 +24,7 @@ export default function MonthlyFinancialBreakdown({
   inventoryPurchaseBreakdown = {},
   cashBalance = 0,
   bankBalance = 0,
+  balanceSheetAssets = {},
   remaining,
   percentage,
   isDark = false,
@@ -57,15 +58,32 @@ export default function MonthlyFinancialBreakdown({
   const normalizedOutstandingBalance = Number(balanceValue) || 0;
   const normalizedCashBalance = Number(cashBalance) || 0;
   const normalizedBankBalance = Number(bankBalance) || 0;
+  const assetSnapshot = balanceSheetAssets || {};
   if (hasOutstandingBalance) {
     collectionData.push({ name: "Outstanding Balance", value: normalizedOutstandingBalance });
   }
-  const cashData = [
-    { name: "Expenses", value: Number(expenses) || 0 },
-    { name: "Inventory Purchases", value: Number(inventoryPurchases) || 0 },
-    { name: "Cash Balance", value: Math.max(normalizedCashBalance, 0) },
-    { name: "Bank Balance", value: Math.max(normalizedBankBalance, 0) },
+  const assetBalances = {
+    cash: Number(assetSnapshot.cash ?? normalizedCashBalance) || 0,
+    bank: Number(assetSnapshot.bank ?? normalizedBankBalance) || 0,
+    mtn: Number(assetSnapshot.mtn) || 0,
+    airtel: Number(assetSnapshot.airtel) || 0,
+    receivables: Number(assetSnapshot.receivables ?? normalizedOutstandingBalance) || 0,
+    inventory: Number(assetSnapshot.inventory) || 0,
+    other: Number(assetSnapshot.otherCurrentAssets) || 0,
+  };
+  const totalCurrentAssets = assetSnapshot.totalCurrentAssets == null
+    ? Object.values(assetBalances).reduce((sum, value) => sum + value, 0)
+    : Number(assetSnapshot.totalCurrentAssets) || 0;
+  const assetData = [
+    { name: "Counter Cash", value: Math.max(assetBalances.cash, 0) },
+    { name: "Bank", value: Math.max(assetBalances.bank, 0) },
+    { name: "MTN Mobile Money", value: Math.max(assetBalances.mtn, 0) },
+    { name: "Airtel Money", value: Math.max(assetBalances.airtel, 0) },
+    { name: "Accounts Receivable", value: Math.max(assetBalances.receivables, 0) },
+    { name: "Inventory", value: Math.max(assetBalances.inventory, 0) },
+    { name: "Other Current Assets", value: Math.max(assetBalances.other, 0) },
   ];
+  const assetColors = ["#10b981", "#3b82f6", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4", "#a1a1aa"];
   const purchaseMethods = {
     cash: Number(inventoryPurchaseBreakdown.cash) || 0,
     mtn: Number(inventoryPurchaseBreakdown.mtn) || 0,
@@ -112,12 +130,17 @@ export default function MonthlyFinancialBreakdown({
     },
     { title: "Complimentary Items", items: [["Complimentary Paid", complimentaryPaid, "#06b6d4"], ["Complimentary Waived", complimentaryWaived, "#f97316"]] },
     {
-      title: "Expenses, Purchases & Balances",
+      title: "Current Assets (Balance Sheet)",
+      items: [
+        ["Total current assets", totalCurrentAssets, "#651b32"],
+        ...assetData.map((item, index) => [item.name, item.value, assetColors[index]]),
+      ],
+    },
+    {
+      title: "Period Expenses & Purchases",
       items: [
         ["Expenses", expenses, "#f43f5e"],
         ["Inventory Purchases", inventoryPurchases, "#06b6d4"],
-        ["Cash Balance", normalizedCashBalance, "#10b981"],
-        ["Bank Balance", normalizedBankBalance, "#3b82f6"],
       ],
     },
   ];
@@ -188,11 +211,8 @@ export default function MonthlyFinancialBreakdown({
                 <Cell fill="#8b5cf6" />
                 {hasOutstandingBalance && <Cell fill="#f59e0b" />}
               </Pie>
-              <Pie data={cashData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={49} outerRadius={72} startAngle={90} endAngle={-270} stroke="none" isAnimationActive={false}>
-                <Cell fill="#f43f5e" />
-                <Cell fill="#06b6d4" />
-                <Cell fill="#10b981" />
-                <Cell fill="#3b82f6" />
+              <Pie data={assetData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={49} outerRadius={72} startAngle={90} endAngle={-270} stroke="none" isAnimationActive={false}>
+                {assetData.map((item, index) => <Cell key={item.name} fill={assetColors[index]} />)}
               </Pie>
             </PieChart>
           </ResponsiveContainer>

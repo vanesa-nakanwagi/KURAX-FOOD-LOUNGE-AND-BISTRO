@@ -298,6 +298,7 @@ export default function ReconciliationOverview({
           inventoryPurchaseBreakdown={financialSummary.inventoryPurchaseBreakdown}
           cashBalance={financialSummary.cashBalance}
           bankBalance={financialSummary.bankBalance}
+          balanceSheetAssets={financialSummary.balanceSheetAssets}
           remaining={financialSummary.remaining}
           percentage={financialSummary.percentage}
           periodMode={chartPeriodMode}

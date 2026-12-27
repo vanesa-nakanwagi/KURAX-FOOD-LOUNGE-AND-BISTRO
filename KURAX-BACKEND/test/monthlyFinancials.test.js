@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateMonthlyFinancials, getDailyFinancials, getMonthlyFinancials } from '../helpers/monthlyFinancials.js';
-import { getMonthlyCashAndBankBalances } from '../helpers/pettyCash.js';
+import { getCashAndBankBalance, getMonthlyCashAndBankBalances } from '../helpers/pettyCash.js';
 
 test('daily financials scope sales, settlements, petty cash, and expenses to the selected date', async () => {
   const queries = [];
@@ -40,7 +40,15 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
         return { rows: [{ cash: '0', card: '0', mtn: '0', airtel: '0' }] };
       }
       if (sql.includes('FROM public.chart_of_accounts coa')) {
-        return { rows: [{ cash_balance: '10000', bank_balance: '15000' }] };
+        return { rows: [{
+          cash_balance: '10000',
+          bank_balance: '15000',
+          mtn_balance: '0',
+          airtel_balance: '0',
+          receivables_balance: '0',
+          inventory_balance: '0',
+          total_current_assets: '25000',
+        }] };
       }
       throw new Error('Unexpected daily financial query.');
     },
@@ -78,10 +86,13 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.equal(financials.cashAndBankBalance, 25000);
   assert.equal(financials.cashBalance, 10000);
   assert.equal(financials.bankBalance, 15000);
+  assert.equal(financials.balanceSheetAssets.totalCurrentAssets, 25000);
   const cashAndBankQuery = queries.find(({ sql }) => sql.includes('FROM public.chart_of_accounts coa'));
   assert.match(cashAndBankQuery.sql, /gl\.entry_date <= \$1::date/);
-  assert.match(cashAndBankQuery.sql, /je\.status = 'Posted'/);
-  assert.match(cashAndBankQuery.sql, /je\.reversal_of IS NULL/);
+  assert.match(cashAndBankQuery.sql, /main_entry\.system_type = 'MAIN'/);
+  assert.match(cashAndBankQuery.sql, /coa\.code = '1006'/);
+  assert.match(cashAndBankQuery.sql, /coa\.code = '1101'/);
+  assert.match(cashAndBankQuery.sql, /coa\.code = '1201'/);
   assert.equal(financials.complimentaryPaid, 7000);
   assert.equal(financials.complimentaryWaived, 3000);
   assert.equal(financials.creditBalance, 4000);
@@ -123,7 +134,15 @@ test('monthly sales include paid public orders and approved void audit values', 
         return { rows: [{ total: '5000', cash: '0', card: '0', mtn: '5000', airtel: '0', bank: '0', other: '0' }] };
       }
       if (sql.includes('FROM public.chart_of_accounts coa')) {
-        return { rows: [{ cash_balance: '10000', bank_balance: '15000' }] };
+        return { rows: [{
+          cash_balance: '10000',
+          bank_balance: '15000',
+          mtn_balance: '0',
+          airtel_balance: '0',
+          receivables_balance: '30000',
+          inventory_balance: '0',
+          total_current_assets: '55000',
+        }] };
       }
       if (sql.includes('AS total')) return { rows: [{ total: '0' }] };
       if (sql.includes('monthly_expenses')) return { rows: [] };
@@ -152,6 +171,16 @@ test('monthly sales include paid public orders and approved void audit values', 
   assert.equal(financials.cashAndBankBalance, 25000);
   assert.equal(financials.cashBalance, 10000);
   assert.equal(financials.bankBalance, 15000);
+  assert.deepEqual(financials.balanceSheetAssets, {
+    cash: 10000,
+    bank: 15000,
+    mtn: 0,
+    airtel: 0,
+    receivables: 30000,
+    inventory: 0,
+    otherCurrentAssets: 0,
+    totalCurrentAssets: 55000,
+  });
   assert.equal(financials.outstandingBalance, 30000);
   assert.equal(financials.creditBalance, 30000);
   assert.equal(financials.voidedSales, 15000);
@@ -198,11 +227,19 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
         return { rows: [{ credit_settlements: '0', cash: '0', card: '0', mtn: '0', airtel: '0', settlement_count: '0' }] };
       }
       if (sql.includes('FROM petty_cash')) return { rows: [{ total: '5000' }] };
+      if (sql.includes('FROM public.chart_of_accounts coa')) {
+        return { rows: [{
+          cash_balance: '10000',
+          bank_balance: '15000',
+          mtn_balance: '0',
+          airtel_balance: '0',
+          receivables_balance: '0',
+          inventory_balance: '0',
+          total_current_assets: '25000',
+        }] };
+      }
       if (sql.includes('AS total')) return { rows: [{ total: '0' }] };
       if (sql.includes('monthly_expenses')) return { rows: [] };
-      if (sql.includes('FROM public.chart_of_accounts coa')) {
-        return { rows: [{ cash_balance: '10000', bank_balance: '15000' }] };
-      }
       return { rows: [{ total: '0' }] };
     },
   };
@@ -252,6 +289,43 @@ test('monthly chart balance snapshots include only active posted cash and bank l
   assert.match(capturedQuery, /FILTER \(WHERE coa\.account_type = 'cash'\)/);
   assert.match(capturedQuery, /FILTER \(WHERE coa\.account_type IN \('bank', 'bank account'\)\)/);
   assert.deepEqual(balances, expectedRows);
+});
+
+test('daily current assets reconcile to their balance-sheet ledger balances', async () => {
+  let capturedQuery = '';
+  let capturedParams = [];
+  const balances = await getCashAndBankBalance({
+    async query(sql, params) {
+      capturedQuery = sql;
+      capturedParams = params;
+      return {
+        rows: [{
+          cash_balance: '715000',
+          bank_balance: '115000',
+          mtn_balance: '10000',
+          airtel_balance: '4000',
+          receivables_balance: '90000',
+          inventory_balance: '249940',
+          total_current_assets: '1183940',
+        }],
+      };
+    },
+  }, '2026-12-26');
+
+  assert.deepEqual(capturedParams, ['2026-12-26']);
+  assert.match(capturedQuery, /coa\.category = 'Asset'/);
+  assert.match(capturedQuery, /gl\.entry_date <= \$1::date/);
+  assert.equal(balances.total, 830000);
+  assert.deepEqual(balances.balanceSheetAssets, {
+    cash: 715000,
+    bank: 115000,
+    mtn: 10000,
+    airtel: 4000,
+    receivables: 90000,
+    inventory: 249940,
+    otherCurrentAssets: 0,
+    totalCurrentAssets: 1183940,
+  });
 });
 
 test('monthly financial totals use collected sales for cash, not gross sales', () => {

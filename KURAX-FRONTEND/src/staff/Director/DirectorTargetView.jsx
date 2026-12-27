@@ -181,6 +181,7 @@ export default function DirectorTargetView() {
             inventoryPurchaseBreakdown={chartSummary.inventoryPurchaseBreakdown}
             cashBalance={chartSummary.cashBalance}
             bankBalance={chartSummary.bankBalance}
+            balanceSheetAssets={chartSummary.balanceSheetAssets}
             remaining={Number(chartSummary.remaining) || 0}
             percentage={Number(chartSummary.percentage) || 0}
             isDark={dark}

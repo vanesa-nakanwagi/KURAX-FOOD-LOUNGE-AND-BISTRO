@@ -113,29 +113,66 @@ export async function getCashAndBankBalance(db, date) {
   const result = await db.query(
     `SELECT
        COALESCE(SUM(gl.debit - gl.credit) FILTER (
-         WHERE LOWER(BTRIM(coa.account_type)) = 'cash'
-           AND je.id IS NOT NULL
+         WHERE coa.category = 'Asset' AND LOWER(BTRIM(coa.account_type)) = 'cash'
        ), 0) AS cash_balance,
        COALESCE(SUM(gl.debit - gl.credit) FILTER (
-         WHERE LOWER(BTRIM(coa.account_type)) IN ('bank', 'bank account')
-           AND je.id IS NOT NULL
-       ), 0) AS bank_balance
+         WHERE coa.category = 'Asset' AND LOWER(BTRIM(coa.account_type)) IN ('bank', 'bank account')
+       ), 0) AS bank_balance,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE coa.category = 'Asset' AND coa.code = '1006'
+       ), 0) AS mtn_balance,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE coa.category = 'Asset' AND coa.code = '1007'
+       ), 0) AS airtel_balance,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE coa.category = 'Asset' AND coa.code = '1101'
+       ), 0) AS receivables_balance,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE coa.category = 'Asset' AND coa.code = '1201'
+       ), 0) AS inventory_balance,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE coa.category = 'Asset'
+           AND LOWER(BTRIM(COALESCE(coa.account_type, ''))) NOT LIKE '%fixed%'
+           AND LOWER(BTRIM(COALESCE(coa.account_type, ''))) NOT LIKE '%non-current%'
+           AND LOWER(BTRIM(COALESCE(coa.account_type, ''))) NOT LIKE '%noncurrent%'
+           AND LOWER(BTRIM(COALESCE(coa.account_type, ''))) NOT LIKE '%long-term%'
+           AND LOWER(BTRIM(COALESCE(coa.account_type, ''))) NOT LIKE '%long term%'
+       ), 0) AS total_current_assets
      FROM public.chart_of_accounts coa
      LEFT JOIN public.general_ledger gl
        ON gl.account_code = coa.code
        AND gl.entry_date <= $1::date
-     LEFT JOIN public.journal_entries je
-       ON je.id = gl.journal_entry_id
-       AND je.system_type = 'MAIN'
-       AND je.status = 'Posted'
-       AND je.reversal_of IS NULL
-     WHERE coa.is_active = true
-       AND LOWER(BTRIM(coa.account_type)) IN ('cash', 'bank', 'bank account')`,
+       AND gl.account_code <> '4004'
+       AND EXISTS (
+         SELECT 1 FROM public.journal_entries main_entry
+         WHERE main_entry.id = gl.journal_entry_id AND main_entry.system_type = 'MAIN'
+       )
+     WHERE coa.category = 'Asset'`,
     [date]
   );
   const cash = Number(result.rows[0]?.cash_balance) || 0;
   const bank = Number(result.rows[0]?.bank_balance) || 0;
-  return { cash, bank, total: cash + bank };
+  const mtn = Number(result.rows[0]?.mtn_balance) || 0;
+  const airtel = Number(result.rows[0]?.airtel_balance) || 0;
+  const receivables = Number(result.rows[0]?.receivables_balance) || 0;
+  const inventory = Number(result.rows[0]?.inventory_balance) || 0;
+  const totalCurrentAssets = Number(result.rows[0]?.total_current_assets) || 0;
+  const otherCurrentAssets = totalCurrentAssets - cash - bank - mtn - airtel - receivables - inventory;
+  return {
+    cash,
+    bank,
+    total: cash + bank,
+    balanceSheetAssets: {
+      cash,
+      bank,
+      mtn,
+      airtel,
+      receivables,
+      inventory,
+      otherCurrentAssets,
+      totalCurrentAssets,
+    },
+  };
 }
 
 export async function getMonthlyCashAndBankBalances(db, month) {
