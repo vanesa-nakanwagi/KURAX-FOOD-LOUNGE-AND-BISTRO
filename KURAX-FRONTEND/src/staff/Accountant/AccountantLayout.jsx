@@ -231,6 +231,7 @@ export default function AccountantLayout() {
 
   // ── Credits ───────────────────────────────────────────────────────────────
   const [creditsLedger, setCreditsLedger] = useState([]);
+  const [receivablesLedger, setReceivablesLedger] = useState([]);
   const [creditsLoading, setCreditsLoading] = useState(false);
   const [creditFilter, setCreditFilter] = useState("all");
 
@@ -626,6 +627,7 @@ export default function AccountantLayout() {
         const res = await fetch(`${API_URL}/api/credits`);
         if (res.ok) {
           const rows = await res.json();
+          setReceivablesLedger(rows);
           const currentBusinessMonth = (systemBusinessDate || kampalaDate()).slice(0, 7);
           const currentMonthCredits = rows.filter(credit => {
             const creditMonth = credit.business_date
@@ -1053,6 +1055,7 @@ export default function AccountantLayout() {
               varTotal={varTotal}
               hasPhysicalCount={hasPhysicalCount}
               creditsLedger={creditsLedger}
+              receivablesLedger={receivablesLedger}
               creditsLoading={creditsLoading}
               voidRequests={voidRequests}
               voidRequestsLoading={voidRequestsLoading}

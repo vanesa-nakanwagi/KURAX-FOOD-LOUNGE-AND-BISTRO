@@ -26,7 +26,7 @@ function getMonthRange(businessDate) {
   };
 }
 
-export default function DiscountAuditReport() {
+export default function DiscountAuditReport({ showSummaryCards = true }) {
   const { businessDate } = useData();
   const activeBusinessDate = businessDate || new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date());
   const defaultRangeRef = useRef(getMonthRange(activeBusinessDate));
@@ -87,20 +87,22 @@ export default function DiscountAuditReport() {
       {loading && <p className="text-sm text-gray-500">Loading audit…</p>}
       {report && (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            {[
-              ["Gross sales", summary.gross_sales],
-              ["Menu promotions", summary.menu_discounts],
-              ["Special bill discounts", summary.special_bill_discounts],
-              ["Approved voids", summary.approved_voids],
-              ["Net sales", summary.net_sales],
-            ].map(([label, amount]) => (
-              <div key={label} className="rounded-xl border border-gray-200 bg-white p-4">
-                <p className="text-[9px] font-black uppercase tracking-wider text-gray-500">{label}</p>
-                <p className="mt-1 text-lg font-black text-gray-900">{formatUGX(amount)}</p>
-              </div>
-            ))}
-          </div>
+          {showSummaryCards && (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+              {[
+                ["Gross sales", summary.gross_sales],
+                ["Menu promotions", summary.menu_discounts],
+                ["Special bill discounts", summary.special_bill_discounts],
+                ["Approved voids", summary.approved_voids],
+                ["Net sales", summary.net_sales],
+              ].map(([label, amount]) => (
+                <div key={label} className="rounded-xl border border-gray-200 bg-white p-4">
+                  <p className="text-[9px] font-black uppercase tracking-wider text-gray-500">{label}</p>
+                  <p className="mt-1 text-lg font-black text-gray-900">{formatUGX(amount)}</p>
+                </div>
+              ))}
+            </div>
+          )}
           <p className="text-xs text-gray-500">{summary.cogs_and_profit_source}</p>
           <AuditTable
             title="Cashier special bill discounts"

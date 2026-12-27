@@ -37,6 +37,13 @@ function creditBalance(credit) {
   return Math.max(0, Number(credit?.balance ?? (Number(credit?.amount || 0) - Number(credit?.amount_paid || 0))) || 0);
 }
 
+function creditBusinessDate(credit) {
+  if (credit?.business_date) return String(credit.business_date).slice(0, 10);
+  if (!credit?.created_at) return "";
+  const createdAt = new Date(credit.created_at);
+  return Number.isNaN(createdAt.getTime()) ? "" : kampalaDate(createdAt);
+}
+
 function dueState(credit) {
   if (!credit?.pay_by || !isApprovedCredit(credit) || creditBalance(credit) <= 0) return "none";
   const due = String(credit.pay_by).slice(0, 10);
@@ -108,6 +115,7 @@ export default function ReconciliationOverview({
   varTotal,
   hasPhysicalCount,
   creditsLedger,
+  receivablesLedger = creditsLedger,
   creditsLoading,
   voidRequests,
   voidRequestsLoading,
@@ -123,6 +131,9 @@ export default function ReconciliationOverview({
 }) {
   const [methodFilter, setMethodFilter] = useState("All methods");
   const [statusFilter, setStatusFilter] = useState("All statuses");
+  const [receivablesPeriodMode, setReceivablesPeriodMode] = useState("month");
+  const [selectedReceivablesMonth, setSelectedReceivablesMonth] = useState(() => TODAY.slice(0, 7));
+  const [selectedReceivablesDay, setSelectedReceivablesDay] = useState(TODAY);
   const [financialSummary, setFinancialSummary] = useState(null);
   const [financialSummaryLoading, setFinancialSummaryLoading] = useState(false);
   const [financialSummaryError, setFinancialSummaryError] = useState("");
@@ -177,20 +188,29 @@ export default function ReconciliationOverview({
   }, [chartPeriodMode, selectedDay, selectedMonth]);
 
   const physicalAvailable = hasPhysicalCount && !dayClosed;
+  const periodCredits = useMemo(() => {
+    const rows = Array.isArray(receivablesLedger) ? receivablesLedger : [];
+    return rows.filter(credit => {
+      const creditDate = creditBusinessDate(credit);
+      return receivablesPeriodMode === "day"
+        ? creditDate === selectedReceivablesDay
+        : creditDate.slice(0, 7) === selectedReceivablesMonth;
+    });
+  }, [receivablesLedger, receivablesPeriodMode, selectedReceivablesDay, selectedReceivablesMonth]);
   const creditRows = useMemo(() => {
-    const rows = Array.isArray(creditsLedger) ? creditsLedger : [];
-    return rows.filter(row => {
+    return periodCredits.filter(row => {
       const methodMatch = methodFilter === "All methods" || methodFilter === "Credit";
       const statusMatch = statusFilter === "All statuses" || statusLabel(row.status) === statusFilter;
       return methodMatch && statusMatch;
     });
-  }, [creditsLedger, methodFilter, statusFilter]);
+  }, [periodCredits, methodFilter, statusFilter]);
 
-  const approvedCredits = (creditsLedger || []).filter(isApprovedCredit).filter(credit => creditBalance(credit) > 0 || Number(credit.amount_paid || 0) > 0);
-  const pendingManager = (creditsLedger || []).filter(credit => ["pendingmanager", "pendingmanagerapproval"].includes(String(credit.status || "").toLowerCase()));
-  const pendingCashier = (creditsLedger || []).filter(credit => String(credit.status || "").toLowerCase() === "pendingcashier");
-  const settledCredits = (creditsLedger || []).filter(credit => ["fullysettled", "settled"].includes(String(credit.status || "").toLowerCase()));
-  const partiallyPaidCredits = (creditsLedger || []).filter(credit => String(credit.status || "").toLowerCase() === "partiallysettled");
+  const approvedCredits = periodCredits.filter(isApprovedCredit).filter(credit => creditBalance(credit) > 0 || Number(credit.amount_paid || 0) > 0);
+  const dashboardCredits = Array.isArray(creditsLedger) ? creditsLedger : [];
+  const pendingManager = dashboardCredits.filter(credit => ["pendingmanager", "pendingmanagerapproval"].includes(String(credit.status || "").toLowerCase()));
+  const pendingCashier = dashboardCredits.filter(credit => String(credit.status || "").toLowerCase() === "pendingcashier");
+  const settledCredits = periodCredits.filter(credit => ["fullysettled", "settled"].includes(String(credit.status || "").toLowerCase()));
+  const partiallyPaidCredits = periodCredits.filter(credit => String(credit.status || "").toLowerCase() === "partiallysettled");
   const outstandingCredits = approvedCredits.reduce((sum, credit) => sum + creditBalance(credit), 0);
   const totalPartiallyPaid = partiallyPaidCredits.reduce((sum, credit) => sum + Number(credit.amount_paid || 0), 0);
   const totalSettled = settledCredits.reduce((sum, credit) => sum + Number(credit.amount_paid || credit.amount || 0), 0);
@@ -333,7 +353,45 @@ export default function ReconciliationOverview({
 
       <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
         <Panel className="p-5 sm:p-6 xl:col-span-3">
-          <SectionHeader eyebrow="Receivables" title="Credit risk" detail="Approved credit is outstanding receivable. Settlements are collected cash, not new sales." action={<button onClick={() => setActiveSection("CREDITS")} className="inline-flex items-center gap-1 text-[9px] font-black uppercase text-yellow-700 hover:text-yellow-800">Open ledger <ArrowRight size={12} /></button>} />
+          <SectionHeader eyebrow="Receivables" title="Credit risk" detail="Credits issued in the selected period; balances and statuses are current." action={<button onClick={() => setActiveSection("CREDITS")} className="inline-flex items-center gap-1 text-[9px] font-black uppercase text-yellow-700 hover:text-yellow-800">Open ledger <ArrowRight size={12} /></button>} />
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            <div className="flex rounded-lg border border-gray-200 p-0.5" role="group" aria-label="Receivables period">
+              {["month", "day"].map(mode => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setReceivablesPeriodMode(mode)}
+                  aria-pressed={receivablesPeriodMode === mode}
+                  className={`rounded-md px-2.5 py-1.5 text-[9px] font-black uppercase tracking-wide ${
+                    receivablesPeriodMode === mode ? "bg-yellow-500 text-black" : "text-gray-600 hover:bg-gray-100"
+                  }`}
+                >
+                  {mode === "month" ? "Month" : "Day"}
+                </button>
+              ))}
+            </div>
+            {receivablesPeriodMode === "month" ? (
+              <input
+                type="month"
+                value={selectedReceivablesMonth}
+                onChange={event => {
+                  if (event.target.value) setSelectedReceivablesMonth(event.target.value);
+                }}
+                aria-label="Select receivables month"
+                className="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-gray-700"
+              />
+            ) : (
+              <input
+                type="date"
+                value={selectedReceivablesDay}
+                onChange={event => {
+                  if (event.target.value) setSelectedReceivablesDay(event.target.value);
+                }}
+                aria-label="Select receivables day"
+                className="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-gray-700"
+              />
+            )}
+          </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
             {[
               ["Total outstanding", outstandingCredits, "text-purple-700"],
@@ -343,7 +401,7 @@ export default function ReconciliationOverview({
             ].map(([label, value, color]) => (
               <div key={label} className="bg-gray-50 border border-gray-100 rounded-xl p-3">
                 <p className="text-[8px] font-black uppercase text-gray-500 tracking-wider">{label}</p>
-                <p className={`text-base font-black mt-1 ${color}`}>{amount(value, creditsLedger != null)}</p>
+                <p className={`text-base font-black mt-1 ${color}`}>{amount(value, receivablesLedger != null)}</p>
               </div>
             ))}
           </div>
@@ -351,7 +409,7 @@ export default function ReconciliationOverview({
             <select value={methodFilter} onChange={event => setMethodFilter(event.target.value)} className="border border-gray-200 rounded-lg px-2.5 py-2 text-[9px] font-bold text-gray-700 bg-white"><option>All methods</option><option>Credit</option></select>
             <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)} className="border border-gray-200 rounded-lg px-2.5 py-2 text-[9px] font-bold text-gray-700 bg-white"><option>All statuses</option><option>Pending manager</option><option>Pending cashier</option><option>Approved</option><option>Partially settled</option><option>Settled</option></select>
           </div>
-          <div className="overflow-x-auto"><table className="w-full min-w-[590px] text-left"><thead><tr className="border-y border-gray-100 text-[8px] uppercase tracking-widest text-gray-400"><th className="py-3 pr-3">Client / owner</th><th className="py-3 pr-3">Due</th><th className="py-3 pr-3">Balance</th><th className="py-3">Status</th></tr></thead><tbody>{creditsLoading ? <tr><td colSpan="4" className="py-8 text-center text-xs text-gray-400"><Loader2 size={15} className="inline animate-spin mr-2" />Loading credits</td></tr> : creditRows.length ? creditRows.sort((a, b) => creditBalance(b) - creditBalance(a)).slice(0, 6).map(credit => <tr key={credit.id} className="border-b border-gray-50 last:border-0 text-xs"><td className="py-3 pr-3"><p className="font-black text-gray-800">{credit.client_name || "Not available"}</p><p className="text-[9px] text-gray-500">{credit.waiter_name || credit.forwarded_by || "Owner not available"}</p></td><td className="py-3 pr-3 text-gray-600">{credit.pay_by ? String(credit.pay_by).slice(0, 10) : "Not available"}</td><td className="py-3 pr-3 font-black text-gray-800">{amount(creditBalance(credit))}</td><td className="py-3"><span className="px-2 py-1 rounded-lg bg-gray-100 text-gray-600 text-[8px] font-black uppercase">{statusLabel(credit.status)}</span></td></tr>) : <tr><td colSpan="4" className="py-8 text-center text-xs text-gray-400">{creditsLedger == null ? "Data source error." : "No credit records"}</td></tr>}</tbody></table></div>
+          <div className="max-h-96 overflow-auto"><table className="w-full min-w-[590px] text-left"><thead className="sticky top-0 bg-white"><tr className="border-y border-gray-100 text-[8px] uppercase tracking-widest text-gray-400"><th className="py-3 pr-3">Client / owner</th><th className="py-3 pr-3">Due</th><th className="py-3 pr-3">Balance</th><th className="py-3">Status</th></tr></thead><tbody>{creditsLoading ? <tr><td colSpan="4" className="py-8 text-center text-xs text-gray-400"><Loader2 size={15} className="inline animate-spin mr-2" />Loading credits</td></tr> : creditRows.length ? creditRows.sort((a, b) => creditBalance(b) - creditBalance(a)).map(credit => <tr key={credit.id} className="border-b border-gray-50 last:border-0 text-xs"><td className="py-3 pr-3"><p className="font-black text-gray-800">{credit.client_name || "Not available"}</p><p className="text-[9px] text-gray-500">{credit.waiter_name || credit.forwarded_by || "Owner not available"}</p></td><td className="py-3 pr-3 text-gray-600">{credit.pay_by ? String(credit.pay_by).slice(0, 10) : "Not available"}</td><td className="py-3 pr-3 font-black text-gray-800">{amount(creditBalance(credit))}</td><td className="py-3"><span className="px-2 py-1 rounded-lg bg-gray-100 text-gray-600 text-[8px] font-black uppercase">{statusLabel(credit.status)}</span></td></tr>) : <tr><td colSpan="4" className="py-8 text-center text-xs text-gray-400">{receivablesLedger == null ? "Data source error." : "No credit records for this period."}</td></tr>}</tbody></table></div>
         </Panel>
 
         <Panel className="p-5 sm:p-6 xl:col-span-2">
