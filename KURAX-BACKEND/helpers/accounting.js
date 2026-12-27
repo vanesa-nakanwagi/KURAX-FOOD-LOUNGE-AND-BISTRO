@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import pool from '../db.js';
 import { toSearchPattern } from './pagination.js';
 import { getOrderItemPayableAmount } from './complimentaryItems.js';
-import { orderItemGrossAmountSql, orderItemPayableAmountSql } from './orderItemSalesAmounts.js';
+import {
+  orderItemCollectedAmountSql,
+  orderItemGrossAmountSql,
+  orderItemPayableAmountSql,
+  orderItemSalesRecognizedSql,
+} from './orderItemSalesAmounts.js';
 
 export const DEFAULT_ACCOUNTS = [
   { code: '1001', name: 'Counter Cash', category: 'Asset', account_type: 'Cash', normal_balance: 'Debit', description: 'Cash on hand' },
@@ -1502,6 +1507,25 @@ export async function getTrialBalance(startDate, endDate, startTime = null, endT
 }
 
 export async function getIncomeStatement(startDate, endDate, startTime = null, endTime = null) {
+  const recognizedItem = orderItemSalesRecognizedSql('item');
+  const collectedAmount = orderItemCollectedAmountSql('item');
+  const payableAmount = orderItemPayableAmountSql('item');
+  const recognizedAmount = `CASE
+    WHEN approved_credit.id IS NOT NULL
+      OR COALESCE(item->>'creditApproved', 'false') = 'true'
+      OR COALESCE(item->>'_approvedCreditSale', 'false') = 'true'
+      OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true
+        AND COALESCE(item->>'creditRequested', 'false') <> 'true'
+        AND COALESCE(item->>'creditApproved', 'false') <> 'true'
+        AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%')
+    THEN ${payableAmount}
+    ELSE ${collectedAmount}
+  END`;
+  const recognizedGrossAmount = `CASE
+    WHEN ${payableAmount} > 0
+    THEN ${orderItemGrossAmountSql('item')} * (${recognizedAmount} / ${payableAmount})
+    ELSE ${orderItemGrossAmountSql('item')}
+  END`;
   const [result, salesResult, refundsResult] = await Promise.all([pool.query(
     `SELECT
        coa.code,
@@ -1524,14 +1548,16 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     `SELECT
        item->>'station' AS station,
        item->>'category' AS category,
-       ${orderItemPayableAmountSql('item')} AS amount,
-       ${orderItemGrossAmountSql('item')} AS gross_amount,
+       ${recognizedAmount} AS amount,
+       ${recognizedGrossAmount} AS gross_amount,
        CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
                   OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-         THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) END AS menu_discount_amount,
+         THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0)
+           * CASE WHEN ${payableAmount} > 0 THEN (${recognizedAmount} / ${payableAmount}) ELSE 1 END END AS menu_discount_amount,
        CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
                   OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-         THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) END AS special_discount_amount
+         THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0)
+           * CASE WHEN ${payableAmount} > 0 THEN (${recognizedAmount} / ${payableAmount}) ELSE 1 END END AS special_discount_amount
      FROM public.orders o
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)
      LEFT JOIN LATERAL (
@@ -1565,14 +1591,16 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
          OR (
            approved_credit.id IS NULL
            AND (
-             COALESCE(item->>'_rowPaid', 'false') = 'true'
-             OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true)
+             ${recognizedItem}
+             OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true
+               AND COALESCE(item->>'creditRequested', 'false') <> 'true'
+               AND COALESCE(item->>'creditApproved', 'false') <> 'true'
+               AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%')
            )
            AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%'
-           AND COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at) IS NOT NULL
-           AND (COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at) AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
-           AND ($3::time IS NULL OR (COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at) AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
-           AND ($4::time IS NULL OR (COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at) AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
+           AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date) BETWEEN $1::date AND $2::date
+           AND ($3::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
+           AND ($4::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
          )
        )
      ORDER BY o.id`,

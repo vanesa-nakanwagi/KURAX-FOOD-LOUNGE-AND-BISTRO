@@ -121,6 +121,9 @@ test('income statement excludes source orders that have cashier payment copies',
   assert.match(salesQuery, /payment_copy\.original_order_ids @> jsonb_build_array\(o\.id\)/);
   assert.match(salesQuery, /item->'drink_serving'->>'unit_selling_price'/);
   assert.match(salesQuery, /LEAST\(/);
+  assert.match(salesQuery, /recognized_unit\.value->>'paid'/);
+  assert.match(salesQuery, /item->>'partial_amount_paid'/);
+  assert.match(salesQuery, /o\.business_date/);
   assert.match(refundsQuery, /item->'drink_serving'->>'unit_selling_price'/);
   assert.equal(report.grossSales, 35000);
   assert.equal(report.totalRevenue, 35000);
