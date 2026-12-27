@@ -451,7 +451,11 @@ export default function DirectorDashboard() {
             {activeTab === "DISCOUNTS" && (
               <div className="space-y-8">
                 <SpecialDiscountSettings />
-                <DiscountAuditReport showSummaryCards={false} />
+                <DiscountAuditReport
+                  showSummaryCards={false}
+                  showRangeControls={false}
+                  showDescription={false}
+                />
               </div>
             )}
             {activeTab === "AUDIT_TRAIL" && <AccountingAuditTrail />}

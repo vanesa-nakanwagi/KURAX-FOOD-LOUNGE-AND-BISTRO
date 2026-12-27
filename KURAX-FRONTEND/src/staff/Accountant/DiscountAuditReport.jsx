@@ -26,7 +26,11 @@ function getMonthRange(businessDate) {
   };
 }
 
-export default function DiscountAuditReport({ showSummaryCards = true }) {
+export default function DiscountAuditReport({
+  showSummaryCards = true,
+  showRangeControls = true,
+  showDescription = true,
+}) {
   const { businessDate } = useData();
   const activeBusinessDate = businessDate || new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date());
   const defaultRangeRef = useRef(getMonthRange(activeBusinessDate));
@@ -76,12 +80,16 @@ export default function DiscountAuditReport({ showSummaryCards = true }) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 className="text-xl font-black uppercase text-gray-900">Discount and void audit</h2>
-          <p className="mt-1 text-xs text-gray-500">Gross sales, each discount category and approved voids are recorded separately.</p>
+          {showDescription && (
+            <p className="mt-1 text-xs text-gray-500">Gross sales, each discount category and approved voids are recorded separately.</p>
+          )}
         </div>
-        <div className="flex gap-2">
-          <label className="text-[9px] font-bold uppercase text-gray-500">From<input type="date" value={range.start} onChange={(event) => setRange((old) => ({ ...old, start: event.target.value }))} className="mt-1 block rounded-lg border p-2 text-sm text-gray-900" /></label>
-          <label className="text-[9px] font-bold uppercase text-gray-500">To<input type="date" value={range.end} onChange={(event) => setRange((old) => ({ ...old, end: event.target.value }))} className="mt-1 block rounded-lg border p-2 text-sm text-gray-900" /></label>
-        </div>
+        {showRangeControls && (
+          <div className="flex gap-2">
+            <label className="text-[9px] font-bold uppercase text-gray-500">From<input type="date" value={range.start} onChange={(event) => setRange((old) => ({ ...old, start: event.target.value }))} className="mt-1 block rounded-lg border p-2 text-sm text-gray-900" /></label>
+            <label className="text-[9px] font-bold uppercase text-gray-500">To<input type="date" value={range.end} onChange={(event) => setRange((old) => ({ ...old, end: event.target.value }))} className="mt-1 block rounded-lg border p-2 text-sm text-gray-900" /></label>
+          </div>
+        )}
       </div>
       {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       {loading && <p className="text-sm text-gray-500">Loading audit…</p>}
