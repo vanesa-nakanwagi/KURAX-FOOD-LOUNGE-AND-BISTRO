@@ -89,6 +89,7 @@ test('income statement keeps paid sales and approved credit sales in their depar
 
 test('income statement excludes source orders that have cashier payment copies', async (t) => {
   const queries = [];
+  let departmentSummaryIndex = 0;
   t.mock.method(pool, 'query', async (sql) => {
     queries.push(sql);
     if (sql.includes('FROM public.chart_of_accounts coa')) {
@@ -98,6 +99,14 @@ test('income statement excludes source orders that have cashier payment copies',
           { code: '5010', name: 'Cost of Goods Sold', category: 'Expense', credit_total: '0', debit_total: '0' },
         ],
       };
+    }
+    if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
+      const summaries = [
+        { total_sales: '35000', payable_amount: '35000' },
+        {},
+        {},
+      ];
+      return { rows: [summaries[departmentSummaryIndex++] || {}] };
     }
     if (sql.includes('FROM public.orders o')) {
       return {
@@ -137,6 +146,7 @@ test('income statement excludes fully waived items and reports voids separately'
   const queries = [];
   let salesRows = [];
   let refundRows = [];
+  let departmentSummaryIndex = 0;
   t.mock.method(pool, 'query', async (sql) => {
     queries.push(sql);
     if (sql.includes('FROM public.chart_of_accounts coa')) {
@@ -145,6 +155,13 @@ test('income statement excludes fully waived items and reports voids separately'
           { code: '4001', name: 'Food Sales', category: 'Revenue', credit_total: '0', debit_total: '0' },
         ],
       };
+    }
+    if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
+      const current = salesRows[0] || {};
+      const summary = departmentSummaryIndex++ % 3 === 0
+        ? { total_sales: current.gross_amount || '0', payable_amount: current.amount || '0' }
+        : {};
+      return { rows: [summary] };
     }
     if (sql.includes('FROM public.orders o')) return { rows: salesRows };
     if (sql.includes('FROM public.void_requests vr')) return { rows: refundRows };
@@ -174,6 +191,7 @@ test('income statement excludes fully waived items and reports voids separately'
 });
 
 test('income statement produces 165000 gross sales and 160000 net sales for the December scenario', async (t) => {
+  let departmentSummaryIndex = 0;
   t.mock.method(pool, 'query', async (sql) => {
     if (sql.includes('FROM public.chart_of_accounts coa')) {
       return {
@@ -183,6 +201,14 @@ test('income statement produces 165000 gross sales and 160000 net sales for the 
           { code: '4003', name: 'Barista Sales', category: 'Revenue', credit_total: '0', debit_total: '0' },
         ],
       };
+    }
+    if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
+      const summaries = [
+        { total_sales: '60000', payable_amount: '55000' },
+        { total_sales: '90000', payable_amount: '90000' },
+        { total_sales: '15000', payable_amount: '15000' },
+      ];
+      return { rows: [summaries[departmentSummaryIndex++] || {}] };
     }
     if (sql.includes('FROM public.orders o')) {
       return {

@@ -26,7 +26,7 @@ import { ensureTicketWork } from './productionRoutes.js';
 
 const router = express.Router();
 const MANAGEMENT_ROLES = ['DIRECTOR', 'MANAGER', 'ACCOUNTANT'];
-const DEPARTMENTS = {
+export const DEPARTMENTS = {
   kitchen: { label: 'Kitchen', station: 'KITCHEN', hodRole: 'KITCHEN_HOD', staffRole: 'CHEF', table: 'kitchen_tickets', assignments: 'chef_assignments', paidItemFilter: "LOWER(COALESCE(item->>'station','kitchen')) NOT IN ('barman','bar','barista','shisha')" },
   bar: { label: 'Bar', station: 'BARMAN', hodRole: 'BAR_HOD', staffRole: 'BARMAN', table: 'barman_tickets', assignments: 'barman_assignments', paidItemFilter: "LOWER(COALESCE(item->>'station','')) IN ('barman','bar')" },
   barista: { label: 'Barista', station: 'BARISTA', hodRole: 'BARISTA_HOD', staffRole: 'BARISTA', table: 'barista_tickets', assignments: 'barista_assignments', paidItemFilter: "LOWER(COALESCE(item->>'station',''))='barista'" },
@@ -139,7 +139,7 @@ function departmentOrderItemsSource(department) {
   };
 }
 
-async function departmentOrderSalesSummary(department, from, to) {
+export async function departmentOrderSalesSummary(department, from, to) {
   const source = departmentOrderItemsSource(department);
   const grossAmount = orderItemGrossAmountSql(source.item);
   const payableAmount = orderItemPayableAmountSql(source.item);
@@ -157,7 +157,7 @@ async function departmentOrderSalesSummary(department, from, to) {
      ${source.fromWhere}`,
     [from, to]
   );
-  return result.rows[0];
+  return result.rows[0] || {};
 }
 
 async function menuItemReport(department, from, to) {

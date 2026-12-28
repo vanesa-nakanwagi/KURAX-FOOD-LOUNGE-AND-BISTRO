@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import pool from '../db.js';
 import { toSearchPattern } from './pagination.js';
 import { getOrderItemPayableAmount } from './complimentaryItems.js';
+import { DEPARTMENTS, departmentOrderSalesSummary } from '../routes/departmentRoutes.js';
 import {
   orderItemGrossAmountSql,
   orderItemNetSalesAmountSql,
@@ -1509,7 +1510,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   const recognizedItem = orderItemSalesRecognizedSql('item');
   const grossSalesAmount = orderItemGrossAmountSql('item');
   const netSalesAmount = orderItemNetSalesAmountSql('item');
-  const [result, salesResult, refundsResult] = await Promise.all([pool.query(
+  const [result, salesResult, refundsResult, kitchenSales, barSales, baristaSales] = await Promise.all([pool.query(
     `SELECT
        coa.code,
        coa.name,
@@ -1622,11 +1623,27 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
        AND ($3::time IS NULL OR (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
        AND ($4::time IS NULL OR (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::time <= $4::time)`,
     [startDate, endDate, startTime, endTime]
-  )]);
+  ), departmentOrderSalesSummary(DEPARTMENTS.kitchen, startDate, endDate),
+    departmentOrderSalesSummary(DEPARTMENTS.bar, startDate, endDate),
+    departmentOrderSalesSummary(DEPARTMENTS.barista, startDate, endDate)]);
 
-  const revenueTotals = aggregateIncomeStatementRevenue(salesResult.rows);
-  const grossSales = salesResult.rows.reduce((sum, row) => sum + Number(row.gross_amount ?? row.amount ?? 0), 0);
-  const totalDiscounts = salesResult.rows.reduce((sum, row) => sum + Math.max(0, Number(row.gross_amount ?? row.amount ?? 0) - Number(row.amount || 0)), 0);
+  const departmentSales = {
+    '4001': kitchenSales,
+    '4002': barSales,
+    '4003': baristaSales,
+  };
+  const revenueTotals = Object.fromEntries(
+    Object.entries(departmentSales).map(([code, summary]) => [code, Number(summary.payable_amount || 0)])
+  );
+  const otherSalesRows = salesResult.rows.filter((row) =>
+    resolveIncomeStatementRevenueCode(row.station, row.category) === '4005'
+  );
+  const otherRevenueTotals = aggregateIncomeStatementRevenue(otherSalesRows);
+  Object.assign(revenueTotals, otherRevenueTotals);
+  const grossSales = Object.values(departmentSales)
+    .reduce((sum, summary) => sum + Number(summary.total_sales || 0), 0)
+    + otherSalesRows.reduce((sum, row) => sum + Number(row.gross_amount ?? row.amount ?? 0), 0);
+  const totalDiscounts = otherSalesRows.reduce((sum, row) => sum + Math.max(0, Number(row.gross_amount ?? row.amount ?? 0) - Number(row.amount || 0)), 0);
   const menuDiscounts = salesResult.rows.reduce((sum, row) => sum + Number(row.menu_discount_amount || 0), 0);
   const specialBillDiscounts = salesResult.rows.reduce((sum, row) => sum + Number(row.special_discount_amount || 0), 0);
   const totalRefunds = refundsResult.rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
