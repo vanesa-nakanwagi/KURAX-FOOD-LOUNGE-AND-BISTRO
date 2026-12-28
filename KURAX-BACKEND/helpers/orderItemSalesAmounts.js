@@ -145,10 +145,7 @@ export function orderItemFullComplimentarySql(item = 'item') {
 }
 
 export function orderItemGrossSalesAmountSql(item = 'item') {
-  return `CASE
-    WHEN ${orderItemFullComplimentarySql(item)} THEN 0
-    ELSE ${originalAmountSql(item)}
-  END`;
+  return originalAmountSql(item);
 }
 
 export function orderItemNetSalesAmountSql(item = 'item') {

@@ -167,7 +167,6 @@ test('income statement excludes fully waived items and reports voids separately'
   assert.match(refundProjection, /GREATEST\(/);
   assert.match(refundProjection, /complimentaryWaivedAmount/);
   const salesQuery = queries.find((sql) => sql.includes('FROM public.orders o'));
-  assert.match(salesQuery, /COALESCE\(item->>'complimentary', 'false'\) = 'true'/);
   assert.match(salesQuery, /UPPER\(COALESCE\(item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
   assert.match(salesQuery, /complimentaryWaivedAmount/);
 });
@@ -189,7 +188,7 @@ test('income statement produces 165000 gross sales and 160000 net sales for the 
           { station: 'Kitchen', category: 'Food', amount: '60000', gross_amount: '60000' },
           { station: 'Bar', category: 'Bar', amount: '90000', gross_amount: '90000' },
           { station: 'Barista', category: 'Coffee', amount: '10000', gross_amount: '10000' },
-          { station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' },
+          { station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '5000' },
           { station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' },
         ],
       };
@@ -202,7 +201,7 @@ test('income statement produces 165000 gross sales and 160000 net sales for the 
 
   const report = await getIncomeStatement('2026-12-01', '2026-12-31');
 
-  assert.equal(report.grossSales, 160000);
+  assert.equal(report.grossSales, 165000);
   assert.equal(report.voidedSales, 5000);
   assert.equal(report.netSales, 160000);
 });

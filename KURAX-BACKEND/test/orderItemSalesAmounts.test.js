@@ -20,12 +20,13 @@ test('gross sales SQL uses the original price snapshot before any discount', () 
   assert.match(expression, /order_items\.item->>'price'/);
 });
 
-test('gross and net sales SQL exclude fully complimentary items', () => {
+test('gross sales SQL includes fully complimentary items while net sales SQL excludes them', () => {
   const gross = orderItemGrossSalesAmountSql('order_items.item');
   const net = orderItemNetSalesAmountSql('order_items.item');
 
-  assert.match(gross, /UPPER\(COALESCE\(order_items\.item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
-  assert.match(gross, /order_items\.item->>'complimentary'/);
+  assert.match(gross, /order_items\.item->>'originalLineAmount'/);
+  assert.doesNotMatch(gross, /payment_method/);
+  assert.match(net, /UPPER\(COALESCE\(order_items\.item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
   assert.match(net, /order_items\.item->>'complimentaryWaivedAmount'/);
 });
 
