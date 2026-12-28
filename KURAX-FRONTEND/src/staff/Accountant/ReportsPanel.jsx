@@ -620,7 +620,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
       )}
 
       {activeTab === "menu-profitability" && (
-        <div className={`rounded-2xl p-6 space-y-5 ${containerClass}`}>
+        <div className={`w-full max-w-full min-w-0 rounded-2xl p-6 space-y-5 ${containerClass}`}>
           <div className="flex flex-wrap gap-4 items-end">
             <div>
               <label className={labelClass}>Start Date</label>
@@ -695,7 +695,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                 <table className="w-full min-w-[1200px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-gray-200">
-                      <th className="px-2 py-2">Menu item</th>
+                      <th className="sticky left-0 z-20 bg-white px-2 py-2 dark:bg-zinc-900">Menu item</th>
                       <th className="px-2 py-2">Category</th>
                       <th className="px-2 py-2">Qty sold</th>
                       <th className="px-2 py-2">Selling price</th>
