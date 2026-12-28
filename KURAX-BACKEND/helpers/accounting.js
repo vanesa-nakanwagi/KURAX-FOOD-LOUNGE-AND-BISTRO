@@ -1625,13 +1625,11 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   )]);
 
   const revenueTotals = aggregateIncomeStatementRevenue(salesResult.rows);
-  const refundTotals = aggregateIncomeStatementRevenue(refundsResult.rows);
   const grossSales = salesResult.rows.reduce((sum, row) => sum + Number(row.gross_amount ?? row.amount ?? 0), 0);
   const totalDiscounts = salesResult.rows.reduce((sum, row) => sum + Math.max(0, Number(row.gross_amount ?? row.amount ?? 0) - Number(row.amount || 0)), 0);
   const menuDiscounts = salesResult.rows.reduce((sum, row) => sum + Number(row.menu_discount_amount || 0), 0);
   const specialBillDiscounts = salesResult.rows.reduce((sum, row) => sum + Number(row.special_discount_amount || 0), 0);
   const totalRefunds = refundsResult.rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
-  for (const [code, amount] of Object.entries(refundTotals)) revenueTotals[code] = (revenueTotals[code] || 0) - amount;
   const revenue = result.rows.filter((row) => row.category === 'Revenue');
   const expenses = result.rows.filter((row) => row.category === 'Expense');
   const cogsAccount = expenses.find((row) => row.code === '5010');

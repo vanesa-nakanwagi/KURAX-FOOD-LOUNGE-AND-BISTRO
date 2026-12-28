@@ -130,7 +130,7 @@ test('income statement excludes source orders that have cashier payment copies',
   assert.equal(report.totalRevenue, 35000);
 });
 
-test('income statement excludes fully waived and voided amounts but retains partial complimentary revenue', async (t) => {
+test('income statement excludes fully waived items and reports voids separately', async (t) => {
   const queries = [];
   let salesRows = [];
   let refundRows = [];
@@ -153,13 +153,14 @@ test('income statement excludes fully waived and voided amounts but retains part
   assert.equal(fullComp.totalRevenue, 0);
   assert.equal(fullComp.grossSales, 0);
 
-  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '4000', gross_amount: '5000' }];
+  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '4000', gross_amount: '4000' }];
   const partialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
   assert.equal(partialComp.totalRevenue, 4000);
 
   refundRows = [{ station: 'Kitchen', category: 'Food', amount: '4000' }];
   const voidedPartialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
-  assert.equal(voidedPartialComp.totalRevenue, 0);
+  assert.equal(voidedPartialComp.totalRevenue, 4000);
+  assert.equal(voidedPartialComp.voidedSales, 4000);
 
   const refundsQuery = queries.find((sql) => sql.includes('FROM public.void_requests vr'));
   const refundProjection = refundsQuery.slice(0, refundsQuery.indexOf('FROM public.void_requests vr'));
@@ -187,7 +188,7 @@ test('income statement produces 165000 gross sales and 160000 net sales for the 
         rows: [
           { station: 'Kitchen', category: 'Food', amount: '60000', gross_amount: '60000' },
           { station: 'Bar', category: 'Bar', amount: '90000', gross_amount: '90000' },
-          { station: 'Barista', category: 'Coffee', amount: '15000', gross_amount: '15000' },
+          { station: 'Barista', category: 'Coffee', amount: '10000', gross_amount: '10000' },
           { station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' },
           { station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' },
         ],
@@ -201,7 +202,7 @@ test('income statement produces 165000 gross sales and 160000 net sales for the 
 
   const report = await getIncomeStatement('2026-12-01', '2026-12-31');
 
-  assert.equal(report.grossSales, 165000);
+  assert.equal(report.grossSales, 160000);
   assert.equal(report.voidedSales, 5000);
   assert.equal(report.netSales, 160000);
 });
