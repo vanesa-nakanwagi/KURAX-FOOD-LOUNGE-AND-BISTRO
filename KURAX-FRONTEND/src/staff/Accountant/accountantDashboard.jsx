@@ -1465,7 +1465,7 @@ export default function AccountantDashboard() {
 
           {/* REPORTS */}
           {activeSection === "REPORTS" && (
-            <div className="animate-in fade-in duration-500">
+            <div className="w-full max-w-full min-w-0 animate-in fade-in duration-500">
               <ReportsPanel dark={isDark} />
             </div>
           )}

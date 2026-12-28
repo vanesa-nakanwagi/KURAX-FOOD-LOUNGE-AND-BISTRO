@@ -691,7 +691,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                 ))}
               </div>
 
-              <div ref={menuTableRef} tabIndex={0} aria-label="Menu profitability table" className="w-full max-w-full overflow-x-auto">
+              <div ref={menuTableRef} tabIndex={0} aria-label="Menu profitability table" className="w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain">
                 <table className="w-full min-w-[1200px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-gray-200">
