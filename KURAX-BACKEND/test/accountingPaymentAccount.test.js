@@ -127,6 +127,7 @@ test('income statement excludes source orders that have cashier payment copies',
   assert.match(salesQuery, /WHEN COALESCE\(item->>'voidProcessed', 'false'\) = 'true'/);
   assert.match(salesQuery, /complimentaryWaivedAmount/);
   assert.match(salesQuery, /menuDiscountAmount/);
+  assert.match(salesQuery, /UPPER\(COALESCE\(item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
   assert.match(refundsQuery, /item->'drink_serving'->>'unit_selling_price'/);
   assert.equal(report.grossSales, 35000);
   assert.equal(report.totalRevenue, 35000);
