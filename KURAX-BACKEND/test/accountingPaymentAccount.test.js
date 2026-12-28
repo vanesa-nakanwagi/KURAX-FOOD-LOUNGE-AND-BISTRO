@@ -167,6 +167,8 @@ test('income statement excludes fully waived and voided amounts but retains part
   assert.match(refundProjection, /complimentaryWaivedAmount/);
   const salesQuery = queries.find((sql) => sql.includes('FROM public.orders o'));
   assert.match(salesQuery, /UPPER\(COALESCE\(item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
+  assert.match(salesQuery, /COALESCE\(item->>'complimentary', 'false'\) = 'true'/);
+  assert.match(salesQuery, /GREATEST\(\s*0,\s*COALESCE\(/);
 });
 
 test('sales revenue is proportionally assigned to item departments and excludes voided items', () => {

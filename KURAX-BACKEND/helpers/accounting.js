@@ -1510,8 +1510,17 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   const recognizedItem = orderItemSalesRecognizedSql('item');
   const grossItemAmount = orderItemGrossAmountSql('item');
   const rawPayableAmount = orderItemPayableAmountSql('item');
+  const fullComplimentaryItem = `(
+    COALESCE(item->>'complimentary', 'false') = 'true'
+    AND GREATEST(
+      0,
+      ${grossItemAmount} - COALESCE(NULLIF(item->>'complimentaryWaivedAmount', '')::numeric, 0)
+    ) <= 0
+  )`;
   const payableAmount = `CASE
-    WHEN UPPER(COALESCE(item->>'payment_method', '')) = 'COMPLIMENTARY' THEN 0
+    WHEN UPPER(COALESCE(item->>'payment_method', '')) = 'COMPLIMENTARY'
+      OR ${fullComplimentaryItem}
+    THEN 0
     ELSE GREATEST(
       0,
       LEAST(
