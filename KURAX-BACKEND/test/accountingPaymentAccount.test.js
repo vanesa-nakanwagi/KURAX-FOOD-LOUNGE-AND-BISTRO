@@ -148,10 +148,10 @@ test('income statement excludes fully waived and voided amounts but retains part
     return { rows: [] };
   });
 
-  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '5000' }];
+  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' }];
   const fullComp = await getIncomeStatement('2026-12-26', '2026-12-26');
   assert.equal(fullComp.totalRevenue, 0);
-  assert.equal(fullComp.grossSales, 5000);
+  assert.equal(fullComp.grossSales, 0);
 
   salesRows = [{ station: 'Kitchen', category: 'Food', amount: '4000', gross_amount: '5000' }];
   const partialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
@@ -169,6 +169,41 @@ test('income statement excludes fully waived and voided amounts but retains part
   assert.match(salesQuery, /UPPER\(COALESCE\(item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
   assert.match(salesQuery, /COALESCE\(item->>'complimentary', 'false'\) = 'true'/);
   assert.match(salesQuery, /GREATEST\(\s*0,\s*COALESCE\(/);
+});
+
+test('income statement produces 165000 gross sales and 160000 net sales for the December scenario', async (t) => {
+  t.mock.method(pool, 'query', async (sql) => {
+    if (sql.includes('FROM public.chart_of_accounts coa')) {
+      return {
+        rows: [
+          { code: '4001', name: 'Food Sales', category: 'Revenue', credit_total: '0', debit_total: '0' },
+          { code: '4002', name: 'Bar Sales', category: 'Revenue', credit_total: '0', debit_total: '0' },
+          { code: '4003', name: 'Barista Sales', category: 'Revenue', credit_total: '0', debit_total: '0' },
+        ],
+      };
+    }
+    if (sql.includes('FROM public.orders o')) {
+      return {
+        rows: [
+          { station: 'Kitchen', category: 'Food', amount: '60000', gross_amount: '60000' },
+          { station: 'Bar', category: 'Bar', amount: '90000', gross_amount: '90000' },
+          { station: 'Barista', category: 'Coffee', amount: '15000', gross_amount: '15000' },
+          { station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' },
+          { station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' },
+        ],
+      };
+    }
+    if (sql.includes('FROM public.void_requests vr')) {
+      return { rows: [{ station: 'Kitchen', category: 'Food', amount: '5000' }] };
+    }
+    return { rows: [] };
+  });
+
+  const report = await getIncomeStatement('2026-12-01', '2026-12-31');
+
+  assert.equal(report.grossSales, 165000);
+  assert.equal(report.voidedSales, 5000);
+  assert.equal(report.netSales, 160000);
 });
 
 test('sales revenue is proportionally assigned to item departments and excludes voided items', () => {

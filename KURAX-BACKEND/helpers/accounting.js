@@ -1568,10 +1568,16 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     `SELECT
        item->>'station' AS station,
        item->>'category' AS category,
-       ${recognizedAmount} AS amount,
        CASE
          WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
            OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
+         THEN 0
+         ELSE ${recognizedAmount}
+       END AS amount,
+       CASE
+         WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
+           OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
+            OR ${fullComplimentaryItem}
          THEN 0
          ELSE ${recognizedGrossAmount}
        END AS gross_amount,
