@@ -187,7 +187,10 @@ test('income statement excludes fully waived items and reports voids separately'
   assert.match(refundProjection, /GREATEST\(/);
   assert.match(refundProjection, /complimentaryWaivedAmount/);
   const salesQuery = queries.find((sql) => sql.includes('FROM public.orders o'));
+  const departmentSalesQuery = queries.find((sql) => sql.includes('COUNT(DISTINCT o.id) FILTER'));
   assert.match(salesQuery, /complimentaryWaivedAmount/);
+  assert.match(departmentSalesQuery, /UPPER\(COALESCE\(order_items\.item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
+  assert.match(departmentSalesQuery, /complimentaryWaivedAmount/);
 });
 
 test('income statement produces 165000 gross sales and 160000 net sales for the December scenario', async (t) => {

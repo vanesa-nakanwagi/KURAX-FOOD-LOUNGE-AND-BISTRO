@@ -12,6 +12,7 @@ import {
   orderItemCashierAdjustedUnitPriceSql,
   orderItemGrossAmountSql,
   orderItemNetAmountSql,
+  orderItemNetSalesAmountSql,
   orderItemPayableAmountSql,
   orderItemSalesRecognizedSql,
   orderItemUnitPriceSql,
@@ -142,7 +143,7 @@ function departmentOrderItemsSource(department) {
 export async function departmentOrderSalesSummary(department, from, to) {
   const source = departmentOrderItemsSource(department);
   const grossAmount = orderItemGrossAmountSql(source.item);
-  const payableAmount = orderItemPayableAmountSql(source.item);
+  const netSalesAmount = orderItemNetSalesAmountSql(source.item);
   const collectedAmount = collectedFinancialItemSql(source.item, 'o');
   const result = await pool.query(
     `SELECT
@@ -151,7 +152,7 @@ export async function departmentOrderSalesSummary(department, from, to) {
        )::int AS total_orders,
        COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_sales,
        COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_order_value,
-       COALESCE(SUM(${payableAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS payable_amount,
+       COALESCE(SUM(${netSalesAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS payable_amount,
        COALESCE(SUM(${collectedAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS amount_collected,
        COALESCE(SUM(${collectedAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS actual_revenue_collected
      ${source.fromWhere}`,
