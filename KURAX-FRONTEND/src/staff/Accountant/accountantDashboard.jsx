@@ -1229,7 +1229,7 @@ export default function AccountantDashboard() {
         isDark={isDark}
       />
 
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 flex flex-col min-w-0">
         <header className="flex justify-between items-center px-6 py-4 border-b sticky top-0 z-50 backdrop-blur-md bg-black/40 border-white/5 transition-colors duration-300">
           <div className="flex items-center gap-4">
             <button onClick={() => setMobileMenuOpen(true)} className="lg:hidden p-2 bg-zinc-900 rounded-xl text-yellow-500">
@@ -1274,7 +1274,7 @@ export default function AccountantDashboard() {
           </div>
         </header>
 
-        <main className="p-4 md:p-10 space-y-8 flex-1">
+        <main className="p-4 md:p-10 space-y-8 flex-1 min-w-0 overflow-x-hidden">
 
           {dayClosed && (
             <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/20 p-4 text-center animate-in fade-in duration-500">

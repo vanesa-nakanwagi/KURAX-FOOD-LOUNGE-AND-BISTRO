@@ -194,6 +194,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
   const [menuProfitabilityError, setMenuProfitabilityError] = useState("");
   const [menuProfitabilityPage, setMenuProfitabilityPage] = useState(1);
   const [menuProfitabilityPageSize, setMenuProfitabilityPageSize] = useState(10);
+  const menuTableRef = useRef(null);
   const [menuFilters, setMenuFilters] = useState({
     start: dateRange.start,
     end: dateRange.end,
@@ -250,6 +251,10 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
         : current
     ));
   }, [initialDateRange?.start, initialDateRange?.end]);
+
+  useEffect(() => {
+    if (menuTableRef.current) menuTableRef.current.scrollLeft = 0;
+  }, [menuProfitability]);
 
   const updateDateRange = (nextRange) => {
     setDateRange(nextRange);
@@ -421,7 +426,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
   const textClass = dark ? "text-white" : "text-gray-900";
   const labelClass = "block text-[9px] font-black uppercase text-gray-500 dark:text-gray-400 mb-1";
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
+    <div className="w-full max-w-full min-w-0 space-y-6 animate-in fade-in duration-500">
       <div>
         <h2 className={`text-2xl font-black uppercase leading-none ${textClass}`}>
           {hideFinancialTabs ? "Menu Profitability" : "Financial Reports"}
@@ -501,7 +506,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
 
       {/* ========== TAB 1: REPORTS ========== */}
       {!hideFinancialTabs && activeTab === "reports" && (
-        <div className={`rounded-2xl p-6 space-y-5 ${containerClass}`}>
+        <div className={`w-full max-w-full min-w-0 rounded-2xl p-6 space-y-5 ${containerClass}`}>
           <div className="flex flex-wrap gap-4 items-end">
             <div>
               <label className={labelClass}>Report Month</label>
@@ -683,7 +688,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                 ))}
               </div>
 
-              <div className="overflow-x-auto">
+              <div ref={menuTableRef} tabIndex={0} aria-label="Menu profitability table" className="w-full max-w-full overflow-x-auto">
                 <table className="w-full min-w-[1200px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-gray-200">
@@ -706,7 +711,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                   <tbody>
                     {paginatedMenuProfitabilityRows.map((row) => (
                       <tr key={`${row.menu_name}-${row.category}`} className="border-b border-gray-100 align-top">
-                        <td className="px-2 py-2 font-semibold">{row.menu_name}</td>
+                        <td className="sticky left-0 z-10 bg-white px-2 py-2 font-semibold dark:bg-zinc-900">{row.menu_name}</td>
                         <td className="px-2 py-2">{row.category}</td>
                         <td className="px-2 py-2">{Number(row.quantity_sold || 0)}</td>
                         <td className="px-2 py-2">{formatUGX(row.selling_price || 0)}</td>
