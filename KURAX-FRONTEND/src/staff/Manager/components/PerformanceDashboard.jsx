@@ -14,6 +14,7 @@ import { useData } from "../../../customer/components/context/DataContext";
 import { buildCreditChartData, filterCreditsForStaff, summarizeCredits } from "../../../utils/creditSummary";
 import { getRevenueTodayAmount } from "../../../utils/revenueToday";
 import TargetAchievementCelebration from "../../components/TargetAchievementCelebration";
+import CreditSummaryDownloadButton from "../../components/CreditSummaryDownloadButton";
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 function getTodayLocal() {
@@ -633,6 +634,12 @@ export default function PerformanceDashboard({ theme = "light" }) {
                 <span className="text-[10px] font-black text-yellow-300">{fmtLargeNumber(creditStats.totalAmount)}</span>
               </div>
             </div>
+            <CreditSummaryDownloadButton
+              credits={creditSummaryCredits}
+              staffName={currentStaffName}
+              period={creditSummaryPeriod}
+              periodValue={creditSummaryPeriod === "month" ? creditSummaryMonth : creditSummaryDate}
+            />
           </StatCard>
         </div>
 

@@ -4,7 +4,7 @@ import {
   Instagram, 
   Twitter, 
   Facebook, 
-  MessageCircle, 
+  Music2,
   ArrowUpRight, 
   Mail, 
   Phone,
@@ -102,10 +102,10 @@ export default function FooterGlobal() {
             </h3>
             <div className="space-y-6">
               <div className="flex gap-2">
-                <SocialIcon icon={Instagram} link="https://instagram.com/kurax" />
-                <SocialIcon icon={Twitter} link="https://x.com/kurax" />
-                <SocialIcon icon={Facebook} link="https://facebook.com/kurax" />
-                <SocialIcon icon={MessageCircle} link="#" />
+                <SocialIcon icon={Instagram} link="https://www.instagram.com/kuraxfoodloungebistro?avpt=djl0bzltY3lnbmI1" />
+                <SocialIcon icon={Twitter} link="https://x.com/kuraxfoodlounge" />
+                <SocialIcon icon={Facebook} link="https://www.facebook.com/share/1ETLvk1Mh7/" />
+                <SocialIcon icon={Music2} link="https://www.tiktok.com/@kuraxfoodskyanjaofficial?_r=1&_t=ZS-9CbSHMxaL6f" />
               </div>
               <div className="space-y-4 pt-4">
                 <a href="mailto:kuraxfoodloungeandbistro@gmail.com" className="flex items-center gap-4 text-sm text-zinc-400 hover:text-yellow-500 transition-all group">

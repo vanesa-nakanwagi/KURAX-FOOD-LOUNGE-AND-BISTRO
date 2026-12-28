@@ -52,7 +52,8 @@ export async function syncRoutableStationTickets(queryable, stationKey, orderId 
   await queryable.query(
     `INSERT INTO public.${station.table} AS ticket
        (order_id, table_name, staff_name, staff_role, items, total, status, ticket_date)
-     SELECT o.id, o.table_name, COALESCE(o.staff_name, 'Staff'),
+     SELECT o.id, o.table_name,
+       COALESCE(NULLIF(BTRIM(staff.name), ''), NULLIF(BTRIM(o.staff_name), ''), 'Staff'),
        COALESCE(o.staff_role, 'WAITER'),
        jsonb_agg(expanded.item || jsonb_build_object('_orderItemIndex', expanded.ordinality - 1)
          ORDER BY expanded.ordinality),
@@ -64,6 +65,7 @@ export async function syncRoutableStationTickets(queryable, stationKey, orderId 
        ),
        'Pending', COALESCE(o.business_date, (NOW() AT TIME ZONE 'Africa/Kampala')::date)
      FROM public.orders o
+     LEFT JOIN public.staff staff ON staff.id = o.staff_id
      CROSS JOIN LATERAL jsonb_array_elements(
        CASE WHEN jsonb_typeof(o.items) = 'array' THEN o.items ELSE '[]'::jsonb END
      ) WITH ORDINALITY AS expanded(item, ordinality)
@@ -99,7 +101,7 @@ export async function syncRoutableStationTickets(queryable, stationKey, orderId 
              = COALESCE(vr.original_quantity, 1)
        )
        AND ${station.sqlMatch}
-     GROUP BY o.id, o.table_name, o.staff_name, o.staff_role
+     GROUP BY o.id, o.table_name, o.staff_name, o.staff_role, staff.name
      ON CONFLICT (order_id) DO UPDATE SET
        table_name = EXCLUDED.table_name,
        staff_name = EXCLUDED.staff_name,

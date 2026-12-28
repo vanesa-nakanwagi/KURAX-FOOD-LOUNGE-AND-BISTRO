@@ -1,29 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FileSpreadsheet, FileText, LogOut, RefreshCw, X } from 'lucide-react';
 import API_URL from '../../config/api';
+import { useData } from '../../customer/components/context/DataContext';
 import { downloadReportPdf } from '../reportExport';
+import { getProductionReportPeriodDates } from './productionReportPeriods';
 
 const STATION_LABELS = { kitchen: 'Kitchen', bar: 'Bar', barista: 'Barista' };
 
 function kampalaDate(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(date);
-}
-
-function periodDates(period, from, to) {
-  const today = kampalaDate();
-  const date = new Date(`${today}T12:00:00Z`);
-  if (period === 'yesterday') {
-    date.setUTCDate(date.getUTCDate() - 1);
-    const value = date.toISOString().slice(0, 10);
-    return [value, value];
-  }
-  if (period === 'week') {
-    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
-    return [date.toISOString().slice(0, 10), today];
-  }
-  if (period === 'month') return [`${today.slice(0, 7)}-01`, today];
-  if (period === 'custom') return [from, to];
-  return [today, today];
 }
 
 function csvCell(value) {
@@ -50,17 +35,25 @@ async function request(path, token, options = {}) {
 }
 
 export default function ProductionPanel({ station, user, onClose }) {
+  const { businessDate: systemBusinessDate } = useData();
+  const businessDate = systemBusinessDate || kampalaDate();
   const [queue, setQueue] = useState([]);
   const [history, setHistory] = useState({ records: [], totals: {} });
   const isStationWorker = ['CHEF', 'BARMAN', 'BARISTA'].includes(String(user?.role || '').toUpperCase());
   const [tab, setTab] = useState(isStationWorker ? 'history' : 'queue');
   const [period, setPeriod] = useState('today');
-  const [from, setFrom] = useState(kampalaDate());
-  const [to, setTo] = useState(kampalaDate());
+  const [from, setFrom] = useState(businessDate);
+  const [to, setTo] = useState(businessDate);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const stationName = STATION_LABELS[station];
+
+  useEffect(() => {
+    if (period === 'custom') return;
+    setFrom(businessDate);
+    setTo(businessDate);
+  }, [businessDate, period]);
 
   const loadQueue = useCallback(async (orderId = null) => {
     if (!user?.token) return;
@@ -73,11 +66,11 @@ export default function ProductionPanel({ station, user, onClose }) {
 
   const loadHistory = useCallback(async () => {
     if (!user?.token) return;
-    const [start, end] = periodDates(period, from, to);
+    const [start, end] = getProductionReportPeriodDates(period, from, to, businessDate);
     const query = new URLSearchParams({ from: start, to: end, station });
     const result = await request(`/history?${query}`, user.token);
     setHistory(result);
-  }, [user?.token, period, from, to, station]);
+  }, [user?.token, period, from, to, station, businessDate]);
 
   useEffect(() => {
     if (isStationWorker) return undefined;
@@ -145,13 +138,13 @@ export default function ProductionPanel({ station, user, onClose }) {
     const content = [headers, ...rows, totals].map(row => row.map(csvCell).join(',')).join('\r\n');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
-    link.download = `${station}-production-${periodDates(period, from, to).join('-to-')}.csv`;
+    link.download = `${station}-production-${getProductionReportPeriodDates(period, from, to, businessDate).join('-to-')}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
   }
 
   function downloadPdf() {
-    const [startDate, endDate] = periodDates(period, from, to);
+    const [startDate, endDate] = getProductionReportPeriodDates(period, from, to, businessDate);
     const formatDateTime = value => value ? new Date(value).toLocaleString() : '-';
     const columns = [
       'Order / table',

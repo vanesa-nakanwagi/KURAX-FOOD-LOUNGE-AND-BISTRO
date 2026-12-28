@@ -666,6 +666,7 @@ router.post('/', async (req, res) => {
       }
       res.status(200).json({
         ...existingOrder,
+        staff_name: actor.name,
         items: parseOrderItems(existingOrder.items),
       });
       return true;
@@ -816,6 +817,7 @@ router.post('/', async (req, res) => {
 
     res.status(201).json({
       ...newOrder,
+      staff_name: actor.name,
       items: parsedItems
     });
   } catch (err) {

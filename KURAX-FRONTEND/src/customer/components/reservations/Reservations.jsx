@@ -71,7 +71,7 @@ export default function ReservationsPage() {
     // Open WhatsApp after a short delay so the modal renders first
     setTimeout(() => {
       window.open(
-        `https://wa.me/256709913676?text=${buildWhatsAppMessage(formData)}`,
+        `https://wa.me/256758527333?text=${buildWhatsAppMessage(formData)}`,
         "_blank"
       );
     }, 700);
@@ -247,7 +247,7 @@ export default function ReservationsPage() {
             <button
               onClick={() =>
                 window.open(
-                  `https://wa.me/256709913676?text=${buildWhatsAppMessage(formData)}`,
+                  `https://wa.me/256758527333?text=${buildWhatsAppMessage(formData)}`,
                   "_blank"
                 )
               }

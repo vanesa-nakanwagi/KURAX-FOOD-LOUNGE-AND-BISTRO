@@ -15,6 +15,7 @@ import API_URL from "../../../config/api";
 import { buildCreditChartData, filterCreditsForStaff, summarizeCredits } from "../../../utils/creditSummary";
 import { getRevenueTodayAmount } from "../../../utils/revenueToday";
 import TargetAchievementCelebration from "../../components/TargetAchievementCelebration";
+import CreditSummaryDownloadButton from "../../components/CreditSummaryDownloadButton";
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 function getTodayLocal() {
@@ -607,6 +608,12 @@ export default function PerformanceDashboard({ theme = "light" }) {
                 <span className="text-[10px] font-black text-yellow-300">{fmtUGX(creditStats.totalAmount)}</span>
               </div>
             </div>
+            <CreditSummaryDownloadButton
+              credits={creditSummaryCredits}
+              staffName={currentStaffName}
+              period={creditSummaryPeriod}
+              periodValue={creditSummaryPeriod === "month" ? creditSummaryMonth : creditSummaryDate}
+            />
           </StatCard>
         </div>
 

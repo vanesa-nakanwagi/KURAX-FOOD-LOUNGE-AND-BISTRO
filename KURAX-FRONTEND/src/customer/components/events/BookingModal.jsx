@@ -66,7 +66,7 @@ export default function BookingModal({ show, onClose, eventTitle }) {
     setSubmitted(true);
 
     setTimeout(() => {
-      window.open(`https://wa.me/256709913676?text=${message}`, "_blank");
+      window.open(`https://wa.me/256758527333?text=${message}`, "_blank");
     }, 600);
   };
 
@@ -115,7 +115,7 @@ export default function BookingModal({ show, onClose, eventTitle }) {
             <button
               onClick={() =>
                 window.open(
-                  `https://wa.me/256709913676?text=${buildWhatsAppMessage()}`,
+                  `https://wa.me/256758527333?text=${buildWhatsAppMessage()}`,
                   "_blank"
                 )
               }

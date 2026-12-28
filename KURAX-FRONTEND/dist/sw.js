@@ -39,6 +39,7 @@ try {
       const notification = payload.notification || {};
       const isStationOrder = [
         'KITCHEN_ORDER',
+        'WAITER_KITCHEN_ORDER',
         'BAR_ORDER',
         'BARISTA_ORDER',
         'SHISHA_ORDER',

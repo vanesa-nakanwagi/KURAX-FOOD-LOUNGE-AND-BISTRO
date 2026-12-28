@@ -83,6 +83,8 @@ test('station ticket sync upserts confirmed or staff-routed items and leaves tic
   assert.match(query, /UPPER\(COALESCE\(expanded\.item->>'status'/);
   assert.match(query, /FROM public\.void_requests vr/);
   assert.match(query, /OR ticket\.items IS DISTINCT FROM EXCLUDED\.items/);
+  assert.match(query, /LEFT JOIN public\.staff staff ON staff\.id = o\.staff_id/);
+  assert.match(query, /COALESCE\(NULLIF\(BTRIM\(staff\.name\), ''\), NULLIF\(BTRIM\(o\.staff_name\), ''\), 'Staff'\)/);
   assert.doesNotMatch(query, /status\s*=/i);
   assert.doesNotMatch(query, /assignments/i);
 });
@@ -111,7 +113,7 @@ test('each station sync writes to its existing ticket table and preserves statio
       query.indexOf("expanded.item->'drink_serving'->>'unit_selling_price'")
         < query.indexOf("expanded.item->>'price'")
     );
-    assert.match(query, /GROUP BY o\.id, o\.table_name, o\.staff_name, o\.staff_role/);
+    assert.match(query, /GROUP BY o\.id, o\.table_name, o\.staff_name, o\.staff_role, staff\.name/);
   }
 });
 
