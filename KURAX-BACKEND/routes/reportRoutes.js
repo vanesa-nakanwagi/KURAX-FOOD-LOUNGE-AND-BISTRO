@@ -775,6 +775,8 @@ router.get('/profitability-analytics', async (req, res) => {
 });
 
 router.get('/menu-profitability', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
   try {
     const startDate = parseDate(req.query.startDate, '2025-01-01');
     const endDate = parseDate(

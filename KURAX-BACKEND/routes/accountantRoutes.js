@@ -1413,6 +1413,8 @@ router.get('/inventory-snapshots', async (req, res) => {
 
 // ─── 18. REPORT: INCOME STATEMENT ───────────────────────────────────────────
 router.post('/reports/income-statement', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
   const { startDate, endDate, startTime, endTime } = req.body;
   if (!startDate || !endDate) {
     return res.status(400).json({ error: 'startDate and endDate are required' });

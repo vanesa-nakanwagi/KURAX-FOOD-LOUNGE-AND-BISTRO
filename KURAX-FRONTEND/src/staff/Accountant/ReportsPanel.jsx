@@ -277,6 +277,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
         : { asOfDate: dateRange.end, startTime: timeRange?.start || null, endTime: timeRange?.end || null };
       const res = await fetch(endpoint, {
         method: "POST",
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
       });
@@ -305,11 +306,13 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
         endDate: menuFilters.end,
         sortBy: menuFilters.sortBy,
         sortDir: menuFilters.sortDir,
+        _ts: String(Date.now()),
       });
       if (menuFilters.category && menuFilters.category !== 'ALL') params.set('category', menuFilters.category);
       if (menuFilters.search) params.set('search', menuFilters.search);
 
       const res = await fetch(`${API_URL}/api/reports/menu-profitability?${params.toString()}`, {
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json', ...staffAuthHeaders() },
       });
       if (!res.ok) throw new Error(await res.text());
