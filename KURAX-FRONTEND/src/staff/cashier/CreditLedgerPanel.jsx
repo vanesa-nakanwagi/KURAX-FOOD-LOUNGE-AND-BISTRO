@@ -259,6 +259,7 @@ function CreditRow({ credit, cashierName, onSettle, onForward, onRefresh }) {
                  (credit.status === "PendingManager" ? "PendingManagerApproval" : credit.status);
   
   const meta = STATUS_META_LIGHT[status] || STATUS_META_LIGHT["Rejected"];
+  const waiterName = credit.owner_name || credit.waiter_name || credit.requested_by || "Waiter not recorded";
   const amount = Number(credit.amount || 0);
   const paid = Number(credit.amount_paid || 0);
   const balance = amount - paid;
@@ -306,6 +307,7 @@ function CreditRow({ credit, cashierName, onSettle, onForward, onRefresh }) {
           </div>
           <p className="text-[10px] text-zinc-500 font-bold uppercase truncate">
             {credit.table_name}
+            {` · Waiter: ${waiterName}`}
             {credit.client_phone && ` · ${credit.client_phone}`}
             {credit.pay_by && ` · Pay by ${fmtDate(credit.pay_by)}`}
             {` · ${timeAgo(credit.created_at)}`}
@@ -370,6 +372,10 @@ function CreditRow({ credit, cashierName, onSettle, onForward, onRefresh }) {
                   <span className="text-xs text-zinc-700">{fmtDate(credit.pay_by)}</span>
                 </div>
               )}
+              <div className="flex items-center gap-1.5">
+                <User size={11} className="text-zinc-400" />
+                <span className="text-xs text-zinc-700">Waiter: {waiterName}</span>
+              </div>
             </div>
             <div className="bg-zinc-50 border border-zinc-200 rounded-2xl p-3 text-center">
               <p className="text-[8px] font-black text-zinc-500 uppercase mb-1">Total</p>

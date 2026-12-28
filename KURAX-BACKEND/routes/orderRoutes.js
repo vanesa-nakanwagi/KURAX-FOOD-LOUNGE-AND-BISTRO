@@ -754,15 +754,16 @@ router.post('/', async (req, res) => {
     // Payment method should be NULL until cashier confirms payment
     const orderResult = await pool.query(
       `INSERT INTO orders (
-         staff_id, staff_role, table_name,
+         staff_id, staff_role, staff_name, table_name,
          items, total, payment_method, status, date, created_at, business_date,
          client_submission_key
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, NOW(), $8::date, $9)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, NOW(), $9::date, $10)
        ON CONFLICT (client_submission_key) WHERE client_submission_key IS NOT NULL DO NOTHING
        RETURNING *`,
       [
         actor.id,
         actorRole,
+        actor.name,
         tableName     || 'WALK-IN',
         JSON.stringify(orderItems),
         Number.isFinite(serverTotal) && serverTotal >= 0 ? serverTotal : total,

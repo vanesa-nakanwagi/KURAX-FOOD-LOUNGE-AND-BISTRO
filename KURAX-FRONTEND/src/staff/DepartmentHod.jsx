@@ -832,7 +832,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                       </div>
                       <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-900">{ticket.status}</span>
                     </div>
-                    <p className="mt-2 text-[10px] font-bold uppercase tracking-wide text-zinc-500">{ticket.staff_role || 'Waiter'} · {ticket.staff_name || 'Staff'}</p>
+                    <p className="mt-2 text-[10px] font-bold uppercase tracking-wide text-zinc-500">{ticket.staff_role || 'Waiter'} · {ticket.sender_name || ticket.staff_name || 'Staff'}</p>
                   </header>
                   <div className="flex-1 space-y-3 overflow-y-auto p-4">
                     {unclaimedItems.length > 1 && (
@@ -915,7 +915,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                                 <BellRing size={13} />{notificationSending ? 'Sending…' : 'Notify waiter'}
                               </button>
                             )}
-                            {senderNotified && <span className="text-xs font-semibold text-emerald-700">Sent to {ticket.staff_name || 'original sender'} to serve</span>}
+                            {senderNotified && <span className="text-xs font-semibold text-emerald-700">Sent to {ticket.sender_name || ticket.staff_name || 'original sender'} to serve</span>}
                           </div>
                         )}
                         {claimingWorkId === item.production_work_id && (

@@ -166,6 +166,7 @@ router.get('/', async (req, res) => {
             c.*,
             COALESCE(c.amount - c.amount_paid, c.amount) AS balance,
             COALESCE(
+              NULLIF(BTRIM(owner_staff.name), ''),
               NULLIF(BTRIM(cq.requested_by), ''),
               NULLIF(BTRIM(c.waiter_name), ''),
               NULLIF(BTRIM(o.staff_name), '')
@@ -190,7 +191,8 @@ router.get('/', async (req, res) => {
           LEFT JOIN credit_settlements cs ON cs.credit_id = c.id
           LEFT JOIN cashier_queue cq ON cq.id = c.cashier_queue_id
           LEFT JOIN orders o ON o.id = c.order_id
-          GROUP BY c.id, cq.requested_by, cq.staff_id, o.staff_name, o.staff_id
+          LEFT JOIN public.staff owner_staff ON owner_staff.id = COALESCE(cq.staff_id, o.staff_id)
+          GROUP BY c.id, cq.requested_by, cq.staff_id, o.staff_name, o.staff_id, owner_staff.name
           ORDER BY c.created_at DESC
         `);
         return queryResult.rows;

@@ -893,12 +893,19 @@ router.get('/:department/tickets', requireDepartmentHod, async (req, res) => {
     const result = await pool.query(
       `SELECT t.*,
               COALESCE(
+                NULLIF(BTRIM(sender.name), ''),
+                NULLIF(BTRIM(order_row.staff_name), ''),
+                NULLIF(BTRIM(t.staff_name), ''),
+                'Staff'
+              ) AS sender_name,
+              COALESCE(
                 array_agg(DISTINCT a.assigned_to ORDER BY a.assigned_to)
                   FILTER (WHERE a.assigned_to IS NOT NULL AND BTRIM(a.assigned_to) <> ''),
                 ARRAY[]::text[]
               ) AS workers
        FROM public.${req.department.table} t
        JOIN public.orders order_row ON order_row.id=t.order_id
+       LEFT JOIN public.staff sender ON sender.id=order_row.staff_id
        LEFT JOIN public.${req.department.assignments} a ON a.ticket_id = t.id
        WHERE (
            t.ticket_date = $1::date
@@ -911,7 +918,7 @@ router.get('/:department/tickets', requireDepartmentHod, async (req, res) => {
          AND COALESCE(t.cleared_by_kitchen, false) = false
          AND t.cleared_at IS NULL
          AND ${excludesPaymentMirror('order_row')}
-       GROUP BY t.id
+       GROUP BY t.id, sender.name, order_row.staff_name
        ORDER BY t.created_at ASC`,
       [date]
     );
