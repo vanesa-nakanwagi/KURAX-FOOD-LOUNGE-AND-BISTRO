@@ -217,13 +217,29 @@ async function getCogsRows(startDate, endDate, menuName, category, salesRows = [
                   THEN (item->>'serving_volume_ml')::numeric END AS serving_volume_ml,
                 CASE WHEN COALESCE(item->>'bottle_volume_ml', '') ~ '^[0-9]+([.][0-9]+)?$'
                   THEN (item->>'bottle_volume_ml')::numeric END AS bottle_volume_ml,
-                CASE WHEN COALESCE(item->>'inventory_item_id', '') ~ '^[0-9]+$'
-                  THEN (item->>'inventory_item_id')::integer END AS inventory_item_id,
+                CASE WHEN COALESCE(
+                  NULLIF(item->>'inventory_item_id', ''),
+                  NULLIF(item->>'linked_inventory_item_id', ''),
+                  menu_ref.inventory_item_id::text
+                ) ~ '^[0-9]+$'
+                  THEN COALESCE(
+                    NULLIF(item->>'inventory_item_id', ''),
+                    NULLIF(item->>'linked_inventory_item_id', ''),
+                    menu_ref.inventory_item_id::text
+                  )::integer END AS inventory_item_id,
                 COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
                   AS business_date
          FROM public.orders o
          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb))
            WITH ORDINALITY AS order_item(item, item_ordinal)
+         LEFT JOIN LATERAL (
+           SELECT menu_link.inventory_item_id
+           FROM public.menus menu_link
+           WHERE LOWER(REGEXP_REPLACE(BTRIM(menu_link.name), '[[:space:]]+', ' ', 'g'))
+             = LOWER(REGEXP_REPLACE(BTRIM(COALESCE(item->>'name', '')), '[[:space:]]+', ' ', 'g'))
+           ORDER BY menu_link.id
+           LIMIT 1
+         ) menu_ref ON true
          WHERE (
              ${orderItemSalesRecognizedSql('item')}
              OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true)

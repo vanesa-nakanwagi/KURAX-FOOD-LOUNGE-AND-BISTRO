@@ -78,6 +78,8 @@ test('menu profitability uses source order items instead of payment-copy snapsho
   }
   assert.match(salesQuery, /COALESCE\(o\.business_date/);
   assert.match(directCostQuery, /sold\.business_date/);
+  assert.match(directCostQuery, /linked_inventory_item_id/);
+  assert.match(directCostQuery, /menu_ref\.inventory_item_id/);
 });
 
 test('menu profitability defaults its end date to the active business date', async () => {

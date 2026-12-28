@@ -1560,7 +1560,12 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
        item->>'station' AS station,
        item->>'category' AS category,
        ${recognizedAmount} AS amount,
-       ${recognizedGrossAmount} AS gross_amount,
+       CASE
+         WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
+           OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
+         THEN 0
+         ELSE ${recognizedGrossAmount}
+       END AS gross_amount,
        CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
                   OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
          THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0)

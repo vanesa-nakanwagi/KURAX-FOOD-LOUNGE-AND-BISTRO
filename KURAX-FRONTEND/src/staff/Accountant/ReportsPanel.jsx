@@ -674,7 +674,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                     ? 'COST REVIEW'
                     : `${Number(menuProfitability.summary.grossProfitMargin || 0).toFixed(1)}%`],
                 ].map(([label, value]) => (
-                  <div key={label} className="border-l-2 border-amber-500 bg-zinc-50 px-4 py-3">
+                  <div key={label} className="border-l-2 border-amber-500 bg-zinc-50 px-4 py-3 text-gray-900 dark:bg-zinc-800 dark:text-white">
                     <p className="text-[10px] font-black uppercase text-zinc-500">{label}</p>
                     <p className="mt-1 text-lg font-black">
                       {label.includes('margin') || value === null ? (value === null ? 'COST REVIEW' : value) : formatUGX(value)}
