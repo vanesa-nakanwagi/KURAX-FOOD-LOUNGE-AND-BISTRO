@@ -3,8 +3,8 @@ import pool from '../db.js';
 import { toSearchPattern } from './pagination.js';
 import { getOrderItemPayableAmount } from './complimentaryItems.js';
 import {
-  orderItemGrossSalesAmountSql,
-  orderItemNetSalesAmountSql,
+  orderItemGrossAmountSql,
+  orderItemNetAmountSql,
   orderItemSalesRecognizedSql,
 } from './orderItemSalesAmounts.js';
 
@@ -1507,8 +1507,8 @@ export async function getTrialBalance(startDate, endDate, startTime = null, endT
 
 export async function getIncomeStatement(startDate, endDate, startTime = null, endTime = null) {
   const recognizedItem = orderItemSalesRecognizedSql('item');
-  const grossSalesAmount = orderItemGrossSalesAmountSql('item');
-  const netSalesAmount = orderItemNetSalesAmountSql('item');
+  const grossSalesAmount = orderItemGrossAmountSql('item');
+  const netSalesAmount = orderItemNetAmountSql('item');
   const [result, salesResult, refundsResult] = await Promise.all([pool.query(
     `SELECT
        coa.code,

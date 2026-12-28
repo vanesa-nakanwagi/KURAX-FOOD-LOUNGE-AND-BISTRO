@@ -125,6 +125,8 @@ test('income statement excludes source orders that have cashier payment copies',
   assert.match(salesQuery, /item->>'partial_amount_paid'/);
   assert.match(salesQuery, /o\.business_date/);
   assert.match(salesQuery, /WHEN COALESCE\(item->>'voidProcessed', 'false'\) = 'true'/);
+  assert.match(salesQuery, /complimentaryWaivedAmount/);
+  assert.match(salesQuery, /menuDiscountAmount/);
   assert.match(refundsQuery, /item->'drink_serving'->>'unit_selling_price'/);
   assert.equal(report.grossSales, 35000);
   assert.equal(report.totalRevenue, 35000);
@@ -167,7 +169,6 @@ test('income statement excludes fully waived items and reports voids separately'
   assert.match(refundProjection, /GREATEST\(/);
   assert.match(refundProjection, /complimentaryWaivedAmount/);
   const salesQuery = queries.find((sql) => sql.includes('FROM public.orders o'));
-  assert.match(salesQuery, /UPPER\(COALESCE\(item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
   assert.match(salesQuery, /complimentaryWaivedAmount/);
 });
 
