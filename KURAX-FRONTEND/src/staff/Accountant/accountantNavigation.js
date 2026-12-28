@@ -5,6 +5,7 @@ export const ACCOUNTANT_SECTION_PATHS = Object.freeze({
   CREDITS: "credits",
   DEPARTMENT_REPORTS: "department-reports",
   SHISHA_SALES: "shisha-sales",
+  MENU_PROFITABILITY: "menu-profitability",
   REPORTS: "reports",
   INVENTORY: "inventory",
   STAFF_PERFORMANCE: "staff-performance",

@@ -18,6 +18,7 @@ const DESKTOP_MENU_ITEMS = [
   { key: "CREDITS",           label: "Credits",            icon: BookOpen },
   { key: "DEPARTMENT_REPORTS", label: "Department Reports", icon: CircleDollarSign },
   { key: "SHISHA_SALES",      label: "Shisha Sales",       icon: Flame },
+  { key: "MENU_PROFITABILITY", label: "Menu Profitability", icon: BarChart3 },
   { key: "REPORTS",           label: "Accounting",         icon: FileText },
   { key: "INVENTORY",         label: "Inventory Management", icon: Boxes },
   { key: "STAFF_PERFORMANCE", label: "Staff Sales Performance", icon: BarChart3 },
@@ -54,7 +55,7 @@ export default function SideBar({
 
   const dark = isDark || theme === "dark";
   const visibleMenuItems = historicalMode
-    ? DESKTOP_MENU_ITEMS.filter(item => ["DASHBOARD", "INVENTORY", "REPORTS", "STAFF_PERFORMANCE", "DEPARTMENT_REPORTS", "SHISHA_SALES", "SYSTEM_CONFIGURATION"].includes(item.key))
+    ? DESKTOP_MENU_ITEMS.filter(item => ["DASHBOARD", "INVENTORY", "REPORTS", "STAFF_PERFORMANCE", "DEPARTMENT_REPORTS", "SHISHA_SALES", "MENU_PROFITABILITY", "SYSTEM_CONFIGURATION"].includes(item.key))
     : DESKTOP_MENU_ITEMS;
   const visibleDrawerItems = visibleMenuItems.filter(item => !BOTTOM_NAV_ITEMS.some(nav => nav.key === item.key));
   const visibleBottomItems = historicalMode
@@ -84,7 +85,7 @@ export default function SideBar({
   };
 
   const handleNavigation = (key) => {
-    if (historicalMode && !["DASHBOARD", "INVENTORY", "REPORTS", "STAFF_PERFORMANCE", "DEPARTMENT_REPORTS", "SHISHA_SALES", "SYSTEM_CONFIGURATION"].includes(key)) return;
+    if (historicalMode && !["DASHBOARD", "INVENTORY", "REPORTS", "STAFF_PERFORMANCE", "DEPARTMENT_REPORTS", "SHISHA_SALES", "MENU_PROFITABILITY", "SYSTEM_CONFIGURATION"].includes(key)) return;
     const destination = getAccountantSectionUrl(key);
     if (location.pathname !== destination) navigate(destination);
     setIsOpen(false);
