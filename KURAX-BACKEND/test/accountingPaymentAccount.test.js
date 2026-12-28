@@ -120,7 +120,7 @@ test('income statement excludes source orders that have cashier payment copies',
 
   assert.match(salesQuery, /payment_copy\.original_order_ids @> jsonb_build_array\(o\.id\)/);
   assert.match(salesQuery, /item->'drink_serving'->>'unit_selling_price'/);
-  assert.match(salesQuery, /LEAST\(/);
+  assert.match(salesQuery, /GREATEST\(/);
   assert.match(salesQuery, /recognized_unit\.value->>'paid'/);
   assert.match(salesQuery, /item->>'partial_amount_paid'/);
   assert.match(salesQuery, /o\.business_date/);
@@ -163,12 +163,12 @@ test('income statement excludes fully waived and voided amounts but retains part
 
   const refundsQuery = queries.find((sql) => sql.includes('FROM public.void_requests vr'));
   const refundProjection = refundsQuery.slice(0, refundsQuery.indexOf('FROM public.void_requests vr'));
-  assert.match(refundProjection, /LEAST\(/);
+  assert.match(refundProjection, /GREATEST\(/);
   assert.match(refundProjection, /complimentaryWaivedAmount/);
   const salesQuery = queries.find((sql) => sql.includes('FROM public.orders o'));
-  assert.match(salesQuery, /UPPER\(COALESCE\(item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
   assert.match(salesQuery, /COALESCE\(item->>'complimentary', 'false'\) = 'true'/);
-  assert.match(salesQuery, /GREATEST\(\s*0,\s*COALESCE\(/);
+  assert.match(salesQuery, /UPPER\(COALESCE\(item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
+  assert.match(salesQuery, /complimentaryWaivedAmount/);
 });
 
 test('income statement produces 165000 gross sales and 160000 net sales for the December scenario', async (t) => {

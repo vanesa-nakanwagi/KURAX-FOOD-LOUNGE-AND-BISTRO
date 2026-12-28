@@ -3,7 +3,8 @@ import pool from '../db.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import {
   orderItemGrossAmountSql,
-  orderItemNetAmountSql,
+  orderItemGrossSalesAmountSql,
+  orderItemNetSalesAmountSql,
   orderItemPayableAmountSql,
   orderItemSalesRecognizedSql,
 } from '../helpers/orderItemSalesAmounts.js';
@@ -100,12 +101,12 @@ async function getSalesRows(startDate, endDate, category, menuName, search) {
     SELECT MIN(NULLIF(BTRIM(item->>'name'), '')) AS menu_name,
            COALESCE(MIN(NULLIF(BTRIM(item->>'category'), '')), '') AS category,
            SUM(COALESCE(NULLIF(item->>'quantity', '')::numeric, 1)) AS quantity_sold,
-           SUM(${orderItemNetAmountSql('item')}) AS net_sales,
-           SUM(${orderItemGrossAmountSql('item')}) AS gross_sales,
+           SUM(${orderItemNetSalesAmountSql('item')}) AS net_sales,
+           SUM(${orderItemGrossSalesAmountSql('item')}) AS gross_sales,
            SUM(
              GREATEST(
                0,
-               ${orderItemGrossAmountSql('item')} - ${orderItemNetAmountSql('item')}
+               ${orderItemGrossSalesAmountSql('item')} - ${orderItemNetSalesAmountSql('item')}
              )
            ) AS discounts,
            SUM(COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0)) AS menu_discounts,

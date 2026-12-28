@@ -3,9 +3,8 @@ import pool from '../db.js';
 import { toSearchPattern } from './pagination.js';
 import { getOrderItemPayableAmount } from './complimentaryItems.js';
 import {
-  orderItemCollectedAmountSql,
-  orderItemGrossAmountSql,
-  orderItemPayableAmountSql,
+  orderItemGrossSalesAmountSql,
+  orderItemNetSalesAmountSql,
   orderItemSalesRecognizedSql,
 } from './orderItemSalesAmounts.js';
 
@@ -1508,44 +1507,8 @@ export async function getTrialBalance(startDate, endDate, startTime = null, endT
 
 export async function getIncomeStatement(startDate, endDate, startTime = null, endTime = null) {
   const recognizedItem = orderItemSalesRecognizedSql('item');
-  const grossItemAmount = orderItemGrossAmountSql('item');
-  const rawPayableAmount = orderItemPayableAmountSql('item');
-  const fullComplimentaryItem = `(
-    COALESCE(item->>'complimentary', 'false') = 'true'
-    AND GREATEST(
-      0,
-      ${grossItemAmount} - COALESCE(NULLIF(item->>'complimentaryWaivedAmount', '')::numeric, 0)
-    ) <= 0
-  )`;
-  const payableAmount = `CASE
-    WHEN UPPER(COALESCE(item->>'payment_method', '')) = 'COMPLIMENTARY'
-      OR ${fullComplimentaryItem}
-    THEN 0
-    ELSE GREATEST(
-      0,
-      LEAST(
-        ${rawPayableAmount},
-        ${grossItemAmount} - COALESCE(NULLIF(item->>'complimentaryWaivedAmount', '')::numeric, 0)
-      )
-    )
-  END`;
-  const collectedAmount = `LEAST(${payableAmount}, ${orderItemCollectedAmountSql('item')})`;
-  const recognizedAmount = `CASE
-    WHEN approved_credit.id IS NOT NULL
-      OR COALESCE(item->>'creditApproved', 'false') = 'true'
-      OR COALESCE(item->>'_approvedCreditSale', 'false') = 'true'
-      OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true
-        AND COALESCE(item->>'creditRequested', 'false') <> 'true'
-        AND COALESCE(item->>'creditApproved', 'false') <> 'true'
-        AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%')
-    THEN ${payableAmount}
-    ELSE ${collectedAmount}
-  END`;
-  const recognizedGrossAmount = `CASE
-    WHEN ${payableAmount} > 0
-    THEN ${grossItemAmount} * (${recognizedAmount} / ${payableAmount})
-    ELSE ${grossItemAmount}
-  END`;
+  const grossSalesAmount = orderItemGrossSalesAmountSql('item');
+  const netSalesAmount = orderItemNetSalesAmountSql('item');
   const [result, salesResult, refundsResult] = await Promise.all([pool.query(
     `SELECT
        coa.code,
@@ -1572,23 +1535,20 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
          WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
            OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
          THEN 0
-         ELSE ${recognizedAmount}
+         ELSE ${netSalesAmount}
        END AS amount,
        CASE
          WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
            OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-            OR ${fullComplimentaryItem}
          THEN 0
-         ELSE ${recognizedGrossAmount}
+         ELSE ${grossSalesAmount}
        END AS gross_amount,
        CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
                   OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-         THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0)
-           * CASE WHEN ${payableAmount} > 0 THEN (${recognizedAmount} / ${payableAmount}) ELSE 1 END END AS menu_discount_amount,
+         THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) END AS menu_discount_amount,
        CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
                   OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-         THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0)
-           * CASE WHEN ${payableAmount} > 0 THEN (${recognizedAmount} / ${payableAmount}) ELSE 1 END END AS special_discount_amount
+         THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) END AS special_discount_amount
      FROM public.orders o
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)
      LEFT JOIN LATERAL (
@@ -1638,7 +1598,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     [startDate, endDate, startTime, endTime]
   ), pool.query(
     `SELECT item->>'station' AS station, item->>'category' AS category,
-            ${recognizedAmount} AS amount
+            ${netSalesAmount} AS amount
      FROM public.void_requests vr
      JOIN public.orders o ON o.id = vr.order_id
      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   orderItemGrossAmountSql,
+  orderItemGrossSalesAmountSql,
+  orderItemNetSalesAmountSql,
   orderItemNetAmountSql,
   orderItemPayableAmountSql,
   orderItemCollectedAmountSql,
@@ -16,6 +18,15 @@ test('gross sales SQL uses the original price snapshot before any discount', () 
   assert.match(expression, /order_items\.item->>'originalLineAmount'/);
   assert.match(expression, /order_items\.item->>'originalUnitPrice'/);
   assert.match(expression, /order_items\.item->>'price'/);
+});
+
+test('gross and net sales SQL exclude fully complimentary items', () => {
+  const gross = orderItemGrossSalesAmountSql('order_items.item');
+  const net = orderItemNetSalesAmountSql('order_items.item');
+
+  assert.match(gross, /UPPER\(COALESCE\(order_items\.item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
+  assert.match(gross, /order_items\.item->>'complimentary'/);
+  assert.match(net, /order_items\.item->>'complimentaryWaivedAmount'/);
 });
 
 test('serving prices take precedence over stale bottle amounts in gross and payable SQL', () => {

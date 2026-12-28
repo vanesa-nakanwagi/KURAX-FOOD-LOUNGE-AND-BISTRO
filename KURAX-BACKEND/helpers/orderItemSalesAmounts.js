@@ -130,6 +130,34 @@ export function orderItemGrossAmountSql(item = 'item') {
   return originalAmountSql(item);
 }
 
+export function orderItemFullComplimentarySql(item = 'item') {
+  return `(
+    UPPER(COALESCE(${item}->>'payment_method', '')) = 'COMPLIMENTARY'
+    OR (
+      COALESCE(${item}->>'complimentary', 'false') = 'true'
+      AND GREATEST(
+        0,
+        ${originalAmountSql(item)}
+          - COALESCE(NULLIF(${item}->>'complimentaryWaivedAmount', '')::numeric, 0)
+      ) <= 0
+    )
+  )`;
+}
+
+export function orderItemGrossSalesAmountSql(item = 'item') {
+  return `CASE
+    WHEN ${orderItemFullComplimentarySql(item)} THEN 0
+    ELSE ${originalAmountSql(item)}
+  END`;
+}
+
+export function orderItemNetSalesAmountSql(item = 'item') {
+  return `CASE
+    WHEN ${orderItemFullComplimentarySql(item)} THEN 0
+    ELSE ${orderItemNetAmountSql(item)}
+  END`;
+}
+
 export function orderItemNetAmountSql(item = 'item') {
   return `GREATEST(
     0,
