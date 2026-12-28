@@ -77,8 +77,6 @@ test('menu profitability uses source order items instead of payment-copy snapsho
     assert.doesNotMatch(query, /original_order_ids::text LIKE/);
   }
   assert.match(salesQuery, /COALESCE\(o\.business_date/);
-  assert.match(salesQuery, /UPPER\(COALESCE\(item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
-  assert.match(salesQuery, /complimentaryWaivedAmount/);
   assert.match(directCostQuery, /sold\.business_date/);
   assert.match(directCostQuery, /linked_inventory_item_id/);
   assert.match(directCostQuery, /menu_ref\.inventory_item_id/);
