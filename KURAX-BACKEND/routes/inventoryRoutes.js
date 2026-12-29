@@ -463,6 +463,169 @@ function sendOpeningInventoryError(res, error, fallback) {
   return res.status(status).json({ error: status >= 500 ? fallback : error.message });
 }
 
+async function postOpeningInventoryBatch(client, id, actor) {
+  const batchResult = await client.query(
+    `SELECT * FROM public.opening_inventory_batches WHERE id = $1 FOR UPDATE`,
+    [id]
+  );
+  const batch = batchResult.rows[0];
+  if (!batch) throw Object.assign(new Error('Opening inventory batch not found.'), { statusCode: 404 });
+  assertOpeningInventoryCanPost(batch);
+
+  const equityResult = await client.query(
+    `SELECT * FROM public.chart_of_accounts
+     WHERE code = $1 AND category = 'Equity' AND is_active = true
+     FOR SHARE`,
+    [batch.equity_account_code]
+  );
+  const equityAccount = equityResult.rows[0];
+  if (!equityAccount || equityAccount.is_postable === false) {
+    throw Object.assign(new Error('The selected opening balance equity account is no longer active and postable.'), { statusCode: 409 });
+  }
+
+  const lineResult = await client.query(
+    `SELECT line.*, item.item_name, item.station AS item_station, item.unit AS item_unit,
+            item.current_quantity, item.inventory_value, item.location_id AS current_location_id
+     FROM public.opening_inventory_lines line
+     JOIN public.inventory_items item ON item.id = line.item_id AND item.is_active = true
+     WHERE line.batch_id = $1 AND line.station IN ('KITCHEN','BAR','BARISTA')
+     ORDER BY line.item_id
+     FOR UPDATE OF item`,
+    [id]
+  );
+  if (!lineResult.rows.length) {
+    throw Object.assign(new Error('The opening inventory batch has no eligible inventory lines.'), { statusCode: 409 });
+  }
+  const linesTotalCents = lineResult.rows.reduce(
+    (sum, line) => sum + Math.round(Number(line.total_value || 0) * 100),
+    0
+  );
+  const batchTotalCents = Math.round(Number(batch.total_value) * 100);
+  if (linesTotalCents !== batchTotalCents) {
+    throw Object.assign(new Error('The batch total does not match its inventory lines.'), { statusCode: 409 });
+  }
+  if (lineResult.rows.some((line) => normalizeInventoryStation(line.item_station) !== line.station)) {
+    throw Object.assign(new Error('An item department changed after recording. Reconcile the batch before posting.'), { statusCode: 409 });
+  }
+
+  const alreadyPosted = await client.query(
+    `SELECT item_id FROM public.opening_inventory_lines
+     WHERE item_id = ANY($1::int[]) AND posted_at IS NOT NULL
+     LIMIT 1`,
+    [lineResult.rows.map((line) => line.item_id)]
+  );
+  assertOpeningInventoryItemsNotPosted(alreadyPosted.rows);
+
+  for (const line of lineResult.rows) {
+    if (Number(line.current_location_id || 0) !== Number(line.expected_location_id || 0)) {
+      throw Object.assign(new Error(`${line.item_name} storage location changed after recording. Reconcile the batch before posting.`), { statusCode: 409 });
+    }
+    if (line.current_location_id && Number(line.current_location_id) !== Number(line.location_id)) {
+      throw Object.assign(new Error(`${line.item_name} is assigned to a different storage location.`), { statusCode: 409 });
+    }
+
+    const stock = applyOpeningInventoryLineToStock(line, line);
+    const updateResult = await client.query(
+      `UPDATE public.inventory_items
+       SET current_quantity = $1, unit_cost = $2, inventory_value = $3,
+           location_id = $4, updated_by = $5, updated_at = NOW()
+       WHERE id = $6 AND current_quantity = $7 AND inventory_value = $8
+       RETURNING id`,
+      [
+        stock.current_quantity,
+        stock.unit_cost,
+        stock.inventory_value,
+        line.location_id,
+        actor.name,
+        line.item_id,
+        line.expected_quantity,
+        line.expected_inventory_value,
+      ]
+    );
+    if (!updateResult.rowCount) {
+      throw Object.assign(new Error(`${line.item_name} stock changed while posting. No opening balance was posted.`), { statusCode: 409 });
+    }
+    await client.query(
+      `INSERT INTO public.inventory_transactions
+         (item_id, reference_number, transaction_type, quantity, unit, unit_cost, total_value,
+          source_location_id, destination_location_id, station, business_date, created_by, notes)
+       VALUES ($1, $2, 'OPENING_STOCK', $3, $4, $5, $6, NULL, $7, $8, $9, $10, $11)`,
+      [
+        line.item_id,
+        batch.reference,
+        line.quantity,
+        normalizeInventoryUnit(line.item_unit || line.unit || 'kg'),
+        line.unit_cost,
+        line.total_value,
+        line.location_id,
+        line.station,
+        batch.business_date,
+        actor.name,
+        `Opening inventory ${batch.reference}: ${batch.notes}`,
+      ]
+    );
+  }
+
+  const journal = await createJournalEntry({
+    entryDate: batch.business_date,
+    description: `Opening inventory ${batch.reference}`,
+    sourceTransaction: `OPENING-INVENTORY:${batch.id}`,
+    reference: batch.reference,
+    postedBy: actor.name,
+    postedByStaffId: actor.id,
+    lines: buildOpeningInventoryJournalLines(batch.total_value, equityAccount),
+    queryable: client,
+  });
+  await client.query(
+    `UPDATE public.opening_inventory_lines SET posted_at = NOW() WHERE batch_id = $1`,
+    [id]
+  );
+  const postedResult = await client.query(
+    `UPDATE public.opening_inventory_batches
+     SET status = 'Posted', posted_by_staff_id = $2, posted_by = $3,
+         posted_at = NOW(), journal_entry_id = $4, updated_at = NOW()
+     WHERE id = $1 AND status IN ('Posting', 'Pending Approval', 'Approved')
+       AND journal_entry_id IS NULL AND posted_at IS NULL
+     RETURNING *`,
+    [id, actor.id, actor.name, journal.id]
+  );
+  if (!postedResult.rowCount) {
+    throw Object.assign(new Error('The opening inventory batch changed before posting completed.'), { statusCode: 409 });
+  }
+
+  await client.query(
+    `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
+     VALUES ('opening_inventory_batch', $1, 'posted', $2, $3)`,
+    [
+      id,
+      actor.name,
+      JSON.stringify({
+        reference: batch.reference,
+        journal_reference: journal.reference,
+        journal_entry_id: journal.id,
+        total_value: Number(batch.total_value),
+        item_count: lineResult.rows.length,
+        items: lineResult.rows.map((line) => ({
+          item_id: line.item_id,
+          station: line.station,
+          location_id: line.location_id,
+          quantity: Number(line.quantity),
+          unit_cost: Number(line.unit_cost),
+          total_value: Number(line.total_value),
+        })),
+      }),
+    ]
+  );
+  await enqueueCacheInvalidation({
+    queryable: client,
+    groups: ['inventory-dashboard', 'inventory-stock', 'inventory-reports', 'accounting-reports', 'historical-summary', 'monthly-profit'],
+    payload: { source: 'opening-inventory', identifier: batch.reference },
+    eventKey: `opening-inventory:${id}`,
+  });
+
+  return { batch: postedResult.rows[0], journal };
+}
+
 router.get('/opening-inventory/options', authenticateOpeningInventoryActor, async (req, res) => {
   try {
     const [accounts, items] = await Promise.all([
@@ -493,7 +656,6 @@ router.get('/opening-inventory/options', authenticateOpeningInventoryActor, asyn
         inventory_value: Number(item.inventory_value || 0),
       })),
       capabilities: {
-        can_approve: ['MANAGER', 'DIRECTOR'].includes(req.inventoryActor.role),
         can_post: req.inventoryActor.role === 'ACCOUNTANT',
       },
     });
@@ -550,7 +712,6 @@ router.get('/opening-inventory', authenticateOpeningInventoryActor, async (req, 
         lines: linesByBatch.get(batch.id) || [],
       })),
       capabilities: {
-        can_approve: ['MANAGER', 'DIRECTOR'].includes(req.inventoryActor.role),
         can_post: req.inventoryActor.role === 'ACCOUNTANT',
       },
     });
@@ -632,7 +793,7 @@ router.post('/opening-inventory', authenticateAccountant, async (req, res) => {
       `INSERT INTO public.opening_inventory_batches
          (reference, business_date, equity_account_code, status, total_value, notes,
           created_by_staff_id, created_by)
-       VALUES ($1, $2, $3, 'Pending Approval', $4, $5, $6, $7)
+       VALUES ($1, $2, $3, 'Posting', $4, $5, $6, $7)
        RETURNING *`,
       [
         reference,
@@ -671,7 +832,7 @@ router.post('/opening-inventory', authenticateAccountant, async (req, res) => {
 
     await client.query(
       `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
-       VALUES ('opening_inventory_batch', $1, 'submitted', $2, $3)`,
+       VALUES ('opening_inventory_batch', $1, 'recorded', $2, $3)`,
       [
         savedBatch.id,
         req.inventoryActor.name,
@@ -692,105 +853,20 @@ router.post('/opening-inventory', authenticateAccountant, async (req, res) => {
         }),
       ]
     );
+    const postedBatch = await postOpeningInventoryBatch(client, savedBatch.id, req.inventoryActor);
     await client.query('COMMIT');
-    res.status(201).json({ batch: { ...savedBatch, lines: batch.items } });
+    try {
+      await invalidateInventoryCaches();
+    } catch (cacheError) {
+      console.error('Opening inventory posted, but inventory cache invalidation failed:', cacheError.message);
+    }
+    res.status(201).json(postedBatch);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
-    sendOpeningInventoryError(res, error, 'Could not submit opening inventory.');
-  } finally {
-    client.release();
-  }
-});
-
-router.post('/opening-inventory/:id/approve', authenticateOpeningInventoryActor, async (req, res) => {
-  if (!['MANAGER', 'DIRECTOR'].includes(req.inventoryActor.role)) {
-    return res.status(403).json({ error: 'Only a manager or director can approve opening inventory.' });
-  }
-  const id = openingInventoryBatchId(req.params.id);
-  if (!id) return res.status(400).json({ error: 'A valid opening inventory batch is required.' });
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const batchResult = await client.query(
-      `SELECT * FROM public.opening_inventory_batches WHERE id = $1 FOR UPDATE`,
-      [id]
-    );
-    const batch = batchResult.rows[0];
-    if (!batch) throw Object.assign(new Error('Opening inventory batch not found.'), { statusCode: 404 });
-    if (batch.status !== 'Pending Approval') {
-      throw Object.assign(new Error('Only pending opening inventory can be approved.'), { statusCode: 409 });
+    if (error?.code === '23505') {
+      return res.status(409).json({ error: 'An opening inventory balance has already been posted for at least one selected item.' });
     }
-    if (Number(batch.created_by_staff_id) === Number(req.inventoryActor.id)) {
-      throw Object.assign(new Error('The person who submitted the batch cannot approve it.'), { statusCode: 403 });
-    }
-    const updated = await client.query(
-      `UPDATE public.opening_inventory_batches
-       SET status = 'Approved', approved_by_staff_id = $2, approved_by = $3,
-           approved_at = NOW(), updated_at = NOW()
-       WHERE id = $1 AND status = 'Pending Approval'
-       RETURNING *`,
-      [id, req.inventoryActor.id, req.inventoryActor.name]
-    );
-    await client.query(
-      `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
-       VALUES ('opening_inventory_batch', $1, 'approved', $2, $3)`,
-      [id, req.inventoryActor.name, JSON.stringify({ reference: batch.reference, total_value: batch.total_value })]
-    );
-    await client.query('COMMIT');
-    res.json({ batch: updated.rows[0] });
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    sendOpeningInventoryError(res, error, 'Could not approve opening inventory.');
-  } finally {
-    client.release();
-  }
-});
-
-router.post('/opening-inventory/:id/reject', authenticateOpeningInventoryActor, async (req, res) => {
-  if (!['MANAGER', 'DIRECTOR'].includes(req.inventoryActor.role)) {
-    return res.status(403).json({ error: 'Only a manager or director can reject opening inventory.' });
-  }
-  const id = openingInventoryBatchId(req.params.id);
-  const reason = String(req.body?.reason || '').trim();
-  if (!id) return res.status(400).json({ error: 'A valid opening inventory batch is required.' });
-  if (reason.length < 3 || reason.length > 500) {
-    return res.status(400).json({ error: 'Enter a rejection reason of 3 to 500 characters.' });
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const batchResult = await client.query(
-      `SELECT * FROM public.opening_inventory_batches WHERE id = $1 FOR UPDATE`,
-      [id]
-    );
-    const batch = batchResult.rows[0];
-    if (!batch) throw Object.assign(new Error('Opening inventory batch not found.'), { statusCode: 404 });
-    if (batch.status !== 'Pending Approval') {
-      throw Object.assign(new Error('Only pending opening inventory can be rejected.'), { statusCode: 409 });
-    }
-    if (Number(batch.created_by_staff_id) === Number(req.inventoryActor.id)) {
-      throw Object.assign(new Error('The person who submitted the batch cannot reject it.'), { statusCode: 403 });
-    }
-    const updated = await client.query(
-      `UPDATE public.opening_inventory_batches
-       SET status = 'Rejected', rejected_by_staff_id = $2, rejected_by = $3,
-           rejected_at = NOW(), rejection_reason = $4, updated_at = NOW()
-       WHERE id = $1 AND status = 'Pending Approval'
-       RETURNING *`,
-      [id, req.inventoryActor.id, req.inventoryActor.name, reason]
-    );
-    await client.query(
-      `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
-       VALUES ('opening_inventory_batch', $1, 'rejected', $2, $3)`,
-      [id, req.inventoryActor.name, JSON.stringify({ reference: batch.reference, reason })]
-    );
-    await client.query('COMMIT');
-    res.json({ batch: updated.rows[0] });
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    sendOpeningInventoryError(res, error, 'Could not reject opening inventory.');
+    sendOpeningInventoryError(res, error, 'Could not record and post opening inventory.');
   } finally {
     client.release();
   }
@@ -803,167 +879,14 @@ router.post('/opening-inventory/:id/post', authenticateAccountant, async (req, r
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const batchResult = await client.query(
-      `SELECT * FROM public.opening_inventory_batches WHERE id = $1 FOR UPDATE`,
-      [id]
-    );
-    const batch = batchResult.rows[0];
-    if (!batch) throw Object.assign(new Error('Opening inventory batch not found.'), { statusCode: 404 });
-    assertOpeningInventoryCanPost(batch);
-
-    const equityResult = await client.query(
-      `SELECT * FROM public.chart_of_accounts
-       WHERE code = $1 AND category = 'Equity' AND is_active = true
-       FOR SHARE`,
-      [batch.equity_account_code]
-    );
-    const equityAccount = equityResult.rows[0];
-    if (!equityAccount || equityAccount.is_postable === false) {
-      throw Object.assign(new Error('The approved opening balance equity account is no longer active and postable.'), { statusCode: 409 });
-    }
-    const lineResult = await client.query(
-      `SELECT line.*, item.item_name, item.station AS item_station, item.unit AS item_unit,
-              item.current_quantity, item.inventory_value, item.location_id AS current_location_id
-       FROM public.opening_inventory_lines line
-       JOIN public.inventory_items item ON item.id = line.item_id AND item.is_active = true
-       WHERE line.batch_id = $1 AND line.station IN ('KITCHEN','BAR','BARISTA')
-       ORDER BY line.item_id
-       FOR UPDATE OF item`,
-      [id]
-    );
-    if (!lineResult.rows.length) {
-      throw Object.assign(new Error('The approved batch has no eligible inventory lines.'), { statusCode: 409 });
-    }
-    const linesTotalCents = lineResult.rows.reduce(
-      (sum, line) => sum + Math.round(Number(line.total_value || 0) * 100),
-      0
-    );
-    const batchTotalCents = Math.round(Number(batch.total_value) * 100);
-    if (linesTotalCents !== batchTotalCents) {
-      throw Object.assign(new Error('The approved batch total does not match its inventory lines.'), { statusCode: 409 });
-    }
-    if (lineResult.rows.some((line) => normalizeInventoryStation(line.item_station) !== line.station)) {
-      throw Object.assign(new Error('An item department changed after approval. Reconcile the batch before posting.'), { statusCode: 409 });
-    }
-
-    const alreadyPosted = await client.query(
-      `SELECT item_id FROM public.opening_inventory_lines
-       WHERE item_id = ANY($1::int[]) AND posted_at IS NOT NULL
-       LIMIT 1`,
-      [lineResult.rows.map((line) => line.item_id)]
-    );
-    assertOpeningInventoryItemsNotPosted(alreadyPosted.rows);
-
-    for (const line of lineResult.rows) {
-      if (Number(line.current_location_id || 0) !== Number(line.expected_location_id || 0)) {
-        throw Object.assign(new Error(`${line.item_name} storage location changed after submission. Reconcile the batch before posting.`), { statusCode: 409 });
-      }
-      if (line.current_location_id && Number(line.current_location_id) !== Number(line.location_id)) {
-        throw Object.assign(new Error(`${line.item_name} is assigned to a different storage location.`), { statusCode: 409 });
-      }
-      const stock = applyOpeningInventoryLineToStock(line, line);
-      const updateResult = await client.query(
-        `UPDATE public.inventory_items
-         SET current_quantity = $1, unit_cost = $2, inventory_value = $3,
-             location_id = $4, updated_by = $5, updated_at = NOW()
-         WHERE id = $6 AND current_quantity = $7 AND inventory_value = $8
-         RETURNING id`,
-        [
-          stock.current_quantity,
-          stock.unit_cost,
-          stock.inventory_value,
-          line.location_id,
-          req.inventoryActor.name,
-          line.item_id,
-          line.expected_quantity,
-          line.expected_inventory_value,
-        ]
-      );
-      if (!updateResult.rowCount) {
-        throw Object.assign(new Error(`${line.item_name} stock changed while posting. No opening balance was posted.`), { statusCode: 409 });
-      }
-      await client.query(
-        `INSERT INTO public.inventory_transactions
-           (item_id, reference_number, transaction_type, quantity, unit, unit_cost, total_value,
-            source_location_id, destination_location_id, station, business_date, created_by, notes)
-         VALUES ($1, $2, 'OPENING_STOCK', $3, $4, $5, $6, NULL, $7, $8, $9, $10, $11)`,
-        [
-          line.item_id,
-          batch.reference,
-          line.quantity,
-          normalizeInventoryUnit(line.item_unit || line.unit || 'kg'),
-          line.unit_cost,
-          line.total_value,
-          line.location_id,
-          line.station,
-          batch.business_date,
-          req.inventoryActor.name,
-          `Approved opening inventory ${batch.reference}: ${batch.notes}`,
-        ]
-      );
-    }
-
-    const journal = await createJournalEntry({
-      entryDate: batch.business_date,
-      description: `Opening inventory ${batch.reference}`,
-      sourceTransaction: `OPENING-INVENTORY:${batch.id}`,
-      reference: batch.reference,
-      postedBy: req.inventoryActor.name,
-      postedByStaffId: req.inventoryActor.id,
-      lines: buildOpeningInventoryJournalLines(batch.total_value, equityAccount),
-      queryable: client,
-    });
-    await client.query(
-      `UPDATE public.opening_inventory_lines SET posted_at = NOW() WHERE batch_id = $1`,
-      [id]
-    );
-    const postedResult = await client.query(
-      `UPDATE public.opening_inventory_batches
-       SET status = 'Posted', posted_by_staff_id = $2, posted_by = $3,
-           posted_at = NOW(), journal_entry_id = $4, updated_at = NOW()
-       WHERE id = $1 AND status = 'Approved' AND journal_entry_id IS NULL AND posted_at IS NULL
-       RETURNING *`,
-      [id, req.inventoryActor.id, req.inventoryActor.name, journal.id]
-    );
-    if (!postedResult.rowCount) {
-      throw Object.assign(new Error('The opening inventory batch was changed before posting completed.'), { statusCode: 409 });
-    }
-    await client.query(
-      `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
-       VALUES ('opening_inventory_batch', $1, 'posted', $2, $3)`,
-      [
-        id,
-        req.inventoryActor.name,
-        JSON.stringify({
-          reference: batch.reference,
-          journal_reference: journal.reference,
-          journal_entry_id: journal.id,
-          total_value: Number(batch.total_value),
-          item_count: lineResult.rows.length,
-          items: lineResult.rows.map((line) => ({
-            item_id: line.item_id,
-            station: line.station,
-            location_id: line.location_id,
-            quantity: Number(line.quantity),
-            unit_cost: Number(line.unit_cost),
-            total_value: Number(line.total_value),
-          })),
-        }),
-      ]
-    );
-    await enqueueCacheInvalidation({
-      queryable: client,
-      groups: ['inventory-dashboard', 'inventory-stock', 'inventory-reports', 'accounting-reports', 'historical-summary', 'monthly-profit'],
-      payload: { source: 'opening-inventory', identifier: batch.reference },
-      eventKey: `opening-inventory:${id}`,
-    });
+    const postedBatch = await postOpeningInventoryBatch(client, id, req.inventoryActor);
     await client.query('COMMIT');
     try {
       await invalidateInventoryCaches();
     } catch (cacheError) {
       console.error('Opening inventory posted, but inventory cache invalidation failed:', cacheError.message);
     }
-    res.json({ batch: postedResult.rows[0], journal });
+    res.json(postedBatch);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     if (error?.code === '23505') {

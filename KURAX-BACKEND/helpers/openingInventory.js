@@ -98,7 +98,7 @@ export function applyOpeningInventoryLineToStock(item, line) {
   if (Math.abs(currentQuantity - expectedQuantity) > 0.0001
     || Math.abs(currentValue - expectedValue) > 0.01) {
     throw Object.assign(
-      new Error(`Stock for ${item?.item_name || 'this item'} changed after the opening inventory was submitted. Reconcile it before posting.`),
+      new Error(`Stock for ${item?.item_name || 'this item'} changed after the opening inventory was recorded. Reconcile it before posting.`),
       { statusCode: 409 }
     );
   }
@@ -117,11 +117,11 @@ export function applyOpeningInventoryLineToStock(item, line) {
 }
 
 export function assertOpeningInventoryCanPost(batch) {
-  if (batch?.status !== 'Approved') {
-    throw Object.assign(new Error('Only an approved opening inventory batch can be posted.'), { statusCode: 409 });
-  }
-  if (batch.journal_entry_id || batch.posted_at) {
+  if (batch?.journal_entry_id || batch?.posted_at) {
     throw Object.assign(new Error('This opening inventory batch has already been posted.'), { statusCode: 409 });
+  }
+  if (!['Posting', 'Pending Approval', 'Approved'].includes(batch?.status)) {
+    throw Object.assign(new Error('This opening inventory batch is not available for posting.'), { statusCode: 409 });
   }
 }
 

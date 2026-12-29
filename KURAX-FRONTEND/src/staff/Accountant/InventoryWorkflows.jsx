@@ -983,6 +983,7 @@ function OpeningInventoryWorkflow({ locations, records, onAction }) {
   const usedItemIds = new Set(form.items.map((line) => String(line.item_id)).filter(Boolean));
   const createBatch = async (event) => {
     event.preventDefault();
+    if (!window.confirm(`Record and post this opening inventory of UGX ${totalValue.toLocaleString()} now? This immediately updates inventory and the General Ledger and cannot be posted again.`)) return;
     setSaving(true);
     const result = await onAction('opening-inventory', {
       ...form,
@@ -996,7 +997,7 @@ function OpeningInventoryWorkflow({ locations, records, onAction }) {
           location_id: Number(line.location_id),
         };
       }),
-    }, 'POST', 'Opening inventory submitted for approval. Stock and accounting balances will not change until it is approved and posted.');
+    }, 'POST', 'Opening inventory recorded and posted to inventory and the General Ledger.');
     if (result) {
       setForm((current) => ({
         ...current,
@@ -1007,20 +1008,11 @@ function OpeningInventoryWorkflow({ locations, records, onAction }) {
     }
     setSaving(false);
   };
-  const approveBatch = async (batch) => {
-    await onAction(`opening-inventory/${batch.id}/approve`, {}, 'POST', `${batch.reference} approved. An Accountant can now post it.`);
-  };
-  const rejectBatch = async (batch) => {
-    const reason = window.prompt(`Reason for rejecting ${batch.reference}?`);
-    if (!reason || reason.trim().length < 3) return;
-    await onAction(`opening-inventory/${batch.id}/reject`, { reason: reason.trim() }, 'POST', `${batch.reference} rejected.`);
-  };
   const postBatch = async (batch) => {
     if (!window.confirm(`Post ${batch.reference} to inventory and the General Ledger for UGX ${Number(batch.total_value).toLocaleString()}? This cannot be edited or posted again.`)) return;
     await onAction(`opening-inventory/${batch.id}/post`, {}, 'POST', `${batch.reference} posted to inventory and the General Ledger.`);
   };
   const canCreate = options.capabilities?.can_post === true;
-  const canApprove = openingData.capabilities?.can_approve === true;
   const canPost = openingData.capabilities?.can_post === true;
 
   return (
@@ -1028,7 +1020,7 @@ function OpeningInventoryWorkflow({ locations, records, onAction }) {
       {canCreate && (
         <Panel
           title="Record opening inventory"
-          description="Enter the verified handover count and documented cost. A Manager or Director must approve the batch before an Accountant can post it."
+          description="Enter the verified handover count and documented cost. Recording posts the stock and balanced journal immediately."
         >
           <form onSubmit={createBatch} className="space-y-5">
             <div className="grid gap-3 md:grid-cols-3">
@@ -1076,13 +1068,13 @@ function OpeningInventoryWorkflow({ locations, records, onAction }) {
                   </div>
                 );
               })}
-              {!eligibleItems.length && <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">No eligible zero-stock items are available. Existing stock is not overwritten; reconcile any item with recorded stock before submitting an opening balance.</p>}
+              {!eligibleItems.length && <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">No eligible zero-stock items are available. Existing stock is not overwritten; reconcile any item with recorded stock before recording an opening balance.</p>}
               <button type="button" onClick={addLine} className="rounded-lg border border-zinc-300 px-3 py-2 text-xs font-bold text-zinc-700">Add item</button>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 pt-4">
               <p className="text-sm font-black text-zinc-900">Total opening inventory: UGX {totalValue.toLocaleString()}</p>
               <SubmitButton disabled={saving || !eligibleItems.length || !options.equity_accounts?.length || totalValue <= 0}>
-                {saving ? 'Submitting…' : 'Submit for approval'}
+                {saving ? 'Posting…' : 'Record and post inventory'}
               </SubmitButton>
             </div>
             <p className="text-xs text-zinc-500">Only Kitchen/Food, Bar, and Barista inventory is supported. Shisha is excluded. Use documented unit costs, not estimated values.</p>
@@ -1090,11 +1082,11 @@ function OpeningInventoryWorkflow({ locations, records, onAction }) {
         </Panel>
       )}
 
-      <Panel title="Opening inventory approvals and history" description="Submitted batches are immutable. Approved batches require an Accountant to post; posted batches cannot be changed or posted again.">
+      <Panel title="Opening inventory history" description="New entries post immediately. Posted batches are immutable; older unposted batches can be posted directly by an Accountant.">
         <div className="overflow-x-auto">
           <table className="min-w-full text-left text-xs">
             <thead className="bg-zinc-100 text-zinc-600">
-              <tr>{['Reference / Date', 'Items', 'Equity account', 'Total value (UGX)', 'Status', 'Created by', 'Approved by', 'Posted by', 'Actions'].map((label) => <th key={label} className="px-3 py-2 font-black uppercase tracking-wide">{label}</th>)}</tr>
+              <tr>{['Reference / Date', 'Items', 'Equity account', 'Total value (UGX)', 'Status', 'Recorded by', 'Posted by', 'Actions'].map((label) => <th key={label} className="px-3 py-2 font-black uppercase tracking-wide">{label}</th>)}</tr>
             </thead>
             <tbody>
               {(openingData.batches || []).map((batch) => (
@@ -1107,25 +1099,18 @@ function OpeningInventoryWorkflow({ locations, records, onAction }) {
                   </td>
                   <td className="px-3 py-3">{batch.equity_account_code} · {batch.equity_account_name}</td>
                   <td className="px-3 py-3 font-bold">{Number(batch.total_value || 0).toLocaleString()}</td>
-                  <td className="px-3 py-3 font-bold">{batch.status}{batch.rejection_reason ? ` · ${batch.rejection_reason}` : ''}</td>
+                  <td className="px-3 py-3 font-bold">{['Pending Approval', 'Approved'].includes(batch.status) ? 'Ready to post' : batch.status}{batch.rejection_reason ? ` · ${batch.rejection_reason}` : ''}</td>
                   <td className="px-3 py-3">{batch.created_by || '—'}</td>
-                  <td className="px-3 py-3">{batch.approved_by || batch.rejected_by || '—'}<div className="text-[10px] text-zinc-500">{batch.approved_at || batch.rejected_at ? new Date(batch.approved_at || batch.rejected_at).toLocaleString() : ''}</div></td>
                   <td className="px-3 py-3">{batch.posted_by || '—'}<div className="text-[10px] text-zinc-500">{batch.posted_at ? new Date(batch.posted_at).toLocaleString() : batch.journal_reference || ''}</div></td>
                   <td className="space-x-2 whitespace-nowrap px-3 py-3">
-                    {canApprove && batch.status === 'Pending Approval' && (
-                      <>
-                        <button type="button" onClick={() => approveBatch(batch)} className="font-bold text-emerald-700">Approve</button>
-                        <button type="button" onClick={() => rejectBatch(batch)} className="font-bold text-rose-700">Reject</button>
-                      </>
-                    )}
-                    {canPost && batch.status === 'Approved' && (
+                    {canPost && ['Pending Approval', 'Approved'].includes(batch.status) && (
                       <button type="button" onClick={() => postBatch(batch)} className="font-bold text-blue-700">Post</button>
                     )}
                     {batch.journal_reference && <span className="text-zinc-500">Journal {batch.journal_reference}</span>}
                   </td>
                 </tr>
               ))}
-              {!openingData.batches?.length && <tr><td colSpan={9} className="px-3 py-8 text-center text-zinc-500">No opening inventory batches have been submitted.</td></tr>}
+              {!openingData.batches?.length && <tr><td colSpan={8} className="px-3 py-8 text-center text-zinc-500">No opening inventory has been recorded.</td></tr>}
             </tbody>
           </table>
         </div>

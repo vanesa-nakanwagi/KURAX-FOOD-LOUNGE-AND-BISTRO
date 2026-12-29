@@ -59,7 +59,7 @@ test('posting initializes inventory quantity and valuation without overwriting e
   assert.throws(() => applyOpeningInventoryLineToStock({
     ...item,
     current_quantity: '1',
-  }, line), /changed after the opening inventory was submitted/);
+  }, line), /changed after the opening inventory was recorded/);
 });
 
 test('opening inventory journal debits inventory and credits the selected equity account equally', () => {
@@ -72,14 +72,16 @@ test('opening inventory journal debits inventory and credits the selected equity
   assert.equal(credits, 22600);
 });
 
-test('opening inventory can only post once and only after approval', () => {
-  assert.throws(() => assertOpeningInventoryCanPost({ status: 'Pending Approval' }), /Only an approved/);
+test('opening inventory can post directly and cannot be posted twice or after rejection', () => {
+  assert.doesNotThrow(() => assertOpeningInventoryCanPost({ status: 'Posting' }));
+  assert.doesNotThrow(() => assertOpeningInventoryCanPost({ status: 'Pending Approval' }));
+  assert.doesNotThrow(() => assertOpeningInventoryCanPost({ status: 'Approved' }));
+  assert.throws(() => assertOpeningInventoryCanPost({ status: 'Rejected' }), /not available for posting/);
   assert.throws(() => assertOpeningInventoryCanPost({
-    status: 'Approved',
+    status: 'Posted',
     journal_entry_id: 44,
     posted_at: '2026-12-29T00:00:00Z',
   }), /already been posted/);
-  assert.doesNotThrow(() => assertOpeningInventoryCanPost({ status: 'Approved' }));
   assert.throws(() => assertOpeningInventoryItemsNotPosted([{ item_id: 1 }]), /already has a posted/);
   assert.doesNotThrow(() => assertOpeningInventoryItemsNotPosted([]));
 });

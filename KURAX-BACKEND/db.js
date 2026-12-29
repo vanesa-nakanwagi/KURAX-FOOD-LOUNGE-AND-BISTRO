@@ -1121,8 +1121,8 @@ export async function ensureDatabaseSchema() {
       reference TEXT NOT NULL UNIQUE,
       business_date DATE NOT NULL,
       equity_account_code TEXT NOT NULL REFERENCES public.chart_of_accounts(code) ON DELETE RESTRICT,
-      status TEXT NOT NULL DEFAULT 'Pending Approval'
-        CHECK (status IN ('Pending Approval','Approved','Rejected','Posted')),
+      status TEXT NOT NULL DEFAULT 'Posting'
+        CHECK (status IN ('Posting','Pending Approval','Approved','Rejected','Posted')),
       total_value NUMERIC(14,2) NOT NULL CHECK (total_value > 0),
       notes TEXT NOT NULL,
       created_by_staff_id INTEGER NOT NULL,
@@ -1140,13 +1140,36 @@ export async function ensureDatabaseSchema() {
       journal_entry_id INTEGER UNIQUE REFERENCES public.journal_entries(id) ON DELETE RESTRICT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      CHECK (
+      CONSTRAINT opening_inventory_batches_lifecycle_check CHECK (
+        (status = 'Posting' AND approved_at IS NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
+        OR
         (status = 'Pending Approval' AND approved_at IS NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
         OR (status = 'Approved' AND approved_at IS NOT NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
         OR (status = 'Rejected' AND rejected_at IS NOT NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
-        OR (status = 'Posted' AND approved_at IS NOT NULL AND posted_at IS NOT NULL AND journal_entry_id IS NOT NULL)
+        OR (status = 'Posted' AND posted_at IS NOT NULL AND journal_entry_id IS NOT NULL)
       )
     );`,
+    `DO $$
+       BEGIN
+         ALTER TABLE public.opening_inventory_batches
+           DROP CONSTRAINT IF EXISTS opening_inventory_batches_status_check;
+         ALTER TABLE public.opening_inventory_batches
+           ADD CONSTRAINT opening_inventory_batches_status_check
+           CHECK (status IN ('Posting','Pending Approval','Approved','Rejected','Posted'));
+         ALTER TABLE public.opening_inventory_batches
+           DROP CONSTRAINT IF EXISTS opening_inventory_batches_check;
+         ALTER TABLE public.opening_inventory_batches
+           DROP CONSTRAINT IF EXISTS opening_inventory_batches_lifecycle_check;
+         ALTER TABLE public.opening_inventory_batches
+           ADD CONSTRAINT opening_inventory_batches_lifecycle_check CHECK (
+             (status = 'Posting' AND approved_at IS NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
+             OR
+             (status = 'Pending Approval' AND approved_at IS NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
+             OR (status = 'Approved' AND approved_at IS NOT NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
+             OR (status = 'Rejected' AND rejected_at IS NOT NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
+             OR (status = 'Posted' AND posted_at IS NOT NULL AND journal_entry_id IS NOT NULL)
+           );
+       END $$;`,
     `CREATE INDEX IF NOT EXISTS opening_inventory_batches_status_date_idx
        ON public.opening_inventory_batches (status, business_date, created_at DESC);`,
     `CREATE TABLE IF NOT EXISTS public.opening_inventory_lines (
