@@ -2052,7 +2052,22 @@ export async function getJournalEntries({ startDate, endDate, startTime, endTime
 
   if (search) {
     params.push(toSearchPattern(search));
-    query += ` AND (je.reference ILIKE $${params.length} ESCAPE '!' OR je.description ILIKE $${params.length} ESCAPE '!' OR je.source_transaction ILIKE $${params.length} ESCAPE '!')`;
+    query += ` AND (
+      je.reference ILIKE $${params.length} ESCAPE '!'
+      OR je.description ILIKE $${params.length} ESCAPE '!'
+      OR je.source_transaction ILIKE $${params.length} ESCAPE '!'
+      OR je.posted_by ILIKE $${params.length} ESCAPE '!'
+      OR je.reversal_reason ILIKE $${params.length} ESCAPE '!'
+      OR EXISTS (
+        SELECT 1
+        FROM public.general_ledger search_gl
+        WHERE search_gl.journal_entry_id = je.id
+          AND (
+            search_gl.account_code ILIKE $${params.length} ESCAPE '!'
+            OR search_gl.account_name ILIKE $${params.length} ESCAPE '!'
+          )
+      )
+    )`;
   }
 
   if (entryType !== 'all') {

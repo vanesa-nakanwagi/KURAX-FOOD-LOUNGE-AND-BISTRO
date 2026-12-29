@@ -584,12 +584,14 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
               )}
               {["journals", "ledger", "audit"].includes(view) && (
                 <label className="text-[10px] font-bold uppercase text-gray-500">
-                  Search records
+                  {view === "journals" ? "Search journal entries" : "Search records"}
                   <input
                     type="search"
                     value={searchInput}
                     onChange={(event) => setSearchInput(event.target.value)}
-                    placeholder="Reference, description, account..."
+                    placeholder={view === "journals"
+                      ? "Reference, description, account, source, poster..."
+                      : "Reference, description, account..."}
                     className="mt-1 block w-64 max-w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
                   />
                 </label>

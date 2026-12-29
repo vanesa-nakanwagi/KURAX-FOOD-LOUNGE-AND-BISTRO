@@ -1816,7 +1816,22 @@ router.get('/accounting/journal-entries', async (req, res) => {
       }
       if (pagination.search) {
         params.push(toSearchPattern(pagination.search));
-        conditions.push(`(je.reference ILIKE $${params.length} ESCAPE '!' OR je.description ILIKE $${params.length} ESCAPE '!' OR je.source_transaction ILIKE $${params.length} ESCAPE '!')`);
+        conditions.push(`(
+          je.reference ILIKE $${params.length} ESCAPE '!'
+          OR je.description ILIKE $${params.length} ESCAPE '!'
+          OR je.source_transaction ILIKE $${params.length} ESCAPE '!'
+          OR je.posted_by ILIKE $${params.length} ESCAPE '!'
+          OR je.reversal_reason ILIKE $${params.length} ESCAPE '!'
+          OR EXISTS (
+            SELECT 1
+            FROM public.general_ledger search_gl
+            WHERE search_gl.journal_entry_id = je.id
+              AND (
+                search_gl.account_code ILIKE $${params.length} ESCAPE '!'
+                OR search_gl.account_name ILIKE $${params.length} ESCAPE '!'
+              )
+          )
+        )`);
       }
       const count = await pool.query(`SELECT COUNT(*) AS total_records FROM public.journal_entries je WHERE ${conditions.join(' AND ')}`, params);
       pageWindow = getPageWindow(Number(count.rows[0]?.total_records || 0), pagination);

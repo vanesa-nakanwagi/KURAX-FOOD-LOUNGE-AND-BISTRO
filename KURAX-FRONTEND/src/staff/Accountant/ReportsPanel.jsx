@@ -810,11 +810,14 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                 ))}
               </div>
 
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Scroll horizontally to view all report columns. Menu item names stay visible on the left.
+              </p>
               <div ref={menuTableRef} tabIndex={0} aria-label="Menu profitability table" className="w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain">
-                <table className="w-full min-w-[1200px] border-collapse text-left text-sm">
+                <table className="w-full min-w-[1800px] border-collapse whitespace-nowrap text-left text-sm text-gray-800 dark:text-gray-100">
                   <thead>
                     <tr className="border-b border-gray-200">
-                      <th className="sticky left-0 z-20 bg-white px-2 py-2 dark:bg-zinc-900">Menu item</th>
+                      <th className="sticky left-0 z-20 min-w-[200px] bg-white px-3 py-2 text-gray-700 dark:bg-zinc-900 dark:text-gray-200">Menu item</th>
                       <th className="px-2 py-2">Category</th>
                       <th className="px-2 py-2">Qty sold</th>
                       <th className="px-2 py-2">Selling price</th>
