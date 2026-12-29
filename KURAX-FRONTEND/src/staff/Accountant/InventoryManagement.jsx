@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import API_URL from '../../config/api';
 import InventoryWorkflows from './InventoryWorkflows';
 import Pagination from '../components/Pagination';
-import { defaultPurchaseConversionFactor, inventoryUnitsForStation } from './inventoryUnits';
+import { defaultPurchaseConversionFactor, inventoryUnitsForStation, normalizeInventoryUnit } from './inventoryUnits';
 
 const defaultForm = {
   item_name: '',
@@ -271,10 +271,16 @@ export default function InventoryManagement() {
 
   const createCatalogItem = async (event) => {
     event.preventDefault();
+    setActionError('');
     const location = locations.find((item) => String(item.id) === String(catalogForm.location_id));
     const unitOptions = inventoryUnitsForStation(catalogForm.station);
-    if (!location || !unitOptions.includes(catalogForm.unit)) {
-      setActionError('Choose a valid department, stock unit, and storage location.');
+    const unit = normalizeInventoryUnit(catalogForm.unit);
+    if (!location) {
+      setActionError('Choose an active storage location.');
+      return;
+    }
+    if (!unitOptions.includes(unit)) {
+      setActionError(`Choose a stock unit supported by the ${catalogForm.station || 'selected'} department.`);
       return;
     }
     setCatalogSaving(true);
@@ -282,9 +288,9 @@ export default function InventoryManagement() {
       const result = await runInventoryAction('items', {
         item_name: catalogForm.item_name,
         category: catalogForm.category,
-        unit: catalogForm.unit,
-        base_unit: catalogForm.unit,
-        purchase_unit: catalogForm.unit,
+        unit,
+        base_unit: unit,
+        purchase_unit: unit,
         purchase_conversion_factor: 1,
         minimum_stock_level: Number(catalogForm.minimum_stock_level || 0),
         current_quantity: 0,
@@ -350,15 +356,16 @@ export default function InventoryManagement() {
             <h2 className="text-lg font-black uppercase tracking-tight">Add inventory item</h2>
             <p className="mt-1 text-sm text-zinc-500">Create a zero-stock catalog item first. Record starting quantities and valuation in Opening Stock; this form does not post a purchase or journal.</p>
             <form onSubmit={createCatalogItem} className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-              <Input label="Item name" value={catalogForm.item_name} onChange={(value) => setCatalogForm((current) => ({ ...current, item_name: value }))} required />
-              <Input label="Category" value={catalogForm.category} onChange={(value) => setCatalogForm((current) => ({ ...current, category: value }))} required />
+              <Input label="Item name" value={catalogForm.item_name} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, item_name: value })); }} required />
+              <Input label="Category" value={catalogForm.category} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, category: value })); }} required />
               <Select label="Department" value={catalogForm.station} onChange={(value) => {
                 const allowedUnits = inventoryUnitsForStation(value);
+                setActionError('');
                 setCatalogForm((current) => ({ ...current, station: value, unit: allowedUnits.includes(current.unit) ? current.unit : allowedUnits[0] }));
               }} options={['KITCHEN', 'BAR', 'BARISTA'].map((value) => ({ value, label: value === 'KITCHEN' ? 'Food / Kitchen' : value }))} required />
-              <Select label="Stock unit" value={catalogForm.unit} onChange={(value) => setCatalogForm((current) => ({ ...current, unit: value }))} options={inventoryUnitsForStation(catalogForm.station).map((value) => ({ value, label: value }))} required />
-              <Select label="Storage location" value={catalogForm.location_id} onChange={(value) => setCatalogForm((current) => ({ ...current, location_id: value }))} options={locations.map((location) => ({ value: String(location.id), label: location.name }))} required />
-              <Input label="Minimum stock level" type="number" min="0" value={catalogForm.minimum_stock_level} onChange={(value) => setCatalogForm((current) => ({ ...current, minimum_stock_level: value }))} />
+              <Select label="Stock unit" value={catalogForm.unit} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, unit: value })); }} options={inventoryUnitsForStation(catalogForm.station).map((value) => ({ value, label: value }))} required />
+              <Select label="Storage location" value={catalogForm.location_id} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, location_id: value })); }} options={locations.map((location) => ({ value: String(location.id), label: location.name }))} required />
+              <Input label="Minimum stock level" type="number" min="0" value={catalogForm.minimum_stock_level} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, minimum_stock_level: value })); }} />
               <div className="flex items-end">
                 <button
                   type="submit"
