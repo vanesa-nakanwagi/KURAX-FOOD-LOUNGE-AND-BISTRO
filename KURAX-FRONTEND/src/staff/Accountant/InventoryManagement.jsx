@@ -632,14 +632,12 @@ function StatCard({ icon, label, value, accent }) {
   };
 
   return (
-    <div className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
+    <div className="min-w-0 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
       <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">{label}</p>
-          <p className="mt-2 text-2xl font-black tracking-tight text-zinc-900">{value}</p>
-        </div>
-        <div className={`rounded-xl p-2 ${colors[accent] || colors.amber}`}>{icon}</div>
+        <p className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500">{label}</p>
+        <div className={`shrink-0 rounded-xl p-2 ${colors[accent] || colors.amber}`}>{icon}</div>
       </div>
+      <p className="mt-2 min-w-0 text-2xl font-black leading-tight tracking-tight text-zinc-900 [overflow-wrap:anywhere]">{value}</p>
     </div>
   );
 }
