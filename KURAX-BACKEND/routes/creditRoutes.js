@@ -3,7 +3,6 @@
 import express from 'express';
 import pool    from '../db.js';
 import logActivity from '../utils/logsActivity.js';
-import { updateDailySummary } from '../helpers/summaryHelper.js';
 import { buildSalesRevenueBreakdown, createReceivableSettlementJournalEntry, createSalesJournalEntry } from '../helpers/accounting.js';
 import notificationService from '../helpers/notificationService.js';
 import {
@@ -755,11 +754,14 @@ router.patch('/:id/settle', requireCashier, async (req, res) => {
   const settledBy = req.cashier.name;
   const requestKey = String(req.get('Idempotency-Key') || '').trim();
 
-  if (paymentMethod.startsWith('Momo-') && !isMomoTransactionIdLastFour(transactionId)) {
+  if (/^momo-/i.test(paymentMethod) && !isMomoTransactionIdLastFour(transactionId)) {
     return res.status(400).json({ error: 'Enter the last 4 digits of the mobile money transaction ID.' });
   }
   const payment = Number(amount_paid);
-  if (!Number.isFinite(payment) || payment <= 0)
+  if (!Number.isFinite(payment)
+    || payment <= 0
+    || payment > 9999999999.99
+    || Math.abs(payment * 100 - Math.round(payment * 100)) > 1e-7)
     return res.status(400).json({ error: 'amount_paid must be a positive number' });
   if (!/^[a-zA-Z0-9._:-]{16,128}$/.test(requestKey))
     return res.status(400).json({ error: 'A valid Idempotency-Key is required for credit settlement.' });
@@ -800,7 +802,7 @@ router.patch('/:id/settle', requireCashier, async (req, res) => {
       });
     }
 
-    if (!['Approved', 'PartiallySettled', 'Rejected'].includes(credit.status)) {
+    if (!['Approved', 'PartiallySettled'].includes(credit.status)) {
       await client.query('ROLLBACK');
       return res.status(400).json({
         error: `Cannot settle a credit with status: ${credit.status}`
@@ -847,9 +849,6 @@ router.patch('/:id/settle', requireCashier, async (req, res) => {
 
     // 3. Update orders status and individual items
     if (credit.order_id) {
-      // Record credit settlement in the authoritative daily_summary table.
-      await updateDailySummary({ amount: payment, method, orderCount: 0, date: req.businessDate });
-      
       // Update individual items - ONLY mark credit-requested items as paid
       const creditItemTarget = await getCreditItemTarget(client, credit);
       const orderRes = await client.query(
@@ -893,6 +892,15 @@ router.patch('/:id/settle', requireCashier, async (req, res) => {
                   is_partially_paid: false,
                   creditRequested: false,
                   creditRejected: false,
+                  creditStatus: newStatus,
+                  creditAmountPaid: newPaid,
+                  creditBalance: newBalance,
+                  creditInitialPaidAmount: Number(
+                    item.creditInitialPaidAmount
+                      ?? item.paidAmount
+                      ?? item.amount_paid
+                      ?? 0
+                  ),
                 };
               } else {
                 // Partial settlement - mark as partially paid
@@ -903,7 +911,16 @@ router.patch('/:id/settle', requireCashier, async (req, res) => {
                   partial_payment_method: method || "Cash",
                   partial_paid_at: new Date().toISOString(),
                   partial_amount_paid: newPaid,
-                  remaining_balance: Math.max(getOrderItemPayableAmount(item) - newPaid, 0)
+                  remaining_balance: Math.max(getOrderItemPayableAmount(item) - newPaid, 0),
+                  creditStatus: newStatus,
+                  creditAmountPaid: newPaid,
+                  creditBalance: newBalance,
+                  creditInitialPaidAmount: Number(
+                    item.creditInitialPaidAmount
+                      ?? item.paidAmount
+                      ?? item.amount_paid
+                      ?? 0
+                  ),
                 };
               }
             }
@@ -938,6 +955,15 @@ router.patch('/:id/settle', requireCashier, async (req, res) => {
         }
       }
     }
+
+    await client.query(
+      `INSERT INTO daily_summary (summary_date, total_settled_credits, updated_at)
+       VALUES ($1::date, $2, NOW())
+       ON CONFLICT (summary_date) DO UPDATE SET
+         total_settled_credits = daily_summary.total_settled_credits + EXCLUDED.total_settled_credits,
+         updated_at = NOW()`,
+      [req.businessDate, payment]
+    );
 
     await enqueueCacheInvalidation({
       queryable: client,

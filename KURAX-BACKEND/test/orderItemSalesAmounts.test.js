@@ -131,3 +131,14 @@ test('collected amount is capped at payable value and supports partial and unit 
   assert.match(expression, /order_items\.item->>'partial_amount_paid'/);
   assert.match(expression, /unit_state\.value/);
 });
+
+test('credit repayment fields do not increase original-sale collections', () => {
+  const expression = orderItemCollectedAmountSql('order_items.item');
+
+  assert.match(expression, /creditInitialPaidAmount/);
+  assert.match(expression, /creditStatus/);
+  assert.match(expression, /creditAmountPaid/);
+  assert.match(expression, /creditBalance/);
+  assert.match(expression, /creditApproved/);
+  assert.match(expression, /GREATEST\(\s*0,\s*.*creditAmountPaid/s);
+});

@@ -222,7 +222,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange, cashierM
   const entryCashAccounts = cashAccounts.filter((account) => account.code !== "1003");
   const counterpartAccounts = data?.counterpart_accounts || [];
   const capabilities = data?.capabilities || {};
-  const canPostCashbook = capabilities.can_post_cashbook ?? capabilities.can_create;
+  const canPostCashbook = capabilities.can_post_cashbook === true;
   const transactionCategories = data?.categories?.[form?.transaction_type] || [];
   const formCashAccount = cashAccounts.find((account) => account.code === form?.cash_account_code);
   const selectableCashAccounts = form?.id && formCashAccount?.code === "1003"
@@ -525,7 +525,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange, cashierM
       && entry.category === "Supplier Payment"
       && !entry.purchase_receipt_id
       && isPayableAccount(counterpartAccounts.find((account) => account.code === entry.counterpart_account_code))
-      && (capabilities.can_create || cashierMode);
+      && capabilities.can_create;
 
     return (
       <React.Fragment key={`${side}-${entry.row_id}`}>
@@ -538,7 +538,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange, cashierM
             {entry.purchase_reference ? ` · ${entry.purchase_reference}` : ""}
           </div>
           <div className="mt-1 flex flex-wrap gap-2">
-            {canAllocateInvoice && (
+            {!cashierMode && canAllocateInvoice && (
               <button
                 type="button"
                 disabled={rowBusy || cashierMode}
@@ -553,8 +553,7 @@ export default function Cashbook({ initialDateRange, onDateRangeChange, cashierM
               </button>
             )}
             {isLegacyUnposted && (
-              (capabilities.can_edit && (createdByActor || capabilities.actor_role === "MANAGER" || capabilities.actor_role === "DIRECTOR"))
-              || cashierMode
+              capabilities.can_edit && (createdByActor || capabilities.actor_role === "MANAGER" || capabilities.actor_role === "DIRECTOR")
             ) && (
               <button
                 type="button"
@@ -601,24 +600,31 @@ export default function Cashbook({ initialDateRange, onDateRangeChange, cashierM
             <button type="button" onClick={exportPDF} className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700">
               <FileText size={14} /> Print Report
             </button>
-            <button
-              type="button"
-              onClick={() => startNewTransaction("Receipt")}
-              disabled={!canPostCashbook}
-              className="inline-flex items-center gap-2 rounded-md bg-yellow-500 px-3 py-2 text-xs font-bold text-black hover:bg-yellow-600 disabled:opacity-50"
-            >
-              <Plus size={14} /> New receipt
-            </button>
-            <button
-              type="button"
-              onClick={() => startNewTransaction("Payment")}
-              disabled={!canPostCashbook}
-              className="inline-flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-            >
-              <Plus size={14} /> New payment
-            </button>
+            {canPostCashbook && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => startNewTransaction("Receipt")}
+                  className="inline-flex items-center gap-2 rounded-md bg-yellow-500 px-3 py-2 text-xs font-bold text-black hover:bg-yellow-600"
+                >
+                  <Plus size={14} /> New receipt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startNewTransaction("Payment")}
+                  className="inline-flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50"
+                >
+                  <Plus size={14} /> New payment
+                </button>
+              </>
+            )}
           </div>
         </div>
+        {cashierMode && (
+          <p className="mt-3 text-xs font-semibold text-gray-600">
+            Cashier access is read-only. Ask an Accountant to record receipts or payments.
+          </p>
+        )}
       </header>
 
       <section className="flex flex-wrap items-end gap-3 border-b border-gray-200 pb-4">
@@ -906,9 +912,9 @@ export default function Cashbook({ initialDateRange, onDateRangeChange, cashierM
             <input type="date" max={today} value={reconciliationDate} onChange={(event) => setReconciliationDate(event.target.value)} className="mt-1 block rounded-md border border-gray-300 px-3 py-2 text-sm font-normal normal-case text-gray-900" />
           </label>
         </div>
-        {(capabilities.can_reconcile || cashierMode) && (
+        {capabilities.can_reconcile && !cashierMode && (
           <form
-            onSubmit={cashierMode ? (event) => event.preventDefault() : saveReconciliation}
+            onSubmit={saveReconciliation}
             className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-5"
           >
             <label className="text-xs font-bold uppercase text-gray-500">Account

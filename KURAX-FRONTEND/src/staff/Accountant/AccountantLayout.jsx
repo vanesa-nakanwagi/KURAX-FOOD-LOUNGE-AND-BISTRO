@@ -667,7 +667,7 @@ export default function AccountantLayout() {
   const pettyExpenses = Number(pettyCashToday.total_out) || 0;
   const counterSys = {
     ...sys,
-    cash: Number(src.cash_on_counter_today ?? (sys.cash - pettyExpenses)),
+    cash: Number(src.cash_on_counter ?? src.cash_closing_balance ?? (sys.cash - pettyExpenses)),
     card: Number(src.card_reconciliation_expected ?? sys.card) || 0,
     mtn: Number(src.mtn_reconciliation_expected ?? sys.mtn) || 0,
     airtel: Number(src.airtel_reconciliation_expected ?? sys.airtel) || 0,

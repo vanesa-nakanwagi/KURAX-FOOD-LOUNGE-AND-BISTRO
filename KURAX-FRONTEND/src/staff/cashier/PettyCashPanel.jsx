@@ -51,6 +51,7 @@ export default function PettyCashPanel({
   const [entries, setEntries] = useState([]);
   const [totalOut, setTotalOut] = useState(0); // Total expenses (money spent from petty cash)
   const [counterCash, setCounterCash] = useState(null);
+  const [openingCounterCash, setOpeningCounterCash] = useState(null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -93,17 +94,23 @@ export default function PettyCashPanel({
       
       const logs = data.entries || [];
       const outSum = Number(data.total_out) || 0;
-      const dailyCounterCash = data.cash_on_counter_today;
+      const closingCounterCash = data.cash_closing_balance;
       setEntries(logs);
       setTotalOut(outSum);
       setCounterCash(
-        dailyCounterCash !== null && dailyCounterCash !== undefined
-          && Number.isFinite(Number(dailyCounterCash))
-          ? Number(dailyCounterCash)
+        closingCounterCash !== null && closingCounterCash !== undefined
+          && Number.isFinite(Number(closingCounterCash))
+          ? Number(closingCounterCash)
+          : null
+      );
+      setOpeningCounterCash(
+        data.cash_opening_balance !== null && data.cash_opening_balance !== undefined
+          && Number.isFinite(Number(data.cash_opening_balance))
+          ? Number(data.cash_opening_balance)
           : null
       );
 
-      if (onTotalChange) onTotalChange(outSum, dailyCounterCash);
+      if (onTotalChange) onTotalChange(outSum, closingCounterCash);
       
     } catch (e) {
       setError("Could not load petty cash data.");
@@ -227,7 +234,7 @@ export default function PettyCashPanel({
     return filterCat === "All" ? sorted : sorted.filter(entry => entry.category === filterCat);
   }, [entries, filterCat]);
 
-  const cashOnCounter = counterCash ?? ((Number(grossCash) || 0) - totalOut);
+  const cashOnCounter = counterCash;
 
   const cardBg = "bg-white border-black/10 shadow-sm";
   const inputBg = "bg-zinc-50 border-zinc-200 focus:border-yellow-400";
@@ -267,20 +274,22 @@ export default function PettyCashPanel({
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {isCashier && (
             <div className="col-span-2 sm:col-span-3 p-5 rounded-2xl bg-gradient-to-r from-yellow-500 to-yellow-600 text-black border border-yellow-400 shadow-lg">
-              <p className="text-[9px] font-black uppercase tracking-widest opacity-70">Cash on Counter</p>
-              <p className="text-3xl font-black">UGX {cashOnCounter.toLocaleString()}</p>
+              <p className="text-[9px] font-black uppercase tracking-widest opacity-70">Cash closing balance</p>
+              <p className="text-3xl font-black">
+                {cashOnCounter === null ? "Balance unavailable" : `UGX ${cashOnCounter.toLocaleString()}`}
+              </p>
               <div className="grid grid-cols-2 gap-2 mt-2 text-[9px] font-bold">
                 <div>
-                  <p className="opacity-50">Gross Cash</p>
-                  <p>+ UGX {Number(grossCash).toLocaleString()}</p>
+                  <p className="opacity-50">Opening balance</p>
+                  <p>{openingCounterCash === null ? "Unavailable" : `UGX ${openingCounterCash.toLocaleString()}`}</p>
                 </div>
                 <div>
-                  <p className="opacity-50">Petty Expenses</p>
-                  <p className="text-red-800">- UGX {totalOut.toLocaleString()}</p>
+                  <p className="opacity-50">Cash receipts today</p>
+                  <p>+ UGX {Number(grossCash).toLocaleString()}</p>
                 </div>
               </div>
               <p className="text-[7px] font-bold opacity-60 mt-2">
-                Cash on Counter = Gross Cash - Petty Expenses
+                Petty expenses today: - UGX {totalOut.toLocaleString()}
               </p>
             </div>
           )}
@@ -305,7 +314,10 @@ export default function PettyCashPanel({
               )}
             </div>
             
-            <p className="text-xs text-zinc-600">Available counter cash: <strong>UGX {cashOnCounter.toLocaleString()}</strong>. This expense is deducted when recorded.</p>
+            <p className="text-xs text-zinc-600">
+              Available counter cash: <strong>{cashOnCounter === null ? "balance unavailable" : `UGX ${cashOnCounter.toLocaleString()}`}</strong>.
+              The system checks the posted cash balance when this expense is recorded.
+            </p>
             
             <div className="relative">
               <span className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 text-xs font-black">UGX</span>

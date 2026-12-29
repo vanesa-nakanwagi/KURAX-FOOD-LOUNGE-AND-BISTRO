@@ -29,6 +29,23 @@ function parseItems(items) {
   return [];
 }
 
+function usableSenderNameSql(value) {
+  return `CASE
+    WHEN NULLIF(BTRIM(${value}), '') IS NOT NULL
+      AND UPPER(BTRIM(${value})) NOT IN ('STAFF', 'WAITER', 'UNKNOWN', 'SYSTEM')
+    THEN BTRIM(${value})
+  END`;
+}
+
+export function stationSenderNameSql(staffAlias = 'sender', ticketAlias = 't', orderAlias = 'order_row') {
+  return `COALESCE(
+    ${usableSenderNameSql(`${staffAlias}.name`)},
+    ${usableSenderNameSql(`${ticketAlias}.staff_name`)},
+    ${usableSenderNameSql(`${orderAlias}.staff_name`)},
+    'Waiter name unavailable'
+  )`;
+}
+
 export function getRoutableItemsForStation(items, stationKey, { publicOrder = false } = {}) {
   const station = STATIONS[stationKey];
   if (!station) throw new Error(`Unknown station: ${stationKey}`);
@@ -48,12 +65,22 @@ export async function syncRoutableStationTickets(queryable, stationKey, orderId 
     throw new Error('A valid order ID is required to sync a single station ticket.');
   }
   const orderFilter = orderId === null ? '' : `AND o.id = ${Number(orderId)}`;
+  const incomingSenderName = `COALESCE(
+    ${usableSenderNameSql('staff.name')},
+    ${usableSenderNameSql('o.staff_name')},
+    'Waiter name unavailable'
+  )`;
+  const preservedSenderName = `COALESCE(
+    ${usableSenderNameSql('EXCLUDED.staff_name')},
+    ${usableSenderNameSql('ticket.staff_name')},
+    'Waiter name unavailable'
+  )`;
 
   await queryable.query(
     `INSERT INTO public.${station.table} AS ticket
        (order_id, table_name, staff_name, staff_role, items, total, status, ticket_date)
      SELECT o.id, o.table_name,
-       COALESCE(NULLIF(BTRIM(staff.name), ''), NULLIF(BTRIM(o.staff_name), ''), 'Staff'),
+       ${incomingSenderName},
        COALESCE(o.staff_role, 'WAITER'),
        jsonb_agg(expanded.item || jsonb_build_object('_orderItemIndex', expanded.ordinality - 1)
          ORDER BY expanded.ordinality),
@@ -104,14 +131,14 @@ export async function syncRoutableStationTickets(queryable, stationKey, orderId 
      GROUP BY o.id, o.table_name, o.staff_name, o.staff_role, staff.name
      ON CONFLICT (order_id) DO UPDATE SET
        table_name = EXCLUDED.table_name,
-       staff_name = EXCLUDED.staff_name,
+       staff_name = ${preservedSenderName},
        staff_role = EXCLUDED.staff_role,
        items = EXCLUDED.items,
        total = EXCLUDED.total,
        ticket_date = EXCLUDED.ticket_date,
        updated_at = NOW()
      WHERE ticket.table_name IS DISTINCT FROM EXCLUDED.table_name
-        OR ticket.staff_name IS DISTINCT FROM EXCLUDED.staff_name
+        OR ticket.staff_name IS DISTINCT FROM ${preservedSenderName}
         OR ticket.staff_role IS DISTINCT FROM EXCLUDED.staff_role
         OR ticket.items IS DISTINCT FROM EXCLUDED.items
         OR ticket.total IS DISTINCT FROM EXCLUDED.total

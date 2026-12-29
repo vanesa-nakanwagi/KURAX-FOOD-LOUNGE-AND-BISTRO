@@ -152,7 +152,9 @@ const CASHIER_PAYMENT_OPTIONS = [
 
 // ─── STAT CARD  ────────────────────────────────────────────────
 function StatCard({ icon, label, value, color, note, trend, dateLabel }) {
-  const formattedValue = formatFullAmount(value);
+  const formattedValue = value === null || value === undefined
+    ? "Balance unavailable"
+    : formatFullAmount(value);
 
   const colorBgMap = {
     "text-emerald-600": "bg-emerald-50",
@@ -191,11 +193,8 @@ function StatCard({ icon, label, value, color, note, trend, dateLabel }) {
   );
 }
 
-// ─── GROSS REVENUE CARD (full numbers) ───────────────────────────────────────
-function GrossRevenueCard({ grossSales, creditSettledToday, dateLabel }) {
-  const combinedTotal = grossSales + creditSettledToday;
-  const hasCredits = creditSettledToday > 0;
-
+// ─── SALES AND COLLECTIONS CARD ──────────────────────────────────────────────
+function GrossRevenueCard({ grossSales, netSales, salesReceipts, creditSettledToday, dateLabel }) {
   return (
     <div className="group relative overflow-hidden rounded-2xl bg-white p-5 shadow-sm hover:shadow-md transition-all duration-300 border border-gray-200 hover:border-yellow-500/30">
       <div className="relative z-10">
@@ -211,24 +210,25 @@ function GrossRevenueCard({ grossSales, creditSettledToday, dateLabel }) {
             <span className="text-[8px] font-black text-gray-400 uppercase tracking-wider">{dateLabel}</span>
           </div>
         </div>
-        <p className="text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-1">Gross Revenue</p>
-        <span className="text-2xl font-black text-emerald-600 break-words whitespace-normal">
-          {formatFullAmount(grossSales)}
-        </span>
-        {hasCredits ? (
-          <div className="mt-2 pt-2 border-t border-gray-100 space-y-1">
-            <div className="flex items-center justify-between">
-              <p className="text-[9px] text-zinc-500 font-bold">Credits settled this business date</p>
-              <p className="text-[10px] font-black text-emerald-600">+{formatFullAmount(creditSettledToday)}</p>
-            </div>
-            <div className="flex items-center justify-between bg-gray-50 rounded-lg px-2 py-1.5">
-              <p className="text-[9px] font-black text-gray-500 uppercase tracking-wider">Combined</p>
-              <p className="text-[11px] font-black text-gray-800 break-words">{formatFullAmount(combinedTotal)}</p>
-            </div>
+        <p className="text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-2">Sales and collections</p>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Gross sales</p>
+            <p className="text-[11px] font-black text-emerald-600">{formatFullAmount(grossSales)}</p>
           </div>
-        ) : (
-          <p className="text-[11px] text-zinc-500 mt-1 leading-tight">Cash + Card + Mobile Money</p>
-        )}
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Net sales after discounts</p>
+            <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(netSales)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Receipts from new sales</p>
+            <p className="text-[11px] font-black text-blue-700">{formatFullAmount(salesReceipts)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Repayments of previous credit</p>
+            <p className="text-[11px] font-black text-purple-700">{formatFullAmount(creditSettledToday)}</p>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -319,6 +319,10 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const [pettyCashOutTotal,  setPettyCashOutTotal]  = useState(0);
   const [cashCounterFromSummary, setCashCounterFromSummary] = useState(null);
   const [bankCardBalanceFromSummary, setBankCardBalanceFromSummary] = useState(null);
+  const [cashOpeningBalance, setCashOpeningBalance] = useState(null);
+  const [bankCardOpeningBalance, setBankCardOpeningBalance] = useState(null);
+  const [mtnOpeningBalance, setMtnOpeningBalance] = useState(null);
+  const [airtelOpeningBalance, setAirtelOpeningBalance] = useState(null);
   const [closedDaySummary, setClosedDaySummary] = useState(null);
   const [closedDaySummaryUnavailable, setClosedDaySummaryUnavailable] = useState(false);
 
@@ -337,6 +341,10 @@ export default function CashierDashboard({ onCashCounterChange }) {
   useEffect(() => {
     setCashCounterFromSummary(null);
     setBankCardBalanceFromSummary(null);
+    setCashOpeningBalance(null);
+    setBankCardOpeningBalance(null);
+    setMtnOpeningBalance(null);
+    setAirtelOpeningBalance(null);
   }, [activeBusinessDate]);
 
   useEffect(() => {
@@ -388,9 +396,21 @@ export default function CashierDashboard({ onCashCounterChange }) {
 
   const totalMobileMoney = momoMTN + momoAirtel;
   const netCashAfterPetty = cashRevenue - pettyCashOutTotal;
-  const cashOnCounter = cashCounterFromSummary ?? netCashAfterPetty;
+  const cashOnCounter = cashCounterFromSummary;
   const bankCardAvailableBalance = bankCardBalanceFromSummary
-    ?? Number(summaryForBusinessDate?.bank_card_available_balance ?? 0);
+    ?? Number(summaryForBusinessDate?.bank_card_closing_balance
+      ?? summaryForBusinessDate?.bank_card_available_balance
+      ?? 0);
+  const mtnAvailableBalance = Number(
+    summaryForBusinessDate?.mtn_closing_balance
+      ?? summaryForBusinessDate?.mtn_available_balance
+      ?? 0
+  );
+  const airtelAvailableBalance = Number(
+    summaryForBusinessDate?.airtel_closing_balance
+      ?? summaryForBusinessDate?.airtel_available_balance
+      ?? 0
+  );
   const displayedCashRevenue = closedSummaryMatchesBusinessDate
     ? closedCardValues.cashRevenue
     : cashRevenue;
@@ -403,7 +423,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const displayedAirtelRevenue = closedSummaryMatchesBusinessDate
     ? closedCardValues.airtelRevenue
     : momoAirtel;
-  const displayedGrossRevenue = displayedCashRevenue
+  const displayedSalesReceipts = displayedCashRevenue
     + displayedCardRevenue
     + displayedMtnRevenue
     + displayedAirtelRevenue;
@@ -513,21 +533,29 @@ export default function CashierDashboard({ onCashCounterChange }) {
       }
     if (pettyCashData) {
       setPettyCashOutTotal(Number(pettyCashData.total_out) || 0);
-      const serverCounterCash = Number(pettyCashData.cash_on_counter_today);
+      const serverCounterCash = Number(pettyCashData.cash_closing_balance);
       setCashCounterFromSummary(
-        pettyCashData.cash_on_counter_today === null || pettyCashData.cash_on_counter_today === undefined
+        pettyCashData.cash_closing_balance === null || pettyCashData.cash_closing_balance === undefined
           || !Number.isFinite(serverCounterCash)
           ? null
           : serverCounterCash
       );
-      const serverBankCardBalance = Number(pettyCashData.bank_card_available_balance);
+      const serverBankCardBalance = Number(pettyCashData.bank_card_closing_balance);
       setBankCardBalanceFromSummary(
-        pettyCashData.bank_card_available_balance === null
-          || pettyCashData.bank_card_available_balance === undefined
+        pettyCashData.bank_card_closing_balance === null
+          || pettyCashData.bank_card_closing_balance === undefined
           || !Number.isFinite(serverBankCardBalance)
           ? null
           : serverBankCardBalance
       );
+      const readBalance = (value) => {
+        const balance = Number(value);
+        return value === null || value === undefined || !Number.isFinite(balance) ? null : balance;
+      };
+      setCashOpeningBalance(readBalance(pettyCashData.cash_opening_balance));
+      setBankCardOpeningBalance(readBalance(pettyCashData.bank_card_opening_balance));
+      setMtnOpeningBalance(readBalance(pettyCashData.mtn_opening_balance));
+      setAirtelOpeningBalance(readBalance(pettyCashData.airtel_opening_balance));
     }
 
     setQLoading(false);
@@ -1430,38 +1458,40 @@ export default function CashierDashboard({ onCashCounterChange }) {
           {activeSection === "PENDING" && (
             <div className="space-y-8 animate-in fade-in slide-in-from-top-4 duration-700">
 
-              {/* ── Collection cards ── */}
+              <h2 className="text-[11px] font-black uppercase tracking-widest text-zinc-600">
+                Opening and closing balances
+              </h2>
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
                 <StatCard
                   icon={<Banknote size={18} className="text-emerald-600" />}
-                  label="Cash on Counter"
+                  label="Cash closing balance"
                   value={displayedCashOnCounter}
                   color="text-emerald-600"
-                  note={pettyCashOutTotal > 0 ? `-${formatFullAmount(pettyCashOutTotal)} petty expenses` : null}
+                  note={`Opening: ${cashOpeningBalance === null ? "unavailable" : formatFullAmount(cashOpeningBalance)} · Cash receipts: ${formatFullAmount(displayedCashRevenue)} · Petty expenses: ${formatFullAmount(pettyCashOutTotal)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<CreditCard size={18} className="text-blue-600" />}
-                  label="Bank / Card Balance"
+                  label="Bank / Card closing balance"
                   value={bankCardAvailableBalance}
                   color="text-blue-600"
-                  note={`Card receipts for this date: ${formatFullAmount(displayedCardRevenue)}`}
+                  note={`Opening: ${bankCardOpeningBalance === null ? "unavailable" : formatFullAmount(bankCardOpeningBalance)} · Card receipts: ${formatFullAmount(displayedCardRevenue)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<Smartphone size={18} className="text-yellow-600" />}
-                  label="MTN Money Collected"
-                  value={displayedMtnRevenue}
+                  label="MTN closing balance"
+                  value={mtnAvailableBalance}
                   color="text-yellow-600"
-                  note="MTN receipts for this date"
+                  note={`Opening: ${mtnOpeningBalance === null ? "unavailable" : formatFullAmount(mtnOpeningBalance)} · Receipts: ${formatFullAmount(displayedMtnRevenue)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
                   icon={<Smartphone size={18} className="text-rose-600" />}
-                  label="Airtel Money Collected"
-                  value={displayedAirtelRevenue}
+                  label="Airtel closing balance"
+                  value={airtelAvailableBalance}
                   color="text-rose-600"
-                  note="Airtel receipts for this date"
+                  note={`Opening: ${airtelOpeningBalance === null ? "unavailable" : formatFullAmount(airtelOpeningBalance)} · Receipts: ${formatFullAmount(displayedAirtelRevenue)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
@@ -1473,7 +1503,9 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   dateLabel={businessDateLabel}
                 />
                 <GrossRevenueCard
-                  grossSales={displayedGrossRevenue}
+                  grossSales={Number(summaryForBusinessDate?.gross_sales) || 0}
+                  netSales={Number(summaryForBusinessDate?.net_sales) || 0}
+                  salesReceipts={displayedSalesReceipts}
                   creditSettledToday={creditSettledToday}
                   dateLabel={businessDateLabel}
                 />

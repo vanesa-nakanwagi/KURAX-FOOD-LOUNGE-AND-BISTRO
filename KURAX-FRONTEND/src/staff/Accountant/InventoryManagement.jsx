@@ -30,6 +30,7 @@ const INVENTORY_SECTIONS = [
   { slug: 'bar', label: 'Bar' },
   { slug: 'barista', label: 'Barista' },
   { slug: 'purchases', label: 'Purchases' },
+  { slug: 'opening-stock', label: 'Opening Stock' },
   { slug: 'transfers', label: 'Transfers' },
   { slug: 'recipes', label: 'Recipes' },
   { slug: 'consumption', label: 'Consumption' },
@@ -78,7 +79,16 @@ export default function InventoryManagement() {
   const [purchaseSearch, setPurchaseSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState(defaultForm);
+  const [catalogForm, setCatalogForm] = useState({
+    item_name: '',
+    category: 'General',
+    unit: 'kg',
+    station: 'KITCHEN',
+    location_id: '',
+    minimum_stock_level: '0',
+  });
   const [saving, setSaving] = useState(false);
+  const [catalogSaving, setCatalogSaving] = useState(false);
   const [locations, setLocations] = useState([]);
   const [relatedData, setRelatedData] = useState({});
   const [relatedDataError, setRelatedDataError] = useState('');
@@ -125,6 +135,7 @@ export default function InventoryManagement() {
     const endpointsBySection = {
       '': ['purchases'],
       purchases: ['purchases'],
+      'opening-stock': ['opening-inventory', 'opening-inventory/options'],
       transfers: ['transfers'],
       recipes: ['recipes?station=ALL', 'recipes/menu-items?station=ALL'],
       'recipe-costing': ['recipes?station=ALL'],
@@ -195,7 +206,7 @@ export default function InventoryManagement() {
   );
   const isStockSection = ['', 'items', 'main-store', 'kitchen', 'bar', 'barista', 'valuation'].includes(currentSection.slug);
   const showPurchaseForm = currentSection.slug === '';
-  const workflowSections = ['purchases', 'transfers', 'recipes', 'recipe-costing', 'consumption', 'waste', 'stock-counts', 'adjustments', 'reports'];
+  const workflowSections = ['purchases', 'opening-stock', 'transfers', 'recipes', 'recipe-costing', 'consumption', 'waste', 'stock-counts', 'adjustments', 'reports'];
   const dashboardPurchaseLines = useMemo(() => (relatedData.purchases || []).flatMap((purchase) => (
     (purchase.items || []).map((item) => ({ purchase, item }))
   )), [relatedData.purchases]);
@@ -236,6 +247,7 @@ export default function InventoryManagement() {
           purchase_conversion_factor: form.purchase_conversion_factor,
         }],
       };
+
       const response = await fetch(`${API_URL}/api/inventory/purchases`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -254,6 +266,38 @@ export default function InventoryManagement() {
       alert(error.message || 'Unable to record purchase.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const createCatalogItem = async (event) => {
+    event.preventDefault();
+    const location = locations.find((item) => String(item.id) === String(catalogForm.location_id));
+    const unitOptions = inventoryUnitsForStation(catalogForm.station);
+    if (!location || !unitOptions.includes(catalogForm.unit)) {
+      setActionError('Choose a valid department, stock unit, and storage location.');
+      return;
+    }
+    setCatalogSaving(true);
+    try {
+      const result = await runInventoryAction('items', {
+        item_name: catalogForm.item_name,
+        category: catalogForm.category,
+        unit: catalogForm.unit,
+        base_unit: catalogForm.unit,
+        purchase_unit: catalogForm.unit,
+        purchase_conversion_factor: 1,
+        minimum_stock_level: Number(catalogForm.minimum_stock_level || 0),
+        current_quantity: 0,
+        unit_cost: 0,
+        location_id: Number(location.id),
+        location_name: location.name,
+        station: catalogForm.station,
+      }, 'POST', 'Inventory item created with zero stock. Record its opening quantity in Opening Stock.');
+      if (result) {
+        setCatalogForm((current) => ({ ...current, item_name: '' }));
+      }
+    } finally {
+      setCatalogSaving(false);
     }
   };
 
@@ -300,6 +344,25 @@ export default function InventoryManagement() {
 
         {actionError && <p role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">{actionError}</p>}
         {actionMessage && <p role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">{actionMessage}</p>}
+
+        {currentSection.slug === 'items' && (
+          <section className="mb-6 rounded-xl border border-zinc-200 bg-white p-5 shadow-sm">
+            <h2 className="text-lg font-black uppercase tracking-tight">Add inventory item</h2>
+            <p className="mt-1 text-sm text-zinc-500">Create a zero-stock catalog item first. Record starting quantities and valuation in Opening Stock; this form does not post a purchase or journal.</p>
+            <form onSubmit={createCatalogItem} className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+              <Input label="Item name" value={catalogForm.item_name} onChange={(value) => setCatalogForm((current) => ({ ...current, item_name: value }))} required />
+              <Input label="Category" value={catalogForm.category} onChange={(value) => setCatalogForm((current) => ({ ...current, category: value }))} required />
+              <Select label="Department" value={catalogForm.station} onChange={(value) => {
+                const allowedUnits = inventoryUnitsForStation(value);
+                setCatalogForm((current) => ({ ...current, station: value, unit: allowedUnits.includes(current.unit) ? current.unit : allowedUnits[0] }));
+              }} options={['KITCHEN', 'BAR', 'BARISTA'].map((value) => ({ value, label: value === 'KITCHEN' ? 'Food / Kitchen' : value }))} required />
+              <Select label="Stock unit" value={catalogForm.unit} onChange={(value) => setCatalogForm((current) => ({ ...current, unit: value }))} options={inventoryUnitsForStation(catalogForm.station).map((value) => ({ value, label: value }))} required />
+              <Select label="Storage location" value={catalogForm.location_id} onChange={(value) => setCatalogForm((current) => ({ ...current, location_id: value }))} options={locations.map((location) => ({ value: String(location.id), label: location.name }))} required />
+              <Input label="Minimum stock level" type="number" min="0" value={catalogForm.minimum_stock_level} onChange={(value) => setCatalogForm((current) => ({ ...current, minimum_stock_level: value }))} />
+              <div className="flex items-end"><SubmitButton disabled={catalogSaving || !catalogForm.item_name || !locations.length}>{catalogSaving ? 'Saving…' : 'Create zero-stock item'}</SubmitButton></div>
+            </form>
+          </section>
+        )}
 
         {workflowSections.includes(currentSection.slug) ? (
           <InventoryWorkflows

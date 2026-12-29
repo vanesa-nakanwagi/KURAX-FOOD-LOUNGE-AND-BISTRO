@@ -110,7 +110,7 @@ export default function MonthlyFinancialBreakdown({
       ],
     },
     {
-      title: "Payment Method Breakdown",
+      title: "Collections by Payment Method (Includes Credit Repayments)",
       items: [
         ["Cash", paymentMethods.cash, "#10b981"],
         ["MTN Mobile Money", paymentMethods.mtn, "#f59e0b"],

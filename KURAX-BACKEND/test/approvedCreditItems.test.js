@@ -41,6 +41,27 @@ test('approved unit credit changes only the selected quantity unit', () => {
   assert.deepEqual(result.items[1].unitStates, [{}, {}]);
 });
 
+test('credit approval preserves collections received before the sale was put on credit', () => {
+  const result = applyApprovedCreditToItems([
+    { name: 'Tea', partial_amount_paid: 4, amount_paid: 4, paymentRequested: true },
+    { name: 'Coffee', quantity: 1, unitStates: [{ paidAmount: 3, paymentRequested: true }] },
+  ], {
+    targetItem: { name: 'Tea', _orderItemIndex: 0 },
+  });
+
+  assert.equal(result.items[0].creditInitialPaidAmount, 4);
+  assert.equal(result.items[1].unitStates[0].creditInitialPaidAmount, undefined);
+
+  const unitResult = applyApprovedCreditToItems([{
+    name: 'Coffee',
+    quantity: 1,
+    unitStates: [{ paidAmount: 3 }],
+  }], {
+    targetItem: { name: 'Coffee', _orderItemIndex: 0, _unitIndex: 0 },
+  });
+  assert.equal(unitResult.items[0].unitStates[0].creditInitialPaidAmount, 3);
+});
+
 test('partial credit settlement updates only the unit balance', () => {
   const result = applyUnitCreditSettlement({
     quantity: 2,

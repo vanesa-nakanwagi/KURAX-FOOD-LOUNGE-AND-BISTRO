@@ -126,7 +126,7 @@ export default function PhysicalCount({
           <>
             <div className="space-y-1">
               <VarianceRow
-                label="System Cash After Petty Expenses"
+                label="System Closing Cash Balance"
                 system={sys.cash}
                 physical={physCash}
                 variance={varCash}

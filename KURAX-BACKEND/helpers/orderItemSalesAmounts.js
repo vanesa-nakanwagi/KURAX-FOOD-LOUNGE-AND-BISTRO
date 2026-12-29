@@ -211,13 +211,33 @@ export function orderItemSalesRecognizedSql(item = 'item') {
 
 export function orderItemCollectedAmountSql(item = 'item') {
   const payable = orderItemPayableAmountSql(item);
+  const unitPayable = `${payable} / GREATEST(COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1), 1)`;
+  const unitCreditPrincipal = `COALESCE(
+    COALESCE(NULLIF(unit_state.value->>'creditAmountPaid', '')::numeric, 0)
+      + COALESCE(NULLIF(unit_state.value->>'creditBalance', '')::numeric, 0),
+    0
+  )`;
+  const unitInitialCreditPayment = `COALESCE(
+    NULLIF(unit_state.value->>'creditInitialPaidAmount', '')::numeric,
+    CASE
+      WHEN COALESCE(unit_state.value->>'creditStatus', '') IN ('PartiallySettled', 'FullySettled')
+        OR NULLIF(unit_state.value->>'creditAmountPaid', '') IS NOT NULL
+      THEN GREATEST(0, ${unitPayable} - ${unitCreditPrincipal})
+      ELSE NULLIF(unit_state.value->>'paidAmount', '')::numeric
+    END,
+    0
+  )`;
   const unitCollected = `COALESCE((
     SELECT SUM(CASE
       WHEN COALESCE(unit_state.value->>'voidProcessed', 'false') = 'true' THEN 0
+      WHEN COALESCE(unit_state.value->>'creditApproved', 'false') = 'true'
+        OR COALESCE(unit_state.value->>'creditStatus', '') IN ('PartiallySettled', 'FullySettled')
+        OR NULLIF(unit_state.value->>'creditInitialPaidAmount', '') IS NOT NULL
+      THEN ${unitInitialCreditPayment}
       WHEN COALESCE(unit_state.value->>'paid', 'false') = 'true'
       THEN COALESCE(
         NULLIF(unit_state.value->>'paidAmount', '')::numeric,
-        ${payable} / GREATEST(COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1), 1)
+        ${unitPayable}
       )
       ELSE COALESCE(NULLIF(unit_state.value->>'paidAmount', '')::numeric, 0)
     END)
@@ -226,17 +246,38 @@ export function orderItemCollectedAmountSql(item = 'item') {
       ELSE '[]'::jsonb
     END) AS unit_state(value)
   ), 0)`;
-  const itemPaid = `COALESCE(
-    NULLIF(${item}->>'paidAmount', '')::numeric,
-    NULLIF(${item}->>'partial_amount_paid', '')::numeric,
-    NULLIF(${item}->>'amount_paid', '')::numeric,
-    CASE
-      WHEN COALESCE(${item}->>'_rowPaid', 'false') = 'true'
-        OR COALESCE(${item}->>'payment_confirmed', 'false') = 'true'
-      THEN ${payable}
-      ELSE 0
-    END
-  )`;
+  const itemPaid = `CASE
+    WHEN COALESCE(${item}->>'creditApproved', 'false') = 'true'
+      OR COALESCE(${item}->>'creditStatus', '') IN ('PartiallySettled', 'FullySettled')
+      OR NULLIF(${item}->>'creditInitialPaidAmount', '') IS NOT NULL
+    THEN COALESCE(
+      NULLIF(${item}->>'creditInitialPaidAmount', '')::numeric,
+      CASE
+        WHEN COALESCE(${item}->>'creditStatus', '') IN ('PartiallySettled', 'FullySettled')
+          OR NULLIF(${item}->>'creditAmountPaid', '') IS NOT NULL
+        THEN GREATEST(
+          0,
+          ${payable}
+            - COALESCE(NULLIF(${item}->>'creditAmountPaid', '')::numeric, 0)
+            - COALESCE(NULLIF(${item}->>'creditBalance', '')::numeric, 0)
+        )
+      END,
+      NULLIF(${item}->>'paidAmount', '')::numeric,
+      NULLIF(${item}->>'amount_paid', '')::numeric,
+      0
+    )
+    ELSE COALESCE(
+      NULLIF(${item}->>'paidAmount', '')::numeric,
+      NULLIF(${item}->>'partial_amount_paid', '')::numeric,
+      NULLIF(${item}->>'amount_paid', '')::numeric,
+      CASE
+        WHEN COALESCE(${item}->>'_rowPaid', 'false') = 'true'
+          OR COALESCE(${item}->>'payment_confirmed', 'false') = 'true'
+        THEN ${payable}
+        ELSE 0
+      END
+    )
+  END`;
 
   return `LEAST(${payable}, GREATEST(0, CASE
     WHEN jsonb_typeof(${item}->'unitStates') = 'array' THEN ${unitCollected}

@@ -944,6 +944,196 @@ function CountWorkflow({ items, locations, records, onAction, adjustment = false
   );
 }
 
+function previousBusinessDate(value) {
+  const date = new Date(`${value || today()}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
+function OpeningInventoryWorkflow({ locations, records, onAction }) {
+  const { businessDate } = useData();
+  const liveBusinessDate = businessDate || today();
+  const openingData = records['opening-inventory'] || {};
+  const options = records['opening-inventory/options'] || {};
+  const eligibleItems = (options.items || []).filter((item) => (
+    Number(item.current_quantity || 0) === 0 && Number(item.inventory_value || 0) === 0
+  ));
+  const [form, setForm] = useState(() => ({
+    business_date: previousBusinessDate(liveBusinessDate),
+    equity_account_code: '',
+    notes: 'Opening stock at system handover',
+    items: [{ item_id: '', quantity: '', unit_cost: '', location_id: '' }],
+  }));
+  const [saving, setSaving] = useState(false);
+  const setLine = (index, key, value) => setForm((current) => ({
+    ...current,
+    items: current.items.map((line, lineIndex) => lineIndex === index ? { ...line, [key]: value } : line),
+  }));
+  const addLine = () => setForm((current) => ({
+    ...current,
+    items: [...current.items, { item_id: '', quantity: '', unit_cost: '', location_id: '' }],
+  }));
+  const removeLine = (index) => setForm((current) => ({
+    ...current,
+    items: current.items.filter((_, lineIndex) => lineIndex !== index),
+  }));
+  const totalValue = form.items.reduce((sum, line) => (
+    sum + Math.round((Number(line.quantity || 0) * Number(line.unit_cost || 0) + Number.EPSILON) * 100) / 100
+  ), 0);
+  const usedItemIds = new Set(form.items.map((line) => String(line.item_id)).filter(Boolean));
+  const createBatch = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    const result = await onAction('opening-inventory', {
+      ...form,
+      items: form.items.map((line) => {
+        const item = eligibleItems.find((entry) => String(entry.id) === String(line.item_id));
+        return {
+          item_id: Number(line.item_id),
+          quantity: Number(line.quantity),
+          unit_cost: Number(line.unit_cost),
+          station: item?.station || '',
+          location_id: Number(line.location_id),
+        };
+      }),
+    }, 'POST', 'Opening inventory submitted for approval. Stock and accounting balances will not change until it is approved and posted.');
+    if (result) {
+      setForm((current) => ({
+        ...current,
+        equity_account_code: '',
+        notes: '',
+        items: [{ item_id: '', quantity: '', unit_cost: '', location_id: '' }],
+      }));
+    }
+    setSaving(false);
+  };
+  const approveBatch = async (batch) => {
+    await onAction(`opening-inventory/${batch.id}/approve`, {}, 'POST', `${batch.reference} approved. An Accountant can now post it.`);
+  };
+  const rejectBatch = async (batch) => {
+    const reason = window.prompt(`Reason for rejecting ${batch.reference}?`);
+    if (!reason || reason.trim().length < 3) return;
+    await onAction(`opening-inventory/${batch.id}/reject`, { reason: reason.trim() }, 'POST', `${batch.reference} rejected.`);
+  };
+  const postBatch = async (batch) => {
+    if (!window.confirm(`Post ${batch.reference} to inventory and the General Ledger for UGX ${Number(batch.total_value).toLocaleString()}? This cannot be edited or posted again.`)) return;
+    await onAction(`opening-inventory/${batch.id}/post`, {}, 'POST', `${batch.reference} posted to inventory and the General Ledger.`);
+  };
+  const canCreate = options.capabilities?.can_post === true;
+  const canApprove = openingData.capabilities?.can_approve === true;
+  const canPost = openingData.capabilities?.can_post === true;
+
+  return (
+    <div className="space-y-6">
+      {canCreate && (
+        <Panel
+          title="Record opening inventory"
+          description="Enter the verified handover count and documented cost. A Manager or Director must approve the batch before an Accountant can post it."
+        >
+          <form onSubmit={createBatch} className="space-y-5">
+            <div className="grid gap-3 md:grid-cols-3">
+              <Input label="Opening inventory business date" type="date" value={form.business_date} max={liveBusinessDate} onChange={(value) => setForm((current) => ({ ...current, business_date: value }))} required />
+              <Select label="Opening balance equity account" value={form.equity_account_code} onChange={(value) => setForm((current) => ({ ...current, equity_account_code: value }))} options={(options.equity_accounts || []).map((account) => ({ value: account.code, label: `${account.code} · ${account.name}` }))} required />
+              <Input label="Count / handover reference" value={form.notes} onChange={(value) => setForm((current) => ({ ...current, notes: value }))} required />
+            </div>
+            <div className="space-y-3">
+              {form.items.map((line, index) => {
+                const selectedItem = eligibleItems.find((item) => String(item.id) === String(line.item_id));
+                const lineValue = Math.round((Number(line.quantity || 0) * Number(line.unit_cost || 0) + Number.EPSILON) * 100) / 100;
+                const locationOptions = selectedItem?.location_id
+                  ? locations.filter((location) => String(location.id) === String(selectedItem.location_id))
+                  : locations;
+                return (
+                  <div key={index} className="grid items-end gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 md:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_1.5fr_1fr_auto]">
+                    <Select
+                      label={`Inventory item ${index + 1}`}
+                      value={line.item_id}
+                      onChange={(value) => {
+                        const item = eligibleItems.find((entry) => String(entry.id) === value);
+                        setForm((current) => ({
+                          ...current,
+                          items: current.items.map((currentLine, lineIndex) => lineIndex === index
+                            ? { ...currentLine, item_id: value, location_id: item?.location_id ? String(item.location_id) : '' }
+                            : currentLine),
+                        }));
+                      }}
+                      options={eligibleItems.filter((item) => (
+                        !usedItemIds.has(String(item.id)) || String(item.id) === String(line.item_id)
+                      )).map((item) => ({
+                        value: String(item.id),
+                        label: `${item.item_name} · ${item.station} · ${item.location_name || 'Choose location'}`,
+                      }))}
+                      required
+                    />
+                    <p className="pb-2 text-xs font-semibold text-zinc-600">
+                      Department: {selectedItem?.station || 'Select an item'}
+                    </p>
+                    <Input label="Opening quantity" type="number" min="0.001" value={line.quantity} onChange={(value) => setLine(index, 'quantity', value)} required />
+                    <Select label="Storage location" value={line.location_id} onChange={(value) => setLine(index, 'location_id', value)} options={locationOptions.map((location) => ({ value: String(location.id), label: location.name }))} required />
+                    <Input label={`Unit cost per ${selectedItem?.unit || 'stock unit'} (UGX)`} type="number" min="0.01" value={line.unit_cost} onChange={(value) => setLine(index, 'unit_cost', value)} required />
+                    <div className="pb-2 text-xs font-bold text-zinc-700">Value: UGX {lineValue.toLocaleString()}</div>
+                    <button type="button" onClick={() => removeLine(index)} disabled={form.items.length === 1} className="rounded-lg border border-zinc-300 px-3 py-2 text-xs font-bold text-zinc-700 disabled:opacity-40">Remove</button>
+                  </div>
+                );
+              })}
+              {!eligibleItems.length && <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">No eligible zero-stock items are available. Existing stock is not overwritten; reconcile any item with recorded stock before submitting an opening balance.</p>}
+              <button type="button" onClick={addLine} className="rounded-lg border border-zinc-300 px-3 py-2 text-xs font-bold text-zinc-700">Add item</button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 pt-4">
+              <p className="text-sm font-black text-zinc-900">Total opening inventory: UGX {totalValue.toLocaleString()}</p>
+              <SubmitButton disabled={saving || !eligibleItems.length || !options.equity_accounts?.length || totalValue <= 0}>
+                {saving ? 'Submitting…' : 'Submit for approval'}
+              </SubmitButton>
+            </div>
+            <p className="text-xs text-zinc-500">Only Kitchen/Food, Bar, and Barista inventory is supported. Shisha is excluded. Use documented unit costs, not estimated values.</p>
+          </form>
+        </Panel>
+      )}
+
+      <Panel title="Opening inventory approvals and history" description="Submitted batches are immutable. Approved batches require an Accountant to post; posted batches cannot be changed or posted again.">
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-left text-xs">
+            <thead className="bg-zinc-100 text-zinc-600">
+              <tr>{['Reference / Date', 'Items', 'Equity account', 'Total value (UGX)', 'Status', 'Created by', 'Approved by', 'Posted by', 'Actions'].map((label) => <th key={label} className="px-3 py-2 font-black uppercase tracking-wide">{label}</th>)}</tr>
+            </thead>
+            <tbody>
+              {(openingData.batches || []).map((batch) => (
+                <tr key={batch.id} className="border-b border-zinc-100 align-top">
+                  <td className="px-3 py-3"><div className="font-bold">{batch.reference}</div><div>{batch.business_date}</div><div className="mt-1 text-[10px] text-zinc-500">Created {batch.created_at ? new Date(batch.created_at).toLocaleString() : '—'}</div></td>
+                  <td className="px-3 py-3">
+                    {(batch.lines || []).map((line) => (
+                      <div key={line.id}>{line.item_name} · {line.quantity} {line.unit} × UGX {Number(line.unit_cost).toLocaleString()} · {line.station} · {line.location_name} · UGX {Number(line.total_value).toLocaleString()}</div>
+                    ))}
+                  </td>
+                  <td className="px-3 py-3">{batch.equity_account_code} · {batch.equity_account_name}</td>
+                  <td className="px-3 py-3 font-bold">{Number(batch.total_value || 0).toLocaleString()}</td>
+                  <td className="px-3 py-3 font-bold">{batch.status}{batch.rejection_reason ? ` · ${batch.rejection_reason}` : ''}</td>
+                  <td className="px-3 py-3">{batch.created_by || '—'}</td>
+                  <td className="px-3 py-3">{batch.approved_by || batch.rejected_by || '—'}<div className="text-[10px] text-zinc-500">{batch.approved_at || batch.rejected_at ? new Date(batch.approved_at || batch.rejected_at).toLocaleString() : ''}</div></td>
+                  <td className="px-3 py-3">{batch.posted_by || '—'}<div className="text-[10px] text-zinc-500">{batch.posted_at ? new Date(batch.posted_at).toLocaleString() : batch.journal_reference || ''}</div></td>
+                  <td className="space-x-2 whitespace-nowrap px-3 py-3">
+                    {canApprove && batch.status === 'Pending Approval' && (
+                      <>
+                        <button type="button" onClick={() => approveBatch(batch)} className="font-bold text-emerald-700">Approve</button>
+                        <button type="button" onClick={() => rejectBatch(batch)} className="font-bold text-rose-700">Reject</button>
+                      </>
+                    )}
+                    {canPost && batch.status === 'Approved' && (
+                      <button type="button" onClick={() => postBatch(batch)} className="font-bold text-blue-700">Post</button>
+                    )}
+                    {batch.journal_reference && <span className="text-zinc-500">Journal {batch.journal_reference}</span>}
+                  </td>
+                </tr>
+              ))}
+              {!openingData.batches?.length && <tr><td colSpan={9} className="px-3 py-8 text-center text-zinc-500">No opening inventory batches have been submitted.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
 function ReportsWorkflow({ records, onAction }) {
   const { businessDate } = useData();
   const businessToday = businessDate || today();
@@ -1104,6 +1294,7 @@ function ReportsWorkflow({ records, onAction }) {
 
 export default function InventoryWorkflows({ section, items, menuItems, locations, records, onAction, station, canConfigureRecipes = false }) {
   if (section === 'purchases') return <PurchaseWorkflow items={items} locations={locations} records={records} onAction={onAction} />;
+  if (section === 'opening-stock') return <OpeningInventoryWorkflow locations={locations} records={records} onAction={onAction} />;
   if (section === 'transfers') return <TransferWorkflow items={items} locations={locations} records={records} onAction={onAction} />;
   if (section === 'recipes') return <RecipeWorkflow items={items} menuItems={menuItems} records={records} onAction={onAction} station={station} canConfigureRecipes={canConfigureRecipes} />;
   if (section === 'recipe-costing') return <RecipeCostingWorkflow items={items} records={records} />;

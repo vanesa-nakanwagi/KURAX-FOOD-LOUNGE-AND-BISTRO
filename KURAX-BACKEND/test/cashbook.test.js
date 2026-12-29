@@ -142,20 +142,23 @@ test('cashbook category validation rejects cash accounts as counterpart ledgers'
   );
 });
 
-test('cashiers can post cashbook transactions without create, edit, reversal, or reconciliation privileges', () => {
+test('only accountants can post new cashbook transactions; cashiers are read-only', () => {
   const accountant = getCashbookActorCapabilities({ id: 4, role: 'ACCOUNTANT' }, 4);
   const manager = getCashbookActorCapabilities({ id: 5, role: 'MANAGER' }, 4);
   const director = getCashbookActorCapabilities({ id: 4, role: 'DIRECTOR' }, 4);
   const cashier = getCashbookActorCapabilities({ id: 6, role: 'CASHIER' });
 
   assert.equal(accountant.can_create, true);
+  assert.equal(accountant.can_post_cashbook, true);
   assert.equal(accountant.can_reverse, false);
   assert.equal(accountant.can_edit, true);
+  assert.equal(manager.can_post_cashbook, false);
   assert.equal(manager.can_reverse, true);
   assert.equal(manager.can_edit, true);
+  assert.equal(director.can_post_cashbook, false);
   assert.equal(director.can_reverse, true);
   assert.equal(director.can_edit, true);
-  assert.equal(cashier.can_post_cashbook, true);
+  assert.equal(cashier.can_post_cashbook, false);
   assert.equal(cashier.can_create, false);
   assert.equal(cashier.can_edit, false);
   assert.equal(cashier.can_reverse, false);

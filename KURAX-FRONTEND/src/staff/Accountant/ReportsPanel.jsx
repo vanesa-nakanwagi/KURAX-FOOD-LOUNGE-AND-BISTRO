@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FileText, FileSpreadsheet, Loader2, TrendingUp, Percent } from "lucide-react";
+import { FileText, FileSpreadsheet, Loader2, TrendingUp, Percent, Printer } from "lucide-react";
 import * as XLSX from "xlsx";
 import API_URL from "../../config/api";
 import { downloadReportPdf } from "../reportExport";
@@ -10,49 +10,85 @@ import { useData } from "../../customer/components/context/DataContext";
 
 function buildReportSections(reportType, data) {
   if (reportType === "income") {
-    const revenueRows = (data.revenue || []).map((row) => [row.account_code, row.account_name, Number(row.amount || 0)]);
-    const expenseRows = (data.expenses || []).map((row) => [row.account_code, row.account_name, Number(row.amount || 0)]);
+    const amountOrUnavailable = (value) => value == null ? "Not available" : Number(value);
+    const percentOrUnavailable = (value) => value == null ? "Not available" : `${Number(value).toFixed(2)}%`;
+    const revenueByCode = new Map((data.revenue || []).map((row) => [row.account_code, row]));
+    const operatingExpenses = new Map((data.expenses || []).map((row) => [row.account_code, row]));
+    const revenueRows = [
+      ["4001", "Food Sales"],
+      ["4002", "Bar Sales"],
+      ["4003", "Barista Sales"],
+      ["4005", "Other Sales"],
+    ].map(([code, label]) => [label, Number(revenueByCode.get(code)?.amount || 0)]);
+    const expenseRows = [
+      ["5001", "Rent"],
+      ["5002", "Salaries and Wages"],
+      ["5003", "Utilities"],
+      ["5004", "Transport"],
+      ["5005", "Cleaning"],
+      ["5006", "Repairs and Maintenance"],
+      ["5007", "Marketing"],
+      ["5008", "Petty Expenses"],
+      ["5009", "Other Operating Expenses"],
+      ["5011", "Other Operating Expenses (Sundry)"],
+    ].map(([code, label]) => [label, Number(operatingExpenses.get(code)?.amount || 0)]);
+    const inventory = data.inventoryRollForward || {};
 
     return [
       {
         title: "Revenue",
-        columns: ["Account Code", "Account", "Amount (UGX)"],
-        rows: [...revenueRows, ["", "Net Sales", Number(data.totalRevenue || 0)]],
+        columns: ["Revenue stream", "Amount (UGX)"],
+        rows: [...revenueRows, ["Gross Sales", Number(data.grossSales || 0)]],
       },
       {
-        title: "Sales Adjustments",
-        columns: ["Metric", "Amount (UGX)"],
+        title: "Less: Discounts and Approved Voids",
+        columns: ["Adjustment", "Amount (UGX)"],
         rows: [
-          ["Gross Sales", Number(data.grossSales || 0)],
-          ["Menu promotional discounts", Number(data.menuDiscounts || 0)],
-          ["Special bill discounts", Number(data.specialBillDiscounts || 0)],
-          ["Discounts", Number(data.totalDiscounts || 0)],
-          ["Approved voids", Number(data.voidedSales ?? data.totalRefunds ?? 0)],
+          ["Discounts and complimentary waivers", Number(data.totalDiscounts || 0)],
+          ["Approved voids", Number(data.voidedSales || 0)],
           ["Net Sales", Number(data.netSales ?? data.totalRevenue ?? 0)],
         ],
       },
       {
         title: "Cost of Goods Sold",
-        columns: ["Account", "Amount (UGX)"],
-        rows: [["Cost of goods sold", Number(data.costOfGoodsSold || 0)]],
-      },
-      {
-        title: "Gross Profit",
-        columns: ["Metric", "Amount"],
+        columns: ["Inventory roll-forward", "Amount (UGX)"],
         rows: [
-          ["Gross Profit (UGX)", Number(data.grossProfit || 0)],
-          ["Gross Profit Margin", `${Number(data.grossProfitMargin || 0).toFixed(1)}%`],
+          ["Opening Inventory", Number(inventory.openingInventory || 0)],
+          ["Add: Opening Inventory Introduced During Period", Number(inventory.openingInventoryAdditions || 0)],
+          ["Add: Inventory Purchases", Number(inventory.inventoryPurchases || 0)],
+          ["Less: Closing Inventory", Number(inventory.closingInventory || 0)],
+          ["Total Cost of Goods Sold", amountOrUnavailable(data.costOfGoodsSold)],
         ],
       },
       {
-        title: "Expenses",
-        columns: ["Account Code", "Account", "Amount (UGX)"],
-        rows: [...expenseRows, ["", "Total Operating Expenses", Number(data.totalOperatingExpenses ?? data.totalExpenses ?? 0)]],
+        title: "Gross Profit",
+        columns: ["Measure", "Amount"],
+        rows: [
+          ["Gross Profit", amountOrUnavailable(data.grossProfit)],
+          ["Gross Profit Margin", percentOrUnavailable(data.grossProfitMargin)],
+        ],
       },
+      { title: "Operating Expenses", columns: ["Expense category", "Amount (UGX)"], rows: [
+        ...expenseRows,
+        ["Total Operating Expenses", Number(data.totalOperatingExpenses || 0)],
+      ] },
       {
         title: "Net Profit",
-        columns: ["Metric", "Amount (UGX)"],
-        rows: [["Net Profit", Number(data.netProfit || 0)]],
+        columns: ["Measure", "Amount"],
+        rows: [
+          ["Net Profit", amountOrUnavailable(data.netProfit)],
+          ["Net Profit Margin", percentOrUnavailable(data.netProfitMargin)],
+        ],
+      },
+      {
+        title: "Inventory and COGS Reconciliation",
+        columns: ["Reconciliation", "Amount (UGX)"],
+        rows: [
+          ["Posted COGS ledger (reference)", Number(data.cogsLedgerAmount || 0)],
+          ["Roll-forward less posted COGS", amountOrUnavailable(data.cogsReconciliationVariance)],
+          ["Status", data.cogsReconciliationStatus || "Not available"],
+          ["Cost coverage", data.inventoryCostCoverageNote || "Review inventory coverage before relying on departmental margins."],
+        ],
       },
     ];
   }
@@ -176,6 +212,21 @@ function currentMonthRange(businessDate) {
   return { start: `${year}-${month}-01`, end: `${year}-${month}-${lastDay}` };
 }
 
+function getPeriodPresetRange(preset, referenceDate) {
+  if (!referenceDate) return null;
+  if (preset === "daily") return { start: referenceDate, end: referenceDate };
+  if (preset === "monthly") return currentMonthRange(referenceDate);
+  if (preset === "weekly") {
+    const date = new Date(`${referenceDate}T00:00:00.000Z`);
+    const weekday = (date.getUTCDay() + 6) % 7;
+    date.setUTCDate(date.getUTCDate() - weekday);
+    const start = date.toISOString().slice(0, 10);
+    date.setUTCDate(date.getUTCDate() + 6);
+    return { start, end: date.toISOString().slice(0, 10) };
+  }
+  return null;
+}
+
 export default function ReportsPanel({ dark = false, initialDateRange, timeRange, onDateRangeChange, hideFinancialTabs = false }) {
   const { businessDate } = useData();
   const activeBusinessDate = businessDate || currentBusinessDate();
@@ -186,6 +237,9 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
     if (initialDateRange?.start && initialDateRange?.end) return initialDateRange;
     return currentMonthRange(activeBusinessDate);
   });
+  const [periodPreset, setPeriodPreset] = useState(() => (
+    initialDateRange?.start && initialDateRange?.end ? "custom" : "monthly"
+  ));
   const [reportData, setReportData] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
@@ -222,7 +276,10 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
   );
 
   useEffect(() => {
-    if (initialDateRange?.start && initialDateRange?.end) setDateRange(initialDateRange);
+    if (initialDateRange?.start && initialDateRange?.end) {
+      setDateRange(initialDateRange);
+      setPeriodPreset("custom");
+    }
   }, [initialDateRange?.start, initialDateRange?.end]);
 
   useEffect(() => {
@@ -334,11 +391,24 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
       start: `${value}-01`,
       end: `${value}-${lastDay}`,
     });
+    setPeriodPreset("monthly");
+    setReportData(null);
+    setError("");
+  };
+
+  const selectPeriodPreset = (preset) => {
+    setPeriodPreset(preset);
+    const nextRange = getPeriodPresetRange(preset, dateRange.end || activeBusinessDate);
+    if (!nextRange) return;
+    updateDateRange(nextRange);
     setReportData(null);
     setError("");
   };
 
   const getReportTitle = () => reportType === "income" ? "Income Statement" : "Balance Sheet";
+  const generatedAtLabel = reportData?.generatedAt
+    ? new Date(reportData.generatedAt).toLocaleString("en-UG", { timeZone: "Africa/Kampala" })
+    : "";
 
   const handleExportPdf = () => {
     if (!reportData) return;
@@ -347,12 +417,18 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
     downloadReportPdf({
       filename: `${reportType}_report_${dateLabel}.pdf`,
       title: getReportTitle(),
-      companyName: asOfDate ? "KURAX FOOD LOUNGE AND BISTRO" : "",
-      periodText: `${asOfDate ? `As of: ${dateLabel}` : `Period: ${dateRange.start} to ${dateLabel}`}${timeRange?.start || timeRange?.end ? `, ${timeRange.start || "00:00"} to ${timeRange.end || "23:59"}` : ""}`,
+      companyName: "KURAX FOOD LOUNGE AND BISTRO",
+      brandAccent: reportType === "income",
+      periodText: `${asOfDate ? `As of: ${dateLabel}` : `Period: ${dateRange.start} to ${dateLabel}`}${timeRange?.start || timeRange?.end ? `, ${timeRange.start || "00:00"} to ${timeRange.end || "23:59"}` : ""}${generatedAtLabel ? `  |  Generated: ${generatedAtLabel}` : ""}`,
       footerLabel: "Financial Report",
       from: dateRange.start,
       to: dateLabel,
-      sections: buildReportSections(reportType, reportData),
+      sections: buildReportSections(reportType, reportData).map((section) => ({
+        ...section,
+        rows: section.rows.map((row) => row.map((value) => (
+          typeof value === "number" ? formatUGX(value) : value
+        ))),
+      })),
     });
   };
 
@@ -361,10 +437,11 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
     const asOfDate = reportType === "balance";
     const rows = [
       [getReportTitle()],
-      ...(asOfDate ? [["KURAX FOOD LOUNGE AND BISTRO"]] : []),
+      ["KURAX FOOD LOUNGE AND BISTRO"],
       [asOfDate ? "As of" : "Period start", asOfDate ? dateRange.end : dateRange.start],
       ...(!asOfDate ? [["Period end", dateRange.end]] : []),
       ...(timeRange?.start || timeRange?.end ? [["Time", `${timeRange.start || "00:00"} to ${timeRange.end || "23:59"}`]] : []),
+      ...(generatedAtLabel ? [["Generated", generatedAtLabel]] : []),
       [],
     ];
 
@@ -374,6 +451,13 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
 
     const worksheet = XLSX.utils.aoa_to_sheet(rows);
     worksheet["!cols"] = [{ wch: 38 }, { wch: 22 }, { wch: 22 }];
+    if (reportType === "income") {
+      Object.keys(worksheet)
+        .filter((cell) => !cell.startsWith("!"))
+        .forEach((cell) => {
+          if (typeof worksheet[cell].v === "number") worksheet[cell].z = '"UGX" #,##0.00;[Red]("UGX" #,##0.00)';
+        });
+    }
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Financial Report");
     XLSX.writeFile(workbook, `${reportType}_report_${dateRange.end || "latest"}.xlsx`);
@@ -512,6 +596,19 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
         <div className={`w-full max-w-full min-w-0 rounded-2xl p-6 space-y-5 ${containerClass}`}>
           <div className="flex flex-wrap gap-4 items-end">
             <div>
+              <label className={labelClass}>Reporting Period</label>
+              <select
+                value={periodPreset}
+                onChange={(e) => selectPeriodPreset(e.target.value)}
+                className={inputClass + " w-40"}
+              >
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="custom">Custom date range</option>
+              </select>
+            </div>
+            <div>
               <label className={labelClass}>Report Month</label>
               <input
                 type="month"
@@ -536,7 +633,10 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
               <input
                 type="date"
                 value={dateRange.start}
-                onChange={(e) => updateDateRange({ ...dateRange, start: e.target.value })}
+                onChange={(e) => {
+                  setPeriodPreset("custom");
+                  updateDateRange({ ...dateRange, start: e.target.value });
+                }}
                 className={inputClass + " w-44"}
               />
             </div>
@@ -545,7 +645,10 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
               <input
                 type="date"
                 value={dateRange.end}
-                onChange={(e) => updateDateRange({ ...dateRange, end: e.target.value })}
+                onChange={(e) => {
+                  setPeriodPreset("custom");
+                  updateDateRange({ ...dateRange, end: e.target.value });
+                }}
                 className={inputClass + " w-44"}
               />
             </div>
@@ -558,6 +661,12 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
             </button>
             {reportData && (
               <>
+                <button
+                  onClick={() => window.print()}
+                  className="border border-gray-300 dark:border-white/20 px-4 py-3 rounded-xl text-[10px] font-black hover:bg-gray-100 dark:hover:bg-white/5 flex items-center gap-2 text-gray-700 dark:text-gray-300"
+                >
+                  <Printer size={12} /> Print
+                </button>
                 <button
                   onClick={handleExportPdf}
                   className="border border-gray-300 dark:border-white/20 px-4 py-3 rounded-xl text-[10px] font-black hover:bg-gray-100 dark:hover:bg-white/5 flex items-center gap-2 text-gray-700 dark:text-gray-300"
@@ -578,14 +687,24 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
 
           {reportData && (
             <section className="report-preview mt-6 space-y-5 bg-white p-5 text-gray-900">
-              <header className="border-b border-gray-200 pb-4">
+              <style>{`
+                @media print {
+                  body * { visibility: hidden !important; }
+                  .report-preview, .report-preview * { visibility: visible !important; }
+                  .report-preview { position: absolute !important; inset: 0 !important; width: 100% !important; margin: 0 !important; padding: 24px !important; color: #111 !important; background: #fff !important; }
+                  .report-preview table { page-break-inside: auto; }
+                  .report-preview tr { page-break-inside: avoid; page-break-after: auto; }
+                }
+              `}</style>
+              <header className={`border-b-2 pb-4 ${reportType === "income" ? "border-yellow-500" : "border-gray-200"}`}>
                 <h3 className="text-xl font-black">{getReportTitle()}</h3>
-                {reportType === "balance" && <p className="mt-1 text-sm font-semibold">KURAX FOOD LOUNGE AND BISTRO</p>}
+                <p className="mt-1 text-sm font-semibold">KURAX FOOD LOUNGE AND BISTRO</p>
                 <p className="mt-1 text-sm text-gray-500">
                   {reportType === "balance"
                     ? `As of ${dateRange.end}`
                     : `${dateRange.start} to ${dateRange.end}`}
                 </p>
+                {generatedAtLabel && <p className="mt-1 text-xs text-gray-500">Generated {generatedAtLabel}</p>}
               </header>
               {buildReportSections(reportType, reportData).map((section) => (
                 <div key={section.title} className="overflow-x-auto">

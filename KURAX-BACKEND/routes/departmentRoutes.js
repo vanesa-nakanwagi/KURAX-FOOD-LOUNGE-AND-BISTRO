@@ -7,7 +7,10 @@ import {
   roundDepartmentSalesRows,
   summarizeDepartmentCredits,
 } from '../helpers/departmentCreditSummary.js';
-import { syncRoutableStationTickets } from '../helpers/stationOrderTickets.js';
+import {
+  stationSenderNameSql,
+  syncRoutableStationTickets,
+} from '../helpers/stationOrderTickets.js';
 import {
   orderItemCashierAdjustedUnitPriceSql,
   orderItemGrossAmountSql,
@@ -890,14 +893,10 @@ router.get('/:department/tickets', requireDepartmentHod, async (req, res) => {
     }
     await syncRoutableStationTickets(pool, req.params.department, orderId);
     await ensureTicketWork(pool, req.params.department, orderId);
+    const senderName = stationSenderNameSql('sender', 't', 'order_row');
     const result = await pool.query(
       `SELECT t.*,
-              COALESCE(
-                NULLIF(BTRIM(sender.name), ''),
-                NULLIF(BTRIM(order_row.staff_name), ''),
-                NULLIF(BTRIM(t.staff_name), ''),
-                'Staff'
-              ) AS sender_name,
+              ${senderName} AS sender_name,
               COALESCE(
                 array_agg(DISTINCT a.assigned_to ORDER BY a.assigned_to)
                   FILTER (WHERE a.assigned_to IS NOT NULL AND BTRIM(a.assigned_to) <> ''),

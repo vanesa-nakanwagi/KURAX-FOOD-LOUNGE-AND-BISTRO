@@ -7,7 +7,7 @@ import {
   BarChart3, ChefHat, Coffee, Wine, ChevronDown, ChevronUp,
   ClipboardList, Hourglass, XCircle, Sun, Moon,
   TrendingDown, DollarSign, Sparkles,
-  Zap, ArrowUpRight, CircleDollarSign, Loader2, XCircle as XCircleIcon
+  ArrowUpRight, CircleDollarSign, Loader2, XCircle as XCircleIcon
 } from "lucide-react";
 import { useData } from "../../customer/components/context/DataContext";
 import SideBar from "./SideBar";
@@ -103,8 +103,7 @@ function StatCard({ icon, label, value, color, gradient, note, trend }) {
 
 // ─── GROSS REVENUE CARD ───────────────────────────────────────────────────────
 
-function GrossRevenueCard({ grossSales, settledCredits }) {
-  const combinedTotal = grossSales + settledCredits;
+function GrossRevenueCard({ grossSales, netSales, salesReceipts, settledCredits }) {
   const hasSettledCredits = settledCredits > 0;
 
   return (
@@ -132,8 +131,18 @@ function GrossRevenueCard({ grossSales, settledCredits }) {
             UGX {fmt(grossSales)}
           </h3>
           <p className="text-[7px] font-bold text-black/40 uppercase tracking-wider mt-1">
-            Cash + Card + Mobile Money (Paid Orders Only)
+            Recognized sales before discounts
           </p>
+        </div>
+        <div className="space-y-1.5 border-t border-black/20 pt-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[7px] font-black uppercase text-black/60 tracking-wider">Net Sales</p>
+            <p className="text-[9px] font-black text-black">UGX {fmt(netSales)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[7px] font-black uppercase text-black/60 tracking-wider">Payments Received</p>
+            <p className="text-[9px] font-black text-black">UGX {fmt(salesReceipts)}</p>
+          </div>
         </div>
         {hasSettledCredits && (
           <div className="mt-2 pt-2 border-t border-black/20 space-y-2">
@@ -147,15 +156,9 @@ function GrossRevenueCard({ grossSales, settledCredits }) {
                 <p className="text-[10px] font-black text-emerald-900 italic">+ UGX {fmt(settledCredits)}</p>
               </div>
             </div>
-            <div className="flex items-center justify-between gap-2 bg-black/20 backdrop-blur-sm rounded-xl px-3 py-2 group-hover:bg-black/30 transition-all">
-              <div className="flex items-center gap-1.5">
-                <Zap size={10} className="text-black/60" />
-                <p className="text-[7px] font-black uppercase text-black/70 tracking-wider">Combined Total</p>
-              </div>
-              <p className="text-[11px] font-black text-black break-words">
-                UGX {fmt(combinedTotal)}
-              </p>
-            </div>
+            <p className="text-[7px] font-bold text-black/50 uppercase tracking-wider">
+              Collections on credit sales from previous dates; not new sales
+            </p>
           </div>
         )}
       </div>
@@ -1014,6 +1017,9 @@ export default function AccountantDashboard() {
     mtn_available:   Number(src.mtn_available_balance) || 0,
     airtel_available: Number(src.airtel_available_balance) || 0,
     gross:           Number(src.total_gross)           || 0,
+    gross_sales:     Number(src.gross_sales)            || 0,
+    net_sales:       Number(src.net_sales)              || 0,
+    sales_receipts:  Number(src.sales_receipts ?? src.total_gross) || 0,
     orders:          Number(src.order_count)           || 0,
     settled_credits: Number(src.total_settled_credits) || 0,
   };
@@ -1041,8 +1047,10 @@ export default function AccountantDashboard() {
 
   const pettyExpenses    = Number(pettyCashToday.total_out) || 0;
   const systemCash       = Number(
-    src.cash_on_counter_today
-      ?? pettyCashToday.cash_on_counter_today
+    src.cash_on_counter
+      ?? src.cash_closing_balance
+      ?? pettyCashToday.cash_on_counter
+      ?? pettyCashToday.cash_closing_balance
       ?? (sys.cash - pettyExpenses)
   );
   const varCash          = physCash - systemCash;
@@ -1317,7 +1325,12 @@ export default function AccountantDashboard() {
                 <StatCard icon={<Receipt size={18} />}    label="TOTAL ORDERS" value={sys.orders} color="text-purple-400"  gradient="from-purple-950/40 to-purple-900/20" />
               </div>
 
-              <GrossRevenueCard grossSales={sys.gross} settledCredits={sys.settled_credits} />
+              <GrossRevenueCard
+                grossSales={sys.gross_sales}
+                netSales={sys.net_sales}
+                salesReceipts={sys.sales_receipts}
+                settledCredits={sys.settled_credits}
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className={`rounded-2xl p-5 transition-all duration-300 hover:scale-[1.02] ${cardBgClass}`}>
@@ -1334,7 +1347,7 @@ export default function AccountantDashboard() {
                     <p className="text-[8px] font-black uppercase text-zinc-500 tracking-widest">Average Order Value</p>
                   </div>
                   <p className="text-2xl font-black text-white italic break-words">
-                    UGX {sys.orders > 0 ? fmt(sys.gross / sys.orders) : "0"}
+                    UGX {sys.orders > 0 ? fmt(sys.gross_sales / sys.orders) : "0"}
                   </p>
                   <p className="text-[9px] text-zinc-500 mt-1">Per transaction</p>
                 </div>
@@ -1422,7 +1435,7 @@ export default function AccountantDashboard() {
                     <>
                       <div className="space-y-1">
                         <VarianceRow
-                          label="System Cash After Petty Expenses"
+                          label="System Closing Cash Balance"
                           system={systemCash}
                           physical={physCash}
                           variance={varCash}
@@ -1517,7 +1530,7 @@ export default function AccountantDashboard() {
 
                 <div className="space-y-6 mb-12">
                   <div className="flex justify-between items-center border-b border-white/5 pb-6">
-                    <span className="text-zinc-500 text-[11px] font-black uppercase tracking-wider">System Gross</span>
+                    <span className="text-zinc-500 text-[11px] font-black uppercase tracking-wider">New-sale receipts</span>
                     <span className={`text-2xl font-black italic ${textClass} break-words`}>
                       {dayClosed ? "UGX 0" : `UGX ${fmt(sys.gross)}`}
                     </span>

@@ -28,47 +28,68 @@ async function getCashInventoryPurchases(db, date) {
 export async function getAvailablePaymentBalances(db, date) {
   const result = await db.query(
     `SELECT
-       COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE gl.account_code = '1002'), 0) AS bank_card,
-       COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE gl.account_code = '1006'), 0) AS mtn,
-       COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE gl.account_code = '1007'), 0) AS airtel
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE gl.account_code = '1002' AND gl.entry_date < $1::date
+       ), 0) AS bank_card_opening,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE gl.account_code = '1002' AND gl.entry_date <= $1::date
+       ), 0) AS bank_card_closing,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE gl.account_code = '1006' AND gl.entry_date < $1::date
+       ), 0) AS mtn_opening,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE gl.account_code = '1006' AND gl.entry_date <= $1::date
+       ), 0) AS mtn_closing,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE gl.account_code = '1007' AND gl.entry_date < $1::date
+       ), 0) AS airtel_opening,
+       COALESCE(SUM(gl.debit - gl.credit) FILTER (
+         WHERE gl.account_code = '1007' AND gl.entry_date <= $1::date
+       ), 0) AS airtel_closing
      FROM public.general_ledger gl
      JOIN public.journal_entries je ON je.id = gl.journal_entry_id
      WHERE gl.account_code IN ('1002', '1006', '1007')
        AND gl.entry_date <= $1::date
        AND je.system_type = 'MAIN'
-       AND je.status = 'Posted'
-       AND je.reversal_of IS NULL`,
+       AND je.status IN ('Posted', 'Reversed')`,
     [date]
   );
   return {
-    bankCardAvailableBalance: Number(result.rows[0]?.bank_card) || 0,
-    mtnAvailableBalance: Number(result.rows[0]?.mtn) || 0,
-    airtelAvailableBalance: Number(result.rows[0]?.airtel) || 0,
+    bankCardOpeningBalance: Number(result.rows[0]?.bank_card_opening) || 0,
+    bankCardAvailableBalance: Number(result.rows[0]?.bank_card_closing) || 0,
+    mtnOpeningBalance: Number(result.rows[0]?.mtn_opening) || 0,
+    mtnAvailableBalance: Number(result.rows[0]?.mtn_closing) || 0,
+    airtelOpeningBalance: Number(result.rows[0]?.airtel_opening) || 0,
+    airtelAvailableBalance: Number(result.rows[0]?.airtel_closing) || 0,
   };
 }
 
 export async function getPaymentChannelTransfers(db, date) {
   const result = await db.query(
-    `SELECT je.id AS journal_entry_id,
-            je.reference,
+    `    SELECT je.id AS journal_entry_id,
+           COALESCE(original.reference, je.reference) AS reference,
             je.entry_date,
-            je.description,
+           je.description,
+           (je.reversal_of IS NOT NULL) AS is_reversal,
             source_account.code AS source_account_code,
             source_account.name AS source_account_name,
             destination_account.code AS destination_account_code,
             destination_account.name AS destination_account_name,
             destination_line.debit AS amount
      FROM public.journal_entries je
+     LEFT JOIN public.journal_entries original ON original.id = je.reversal_of
      JOIN public.general_ledger source_line
        ON source_line.journal_entry_id = je.id AND source_line.credit > 0
      JOIN public.general_ledger destination_line
        ON destination_line.journal_entry_id = je.id AND destination_line.debit > 0
      JOIN public.chart_of_accounts source_account ON source_account.code = source_line.account_code
      JOIN public.chart_of_accounts destination_account ON destination_account.code = destination_line.account_code
-     WHERE je.reference LIKE 'TRA-%'
+     WHERE (
+         (je.reference LIKE 'TRA-%' AND je.reversal_of IS NULL)
+         OR original.reference LIKE 'TRA-%'
+       )
        AND je.entry_date = $1::date
-       AND je.status = 'Posted'
-       AND je.reversal_of IS NULL
+       AND je.status IN ('Posted', 'Reversed')
        AND je.system_type = 'MAIN'
        AND source_account.code IN ('1001', '1002', '1004', '1006', '1007')
        AND destination_account.code IN ('1001', '1002', '1004', '1006', '1007')
@@ -87,7 +108,7 @@ export async function getPaymentChannelTransfers(db, date) {
     id: Number(row.journal_entry_id),
     reference: row.reference,
     date: row.entry_date,
-    description: row.description,
+    description: row.is_reversal ? `Reversal: ${row.description}` : row.description,
     source_account: row.source_account_name,
     destination_account: row.destination_account_name,
     source_channel: channelByAccountCode[row.source_account_code],
@@ -145,7 +166,9 @@ export async function getCashAndBankBalance(db, date) {
        AND gl.account_code <> '4004'
        AND EXISTS (
          SELECT 1 FROM public.journal_entries main_entry
-         WHERE main_entry.id = gl.journal_entry_id AND main_entry.system_type = 'MAIN'
+         WHERE main_entry.id = gl.journal_entry_id
+           AND main_entry.system_type = 'MAIN'
+           AND main_entry.status IN ('Posted', 'Reversed')
        )
      WHERE coa.category = 'Asset'`,
     [date]
@@ -192,8 +215,7 @@ export async function getMonthlyCashAndBankBalances(db, month) {
        JOIN cash_bank_accounts coa ON coa.code = gl.account_code
        WHERE gl.entry_date < ($1 || '-01')::date
          AND je.system_type = 'MAIN'
-         AND je.status = 'Posted'
-         AND je.reversal_of IS NULL
+         AND je.status IN ('Posted', 'Reversed')
      ),
      daily_movements AS (
        SELECT
@@ -206,8 +228,7 @@ export async function getMonthlyCashAndBankBalances(db, month) {
        WHERE gl.entry_date >= ($1 || '-01')::date
          AND gl.entry_date < (($1 || '-01')::date + INTERVAL '1 month')
          AND je.system_type = 'MAIN'
-         AND je.status = 'Posted'
-         AND je.reversal_of IS NULL
+         AND je.status IN ('Posted', 'Reversed')
        GROUP BY gl.entry_date::date
      ),
      calendar AS (
@@ -253,13 +274,12 @@ export async function getCounterCash(db, date) {
   const cashLedgerResult = await db.query(
     `SELECT
        COALESCE(SUM(gl.debit - gl.credit) FILTER (
-         WHERE je.status = 'Posted' AND je.reversal_of IS NULL
-       ), 0) AS balance,
+         WHERE gl.entry_date < $1::date
+       ), 0) AS opening_balance,
+       COALESCE(SUM(gl.debit - gl.credit), 0) AS balance,
        COUNT(*) AS entry_count,
        COALESCE(SUM(gl.debit - gl.credit) FILTER (
-         WHERE je.status = 'Posted'
-           AND je.reversal_of IS NULL
-           AND gl.entry_date = $1::date
+         WHERE gl.entry_date = $1::date
        ), 0) AS daily_balance,
        COUNT(*) FILTER (WHERE gl.entry_date = $1::date) AS daily_entry_count
      FROM public.general_ledger gl
@@ -282,6 +302,12 @@ export async function getCounterCash(db, date) {
     cashOnCounterToday: hasDailyCashLedgerEntries
       ? Number(cashLedgerResult.rows[0].daily_balance) || 0
       : cashSales - pettyExpenses - inventoryCashPurchases,
+    cashOpeningBalance: hasCashLedgerEntries
+      ? Number(cashLedgerResult.rows[0].opening_balance) || 0
+      : null,
+    cashClosingBalance: hasCashLedgerEntries
+      ? Number(cashLedgerResult.rows[0].balance) || 0
+      : null,
   };
 }
 

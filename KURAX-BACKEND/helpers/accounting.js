@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import pool from '../db.js';
 import { toSearchPattern } from './pagination.js';
 import { getOrderItemPayableAmount } from './complimentaryItems.js';
+import { assertOpeningInventoryJournalCanReverse } from './openingInventory.js';
 import { DEPARTMENTS, departmentOrderSalesSummary } from '../routes/departmentRoutes.js';
 import {
   orderItemGrossAmountSql,
@@ -80,6 +81,7 @@ export function resolveIncomeStatementRevenueCode(station = '', category = '') {
   const normalizedStation = String(station || '').trim().toLowerCase();
   const normalizedCategory = String(category || '').trim().toLowerCase();
 
+  if (normalizedStation === 'other' || /(^|\s)(other|miscellaneous)(\s|$)/.test(normalizedCategory)) return '4005';
   if (normalizedStation === 'barista' || /barista|coffee|tea/.test(normalizedCategory)) return '4003';
   if (['bar', 'barman'].includes(normalizedStation) || /barman|bar|cocktail|drink|beer/.test(normalizedCategory)) return '4002';
   return '4001';
@@ -929,6 +931,7 @@ export async function reverseJournalEntry({ journalEntryId, reversalDate, reason
     if (!original) {
       throw Object.assign(new Error('Journal entry not found.'), { statusCode: 404 });
     }
+    assertOpeningInventoryJournalCanReverse(original);
     assertReversalDateNotBeforeEntryDate(requestedDate, original.entry_date);
     if (original.status !== 'Posted' || original.reversal_of) {
       throw Object.assign(new Error('Only unreversed posted journal entries can be reversed.'), { statusCode: 409 });
@@ -1490,6 +1493,7 @@ export async function getTrialBalance(startDate, endDate, startTime = null, endT
        JOIN public.journal_entries je ON je.id = gl.journal_entry_id AND je.system_type = 'MAIN'
      WHERE gl.entry_date BETWEEN $1 AND $2
          AND gl.account_code <> '4004'
+       AND je.status IN ('Posted', 'Reversed')
        AND ($3::time IS NULL OR gl.business_time >= $3::time)
        AND ($4::time IS NULL OR gl.business_time <= $4::time)
      GROUP BY gl.account_code, gl.account_name
@@ -1506,184 +1510,350 @@ export async function getTrialBalance(startDate, endDate, startTime = null, endT
   }));
 }
 
+export function calculateIncomeStatementTotals({
+  salesByCode = {},
+  voidsByCode = {},
+  inventoryOpening = 0,
+  openingInventoryAdditions = 0,
+  inventoryPurchases = 0,
+  inventoryClosing = 0,
+  cogsLedgerAmount = 0,
+  operatingExpenses = 0,
+  inventoryDataAvailable = true,
+}) {
+  const revenueCodes = ['4001', '4002', '4003', '4005'];
+  const revenue = Object.fromEntries(revenueCodes.map((code) => {
+    const sales = salesByCode[code] || {};
+    const voids = voidsByCode[code] || {};
+    return [code, Number(sales.gross || 0) + Number(voids.gross || 0)];
+  }));
+  const grossSales = Object.values(revenue).reduce((sum, amount) => sum + amount, 0);
+  const totalDiscounts = revenueCodes.reduce((sum, code) => {
+    const sales = salesByCode[code] || {};
+    const voids = voidsByCode[code] || {};
+    return sum
+      + Math.max(0, Number(sales.gross || 0) - Number(sales.net || 0))
+      + Math.max(0, Number(voids.gross || 0) - Number(voids.net || 0));
+  }, 0);
+  const voidedSales = revenueCodes.reduce((sum, code) => sum + Number(voidsByCode[code]?.net || 0), 0);
+  const netSales = grossSales - totalDiscounts - voidedSales;
+  const openingInventoryValue = Number(inventoryOpening || 0)
+    + Number(openingInventoryAdditions || 0);
+  const formulaCostOfGoodsSold = openingInventoryValue
+    + Number(inventoryPurchases || 0)
+    - Number(inventoryClosing || 0);
+  const ledgerCogs = Number(cogsLedgerAmount || 0);
+  const costIsSupported = Math.abs(grossSales) <= 0.005
+    || (inventoryDataAvailable && (Math.abs(formulaCostOfGoodsSold) > 0.005 || Math.abs(ledgerCogs) > 0.005));
+  const costOfGoodsSold = costIsSupported ? formulaCostOfGoodsSold : null;
+  const totalOperatingExpenses = Number(operatingExpenses || 0);
+  const grossProfit = costIsSupported ? netSales - formulaCostOfGoodsSold : null;
+  const totalExpenses = costIsSupported ? formulaCostOfGoodsSold + totalOperatingExpenses : null;
+  const cogsReconciliationVariance = costIsSupported ? formulaCostOfGoodsSold - ledgerCogs : null;
+  const profitCalculationStatus = !costIsSupported
+    ? 'INCOMPLETE_INVENTORY_COST_DATA'
+    : (formulaCostOfGoodsSold < -0.005 || Math.abs(cogsReconciliationVariance) >= 0.01)
+      ? 'REVIEW_REQUIRED'
+      : 'CALCULATED';
+  return {
+    revenue,
+    grossSales,
+    totalDiscounts,
+    voidedSales,
+    netSales,
+    costOfGoodsSold,
+    openingInventoryAdditions: Number(openingInventoryAdditions || 0),
+    cogsLedgerAmount: ledgerCogs,
+    cogsReconciliationVariance,
+    grossProfit,
+    grossProfitMargin: netSales > 0 && grossProfit != null ? (grossProfit / netSales) * 100 : null,
+    totalOperatingExpenses,
+    totalExpenses,
+    netProfit: costIsSupported ? netSales - totalExpenses : null,
+    netProfitMargin: netSales > 0 && costIsSupported ? ((netSales - totalExpenses) / netSales) * 100 : null,
+    profitCalculationStatus,
+  };
+}
+
+function assertIncomeStatementRange(startDate, endDate, startTime, endTime) {
+  const isDate = (value) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  };
+  const isTime = (value) => value == null || /^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(String(value));
+  if (!isDate(startDate) || !isDate(endDate) || startDate > endDate) {
+    throw Object.assign(new Error('Enter a valid reporting date range.'), { statusCode: 400 });
+  }
+  if (!isTime(startTime) || !isTime(endTime)) {
+    throw Object.assign(new Error('Enter a valid reporting time range.'), { statusCode: 400 });
+  }
+}
+
 export async function getIncomeStatement(startDate, endDate, startTime = null, endTime = null) {
+  assertIncomeStatementRange(startDate, endDate, startTime, endTime);
   const recognizedItem = orderItemSalesRecognizedSql('item');
   const grossSalesAmount = orderItemGrossAmountSql('item');
   const netSalesAmount = orderItemNetSalesAmountSql('item');
-  const [result, salesResult, refundsResult, kitchenSales, barSales, baristaSales] = await Promise.all([pool.query(
-    `SELECT
-       coa.code,
-       coa.name,
-       coa.category,
-       COALESCE(SUM(gl.credit), 0) AS credit_total,
-       COALESCE(SUM(gl.debit), 0) AS debit_total
-     FROM public.chart_of_accounts coa
-     LEFT JOIN public.general_ledger gl
-       ON gl.account_code = coa.code AND gl.entry_date BETWEEN $1 AND $2
-         AND gl.account_code <> '4004'
-         AND EXISTS (SELECT 1 FROM public.journal_entries je WHERE je.id = gl.journal_entry_id AND je.system_type = 'MAIN')
-         AND ($3::time IS NULL OR gl.business_time >= $3::time)
-         AND ($4::time IS NULL OR gl.business_time <= $4::time)
-     WHERE coa.category IN ('Revenue', 'Expense') AND coa.is_active = true AND coa.code <> '4004'
-     GROUP BY coa.code, coa.name, coa.category
-     ORDER BY coa.code ASC`,
-    [startDate, endDate, startTime, endTime]
-  ), pool.query(
-    `SELECT
-       item->>'station' AS station,
-       item->>'category' AS category,
-       CASE
-         WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
-           OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-         THEN 0
-         ELSE ${netSalesAmount}
-       END AS amount,
-       CASE
-         WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
-           OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-         THEN 0
-         ELSE ${grossSalesAmount}
-       END AS gross_amount,
-       CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
-                  OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-         THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) END AS menu_discount_amount,
-       CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
-                  OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-         THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) END AS special_discount_amount
-     FROM public.orders o
-     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)
-     LEFT JOIN LATERAL (
-       SELECT c.id, c.approved_at, c.created_at
-       FROM public.credits c
-       LEFT JOIN public.cashier_queue cq ON cq.id = c.cashier_queue_id
-       WHERE c.order_id = o.id
-         AND c.status IN ('Approved', 'PartiallySettled', 'FullySettled')
+  const voidGrossSalesAmount = orderItemGrossAmountSql('selected_item.item');
+  const voidNetSalesAmount = orderItemNetSalesAmountSql('selected_item.item');
+  const voidRecognizedItem = orderItemSalesRecognizedSql('selected_item.item');
+  const [accountResult, salesResult, refundsResult, kitchenSales, barSales, baristaSales, inventoryBalances, inventoryPurchases] = await Promise.all([
+    pool.query(
+      `SELECT coa.code, coa.name, coa.category,
+              COALESCE(SUM(gl.credit), 0) AS credit_total,
+              COALESCE(SUM(gl.debit), 0) AS debit_total
+       FROM public.chart_of_accounts coa
+       LEFT JOIN public.general_ledger gl
+         ON gl.account_code = coa.code AND gl.entry_date BETWEEN $1::date AND $2::date
+          AND EXISTS (
+            SELECT 1 FROM public.journal_entries je
+            WHERE je.id = gl.journal_entry_id
+              AND je.system_type = 'MAIN'
+              AND je.status IN ('Posted', 'Reversed')
+          )
+          AND ($3::time IS NULL OR gl.business_time >= $3::time)
+          AND ($4::time IS NULL OR gl.business_time <= $4::time)
+       WHERE coa.category IN ('Revenue', 'Expense') AND coa.is_active = true
+       GROUP BY coa.code, coa.name, coa.category
+       ORDER BY coa.code ASC`,
+      [startDate, endDate, startTime, endTime]
+    ),
+    pool.query(
+      `SELECT item->>'station' AS station,
+              item->>'category' AS category,
+              CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
+                        OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
+                THEN 0 ELSE ${netSalesAmount} END AS amount,
+              CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
+                        OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
+                THEN 0 ELSE ${grossSalesAmount} END AS gross_amount,
+              CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
+                        OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
+                THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) END AS menu_discount_amount,
+              CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
+                        OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
+                THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) END AS special_discount_amount
+       FROM public.orders o
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)
+       LEFT JOIN LATERAL (
+         SELECT c.id, c.approved_at, c.created_at
+         FROM public.credits c
+         LEFT JOIN public.cashier_queue cq ON cq.id = c.cashier_queue_id
+         WHERE c.order_id = o.id AND c.status IN ('Approved', 'PartiallySettled', 'FullySettled')
+           AND (LOWER(BTRIM(COALESCE(cq.item->>'name', ''))) = LOWER(BTRIM(COALESCE(item->>'name', '')))
+             OR LOWER(BTRIM(COALESCE(c.label, ''))) = LOWER(BTRIM(COALESCE(item->>'name', ''))))
+         ORDER BY c.approved_at DESC NULLS LAST, c.created_at DESC
+         LIMIT 1
+       ) approved_credit ON true
+       WHERE UPPER(COALESCE(item->>'station', '')) NOT LIKE '%SHISHA%'
+         AND UPPER(COALESCE(item->>'category', '')) NOT LIKE '%SHISHA%'
+         AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')
+         AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM public.orders payment_copy
+           WHERE payment_copy.original_order_ids @> jsonb_build_array(o.id)
+         )
          AND (
-           LOWER(BTRIM(COALESCE(cq.item->>'name', ''))) = LOWER(BTRIM(COALESCE(item->>'name', '')))
-           OR LOWER(BTRIM(COALESCE(c.label, ''))) = LOWER(BTRIM(COALESCE(item->>'name', '')))
-         )
-       ORDER BY c.approved_at DESC NULLS LAST, c.created_at DESC
-       LIMIT 1
-     ) approved_credit ON true
-     WHERE UPPER(COALESCE(item->>'station', '')) NOT LIKE '%SHISHA%'
-       AND UPPER(COALESCE(item->>'category', '')) NOT LIKE '%SHISHA%'
-       AND NOT EXISTS (
-         SELECT 1
-         FROM public.orders payment_copy
-         WHERE payment_copy.original_order_ids @> jsonb_build_array(o.id)
-       )
-       AND (
-         (
-           approved_credit.id IS NOT NULL
-           AND COALESCE(approved_credit.approved_at, approved_credit.created_at) IS NOT NULL
-           AND (COALESCE(approved_credit.approved_at, approved_credit.created_at) AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
-           AND ($3::time IS NULL OR (COALESCE(approved_credit.approved_at, approved_credit.created_at) AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
-           AND ($4::time IS NULL OR (COALESCE(approved_credit.approved_at, approved_credit.created_at) AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
-         )
-         OR (
-           approved_credit.id IS NULL
-           AND (
-             ${recognizedItem}
-             OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true
+           (approved_credit.id IS NOT NULL
+             AND COALESCE(approved_credit.approved_at, approved_credit.created_at) IS NOT NULL
+             AND (COALESCE(approved_credit.approved_at, approved_credit.created_at) AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
+             AND ($3::time IS NULL OR (COALESCE(approved_credit.approved_at, approved_credit.created_at) AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
+             AND ($4::time IS NULL OR (COALESCE(approved_credit.approved_at, approved_credit.created_at) AT TIME ZONE 'Africa/Kampala')::time <= $4::time))
+           OR (approved_credit.id IS NULL
+             AND (${recognizedItem} OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true
                AND COALESCE(item->>'creditRequested', 'false') <> 'true'
                AND COALESCE(item->>'creditApproved', 'false') <> 'true'
-               AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%')
-           )
-           AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%'
-           AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date) BETWEEN $1::date AND $2::date
-           AND ($3::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
-           AND ($4::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time <= $4::time)
+               AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%'))
+             AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%'
+             AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date) BETWEEN $1::date AND $2::date
+             AND ($3::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
+             AND ($4::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time <= $4::time))
          )
-       )
-     ORDER BY o.id`,
-    [startDate, endDate, startTime, endTime]
-  ), pool.query(
-    `SELECT item->>'station' AS station, item->>'category' AS category,
-            ${netSalesAmount} AS amount
-     FROM public.void_requests vr
-     JOIN public.orders o ON o.id = vr.order_id
-     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)
-     LEFT JOIN LATERAL (
-       SELECT c.id
-       FROM public.credits c
-       LEFT JOIN public.cashier_queue cq ON cq.id = c.cashier_queue_id
-       WHERE c.order_id = o.id
-         AND c.status IN ('Approved', 'PartiallySettled', 'FullySettled')
-         AND (LOWER(BTRIM(COALESCE(cq.item->>'name', ''))) = LOWER(BTRIM(COALESCE(item->>'name', '')))
-           OR LOWER(BTRIM(COALESCE(c.label, ''))) = LOWER(BTRIM(COALESCE(item->>'name', ''))))
-       ORDER BY c.approved_at DESC NULLS LAST, c.created_at DESC LIMIT 1
-     ) approved_credit ON true
-     WHERE vr.status = 'Approved'
-       AND LOWER(BTRIM(COALESCE(item->>'name', ''))) = LOWER(BTRIM(vr.item_name))
-       AND (COALESCE(item->>'voidProcessed', 'false') = 'true' OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED')
-       AND (approved_credit.id IS NOT NULL OR (COALESCE(item->>'_rowPaid', 'false') = 'true' AND UPPER(COALESCE(item->>'payment_method', '')) NOT LIKE '%CREDIT%'))
-       AND UPPER(COALESCE(item->>'station', '')) NOT LIKE '%SHISHA%'
-       AND UPPER(COALESCE(item->>'category', '')) NOT LIKE '%SHISHA%'
-       AND (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::date BETWEEN $1::date AND $2::date
-       AND ($3::time IS NULL OR (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
-       AND ($4::time IS NULL OR (vr.resolved_at AT TIME ZONE 'Africa/Kampala')::time <= $4::time)`,
-    [startDate, endDate, startTime, endTime]
-  ), departmentOrderSalesSummary(DEPARTMENTS.kitchen, startDate, endDate),
+       ORDER BY o.id`,
+      [startDate, endDate, startTime, endTime]
+    ),
+    pool.query(
+      `SELECT selected_item.item->>'station' AS station, selected_item.item->>'category' AS category,
+              COALESCE(vr.original_price, ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1))
+                * LEAST(COALESCE(vr.original_quantity, 1), GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)) AS gross_amount,
+              (${voidNetSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1))
+                * LEAST(COALESCE(vr.original_quantity, 1), GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)) AS amount
+       FROM public.void_requests vr
+       JOIN public.orders o ON o.id = vr.order_id
+       CROSS JOIN LATERAL (
+         SELECT order_items.item
+         FROM jsonb_array_elements(COALESCE(o.items, '[]'::jsonb))
+           WITH ORDINALITY AS order_items(item, item_index)
+         WHERE (LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(vr.item_name))
+             OR LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(regexp_replace(vr.item_name, ' · Unit [0-9]+$', ''))))
+           AND COALESCE(vr.original_price,
+             ${grossSalesAmount} / GREATEST(COALESCE(NULLIF(order_items.item->>'quantity', '')::numeric, 1), 1)
+           ) = ${grossSalesAmount} / GREATEST(COALESCE(NULLIF(order_items.item->>'quantity', '')::numeric, 1), 1)
+           AND COALESCE(vr.original_quantity, 1) <= GREATEST(COALESCE(NULLIF(order_items.item->>'quantity', '')::numeric, 1), 1)
+         ORDER BY order_items.item_index
+         LIMIT 1
+       ) voided_item
+       CROSS JOIN LATERAL (SELECT voided_item.item AS item) selected_item
+       WHERE UPPER(COALESCE(vr.status, '')) = 'APPROVED'
+         AND (LOWER(BTRIM(COALESCE(selected_item.item->>'name', ''))) = LOWER(BTRIM(vr.item_name))
+           OR LOWER(BTRIM(COALESCE(selected_item.item->>'name', ''))) = LOWER(BTRIM(regexp_replace(vr.item_name, ' · Unit [0-9]+$', ''))))
+         AND COALESCE(vr.original_price,
+           ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)
+         ) = ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)
+         AND COALESCE(vr.original_quantity, 1) <= GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)
+         AND (COALESCE(selected_item.item->>'voidProcessed', 'false') = 'true' OR UPPER(COALESCE(selected_item.item->>'status', '')) = 'VOIDED')
+         AND (${voidRecognizedItem} OR selected_item.item->>'creditApproved' = 'true')
+         AND UPPER(COALESCE(selected_item.item->>'station', '')) NOT LIKE '%SHISHA%'
+         AND UPPER(COALESCE(selected_item.item->>'category', '')) NOT LIKE '%SHISHA%'
+         AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')
+         AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date) BETWEEN $1::date AND $2::date
+         AND ($3::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time >= $3::time)
+         AND ($4::time IS NULL OR (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::time <= $4::time)`,
+      [startDate, endDate, startTime, endTime]
+    ),
+    departmentOrderSalesSummary(DEPARTMENTS.kitchen, startDate, endDate),
     departmentOrderSalesSummary(DEPARTMENTS.bar, startDate, endDate),
-    departmentOrderSalesSummary(DEPARTMENTS.barista, startDate, endDate)]);
+    departmentOrderSalesSummary(DEPARTMENTS.barista, startDate, endDate),
+    pool.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN gl.entry_date < $1::date
+             OR (gl.entry_date = $1::date AND $3::time IS NOT NULL AND gl.business_time < $3::time)
+           THEN gl.debit - gl.credit ELSE 0 END), 0) AS opening_inventory,
+         COALESCE(SUM(CASE WHEN gl.entry_date < $2::date
+             OR (gl.entry_date = $2::date AND ($4::time IS NULL OR gl.business_time <= $4::time))
+           THEN gl.debit - gl.credit ELSE 0 END), 0) AS closing_inventory,
+         COALESCE(SUM(CASE WHEN gl.source_transaction LIKE 'OPENING-INVENTORY:%'
+             AND (gl.entry_date > $1::date
+               OR (gl.entry_date = $1::date AND ($3::time IS NULL OR gl.business_time >= $3::time)))
+             AND (gl.entry_date < $2::date
+               OR (gl.entry_date = $2::date AND ($4::time IS NULL OR gl.business_time <= $4::time)))
+           THEN gl.debit - gl.credit ELSE 0 END), 0) AS opening_inventory_additions,
+         COUNT(*) AS inventory_ledger_entries
+       FROM public.general_ledger gl
+       JOIN public.journal_entries je ON je.id = gl.journal_entry_id
+       WHERE gl.account_code = '1201'
+         AND je.system_type = 'MAIN' AND je.status IN ('Posted', 'Reversed')
+         AND (gl.entry_date < $2::date OR (gl.entry_date = $2::date AND ($4::time IS NULL OR gl.business_time <= $4::time)))`,
+      [startDate, endDate, startTime, endTime]
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(gl.debit - gl.credit), 0) AS amount
+       FROM public.journal_entries entry
+       LEFT JOIN public.journal_entries original ON original.id = entry.reversal_of
+       JOIN public.general_ledger gl ON gl.journal_entry_id = entry.id
+       WHERE entry.system_type = 'MAIN' AND entry.status IN ('Posted', 'Reversed')
+         AND gl.account_code = '1201'
+         AND (entry.source_transaction ~ '^PUR-[0-9]+$' OR original.source_transaction ~ '^PUR-[0-9]+$')
+         AND gl.entry_date BETWEEN $1::date AND $2::date
+         AND ($3::time IS NULL OR gl.business_time >= $3::time)
+         AND ($4::time IS NULL OR gl.business_time <= $4::time)`,
+      [startDate, endDate, startTime, endTime]
+    ),
+  ]);
 
-  const departmentSales = {
-    '4001': kitchenSales,
-    '4002': barSales,
-    '4003': baristaSales,
+  const getSummary = (summary) => ({
+    gross: Number(summary.total_sales || 0),
+    net: Number(summary.payable_amount || 0),
+  });
+  const salesByCode = {
+    '4001': getSummary(kitchenSales),
+    '4002': getSummary(barSales),
+    '4003': getSummary(baristaSales),
+    '4005': { gross: 0, net: 0 },
   };
-  const revenueTotals = Object.fromEntries(
-    Object.entries(departmentSales).map(([code, summary]) => [code, Number(summary.payable_amount || 0)])
-  );
   const otherSalesRows = salesResult.rows.filter((row) =>
     resolveIncomeStatementRevenueCode(row.station, row.category) === '4005'
   );
-  const otherRevenueTotals = aggregateIncomeStatementRevenue(otherSalesRows);
-  Object.assign(revenueTotals, otherRevenueTotals);
-  const grossSales = Object.values(departmentSales)
-    .reduce((sum, summary) => sum + Number(summary.total_sales || 0), 0)
-    + otherSalesRows.reduce((sum, row) => sum + Number(row.gross_amount ?? row.amount ?? 0), 0);
-  const totalDiscounts = otherSalesRows.reduce((sum, row) => sum + Math.max(0, Number(row.gross_amount ?? row.amount ?? 0) - Number(row.amount || 0)), 0);
+  for (const row of otherSalesRows) {
+    salesByCode['4005'].gross += Number(row.gross_amount ?? row.amount ?? 0);
+    salesByCode['4005'].net += Number(row.amount || 0);
+  }
+  const voidsByCode = {};
+  for (const row of refundsResult.rows) {
+    const code = resolveIncomeStatementRevenueCode(row.station, row.category);
+    const current = voidsByCode[code] || { gross: 0, net: 0 };
+    current.gross += Number(row.gross_amount || 0);
+    current.net += Number(row.amount || 0);
+    voidsByCode[code] = current;
+  }
+  const revenueAccountRows = new Map(
+    accountResult.rows.filter((row) => row.category === 'Revenue').map((row) => [row.code, row])
+  );
+  const expenseAccounts = accountResult.rows.filter((row) => row.category === 'Expense');
+  const cogsAccount = expenseAccounts.find((row) => row.code === '5010');
+  const operatingAccounts = expenseAccounts.filter((row) => row.code !== '5010');
+  const operatingExpenses = operatingAccounts.reduce(
+    (sum, row) => sum + Number(row.debit_total || 0) - Number(row.credit_total || 0),
+    0
+  );
+  const inventoryOpening = Number(inventoryBalances.rows[0]?.opening_inventory || 0);
+  const openingInventoryAdditions = Number(inventoryBalances.rows[0]?.opening_inventory_additions || 0);
+  const inventoryClosing = Number(inventoryBalances.rows[0]?.closing_inventory || 0);
+  const purchases = Number(inventoryPurchases.rows[0]?.amount || 0);
+  const inventoryLedgerEntries = Number(inventoryBalances.rows[0]?.inventory_ledger_entries || 0);
+  const cogsLedgerAmount = Number(cogsAccount?.debit_total || 0) - Number(cogsAccount?.credit_total || 0);
+  const totals = calculateIncomeStatementTotals({
+    salesByCode,
+    voidsByCode,
+    inventoryOpening,
+    openingInventoryAdditions,
+    inventoryPurchases: purchases,
+    inventoryClosing,
+    cogsLedgerAmount,
+    operatingExpenses,
+    inventoryDataAvailable: inventoryLedgerEntries > 0,
+  });
   const menuDiscounts = salesResult.rows.reduce((sum, row) => sum + Number(row.menu_discount_amount || 0), 0);
   const specialBillDiscounts = salesResult.rows.reduce((sum, row) => sum + Number(row.special_discount_amount || 0), 0);
-  const totalRefunds = refundsResult.rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
-  const revenue = result.rows.filter((row) => row.category === 'Revenue');
-  const expenses = result.rows.filter((row) => row.category === 'Expense');
-  const cogsAccount = expenses.find((row) => row.code === '5010');
-  const operatingExpenses = expenses.filter((row) => row.code !== '5010');
-  const totalRevenue = revenue.reduce((sum, row) => sum + (revenueTotals[row.code] || 0), 0);
-  const costOfGoodsSold = Number(cogsAccount?.debit_total || 0) - Number(cogsAccount?.credit_total || 0);
-  const totalOperatingExpenses = operatingExpenses.reduce((sum, row) => sum + (Number(row.debit_total || 0) - Number(row.credit_total || 0)), 0);
-  const totalExpenses = costOfGoodsSold + totalOperatingExpenses;
-  const grossProfit = totalRevenue - costOfGoodsSold;
+  const cogsReconciliationStatus = totals.profitCalculationStatus === 'INCOMPLETE_INVENTORY_COST_DATA'
+    ? 'INVENTORY_COST_DATA_MISSING'
+    : totals.profitCalculationStatus === 'REVIEW_REQUIRED'
+      ? 'REVIEW_REQUIRED'
+      : 'RECONCILED';
+  const inventoryCostCoverageNote = totals.profitCalculationStatus === 'INCOMPLETE_INVENTORY_COST_DATA'
+    ? `${inventoryLedgerEntries === 0
+      ? 'No posted Inventory (account 1201) ledger entries were found through this period.'
+      : 'Posted inventory records do not establish a COGS amount for the sales in this period.'} Gross profit and net profit are unavailable until costs are supported by inventory records.`
+    : totals.profitCalculationStatus === 'REVIEW_REQUIRED'
+      ? 'The inventory roll-forward does not reconcile to posted COGS or produces a negative COGS value. Review inventory adjustments and consumption before relying on profit.'
+      : 'Inventory cost is valued from posted account 1201 entries.';
 
   return {
     startDate,
     endDate,
-    grossSales,
-    totalDiscounts,
+    generatedAt: new Date().toISOString(),
+    ...totals,
     menuDiscounts,
     specialBillDiscounts,
-    voidedSales: totalRefunds,
-    totalRefunds,
-    netSales: totalRevenue,
-    revenue: revenue.map((row) => ({
-      account_code: row.code,
-      account_name: row.name,
-      amount: revenueTotals[row.code] || 0,
+    totalRefunds: totals.voidedSales,
+    netSales: totals.netSales,
+    totalRevenue: totals.netSales,
+    revenue: [
+      ['4001', 'Food Sales'],
+      ['4002', 'Bar Sales'],
+      ['4003', 'Barista Sales'],
+      ['4005', 'Other Sales'],
+    ].map(([code, defaultName]) => ({
+      account_code: code,
+      account_name: revenueAccountRows.get(code)?.name || defaultName,
+      amount: totals.revenue[code] || 0,
     })),
-    expenses: operatingExpenses.map((row) => ({
+    expenses: operatingAccounts.map((row) => ({
       account_code: row.code,
       account_name: row.name,
       amount: Number(row.debit_total || 0) - Number(row.credit_total || 0),
     })),
-    totalRevenue,
-    costOfGoodsSold,
-    grossProfit,
-    grossProfitMargin: totalRevenue > 0 ? (grossProfit / totalRevenue) * 100 : 0,
-    totalOperatingExpenses,
-    totalExpenses,
-    netProfit: totalRevenue - totalExpenses,
+    inventoryRollForward: {
+      openingInventory: inventoryOpening,
+      openingInventoryAdditions,
+      inventoryPurchases: purchases,
+      closingInventory: inventoryClosing,
+      postedLedgerEntriesThroughPeriod: inventoryLedgerEntries,
+      formula: 'Opening Inventory + Opening Inventory Added During Period + Inventory Purchases - Closing Inventory',
+    },
+    inventoryCostCoverageNote,
+    cogsReconciliationStatus,
   };
 }
 
@@ -1705,7 +1875,12 @@ export async function getBalanceSheet(asOfDate, startTime = null, endTime = null
      FROM public.chart_of_accounts coa
      LEFT JOIN public.general_ledger gl
        ON gl.account_code = coa.code AND gl.entry_date <= $1 AND gl.account_code <> '4004'
-         AND EXISTS (SELECT 1 FROM public.journal_entries je WHERE je.id = gl.journal_entry_id AND je.system_type = 'MAIN')
+         AND EXISTS (
+           SELECT 1 FROM public.journal_entries je
+           WHERE je.id = gl.journal_entry_id
+             AND je.system_type = 'MAIN'
+             AND je.status IN ('Posted', 'Reversed')
+         )
      WHERE coa.category IN ('Asset', 'Liability', 'Equity')
      GROUP BY coa.code, coa.name, coa.category, coa.account_type
      ORDER BY coa.code`,
@@ -1809,6 +1984,7 @@ export async function getCashFlowStatement(startDate, endDate, startTime = null,
      JOIN public.journal_entries je ON je.id = gl.journal_entry_id AND je.system_type = 'MAIN'
      WHERE gl.entry_date BETWEEN $1 AND $2
        AND gl.account_code <> '4004'
+       AND je.status IN ('Posted', 'Reversed')
        AND ($3::time IS NULL OR gl.business_time >= $3::time)
        AND ($4::time IS NULL OR gl.business_time <= $4::time)`,
     [startDate, endDate, startTime, endTime]
@@ -1820,8 +1996,16 @@ export async function getCashFlowStatement(startDate, endDate, startTime = null,
        COALESCE(SUM(CASE WHEN gl.account_code = '1001' AND gl.credit > 0 THEN gl.credit ELSE 0 END), 0) AS opening_cash_credits
      FROM public.general_ledger gl
      JOIN public.journal_entries je ON je.id = gl.journal_entry_id AND je.system_type = 'MAIN'
-     WHERE (gl.entry_date < $1 AND gl.account_code <> '4004')
-        OR (gl.entry_date = $1 AND gl.account_code <> '4004' AND $2::time IS NOT NULL AND (gl.business_time < $2::time OR gl.business_time IS NULL))`,
+     WHERE je.status IN ('Posted', 'Reversed')
+       AND gl.account_code <> '4004'
+       AND (
+         gl.entry_date < $1
+         OR (
+           gl.entry_date = $1
+           AND $2::time IS NOT NULL
+           AND (gl.business_time < $2::time OR gl.business_time IS NULL)
+         )
+       )`,
     [startDate, startTime]
   );
   const totals = calculateCashFlowTotals({

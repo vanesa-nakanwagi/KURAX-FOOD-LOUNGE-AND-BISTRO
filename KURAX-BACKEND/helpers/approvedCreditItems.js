@@ -45,6 +45,9 @@ export function applyApprovedCreditToItems(items, { targetItem = null, markAllUn
         creditApproved: true,
         creditRejected: false,
         creditStatus: 'Approved',
+        creditInitialPaidAmount: Number(
+          state.creditInitialPaidAmount ?? state.paidAmount ?? 0
+        ),
       };
       changed = true;
       return { ...item, unitStates };
@@ -66,6 +69,13 @@ export function applyApprovedCreditToItems(items, { targetItem = null, markAllUn
       payment_method: 'Credit',
       _rowPaid: false,
       payment_confirmed: false,
+      creditInitialPaidAmount: Number(
+        item.creditInitialPaidAmount
+          ?? item.paidAmount
+          ?? item.partial_amount_paid
+          ?? item.amount_paid
+          ?? 0
+      ),
     };
   });
 
@@ -98,6 +108,9 @@ export function applyUnitCreditSettlement(item, unitIndex, {
       creditAmountPaid: amountPaid,
       creditBalance: 0,
       is_partially_paid: false,
+      creditInitialPaidAmount: Number(
+        state.creditInitialPaidAmount ?? state.paidAmount ?? 0
+      ),
     };
   } else {
     unitStates[unitIndex] = {
@@ -111,6 +124,9 @@ export function applyUnitCreditSettlement(item, unitIndex, {
       partial_payment_method: method || 'Cash',
       partial_paid_at: settledAt,
       is_partially_paid: true,
+      creditInitialPaidAmount: Number(
+        state.creditInitialPaidAmount ?? state.paidAmount ?? 0
+      ),
     };
   }
 

@@ -1091,7 +1091,7 @@ export function getCashbookActorCapabilities(actor, creatorId = null) {
   return {
     actor_id: actor?.id,
     actor_role: role,
-    can_post_cashbook: ['ACCOUNTANT', 'MANAGER', 'DIRECTOR', 'CASHIER'].includes(role),
+    can_post_cashbook: role === 'ACCOUNTANT',
     can_create: ['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(role),
     can_reverse: canReverse,
     can_reconcile: ['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(role),

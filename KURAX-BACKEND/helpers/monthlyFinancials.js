@@ -2,6 +2,7 @@ import {
   orderItemCollectedAmountSql,
   orderItemGrossAmountSql,
   orderItemNetAmountSql,
+  orderItemNetSalesAmountSql,
   orderItemPayableAmountSql,
   orderItemSalesRecognizedSql,
 } from './orderItemSalesAmounts.js';
@@ -150,27 +151,27 @@ function financialAuditTotalsSql(period) {
 }
 
 function inventoryPurchaseTotalsSql(period) {
-    const paymentMethod = `LOWER(COALESCE(payment_method, 'cash'))`;
     const dateFilter = period === 'month'
-      ? `TO_CHAR(COALESCE(business_date, (created_at AT TIME ZONE 'Africa/Kampala')::date)::timestamp, 'YYYY-MM') = $1`
-      : `COALESCE(business_date, (created_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date`;
+      ? `TO_CHAR(entry.entry_date, 'YYYY-MM') = $1`
+      : `entry.entry_date = $1::date`;
 
     return `SELECT
-      COALESCE(SUM(total_amount) FILTER (WHERE ${paymentMethod} LIKE '%cash%'), 0) AS cash,
-      COALESCE(SUM(total_amount) FILTER (WHERE ${paymentMethod} LIKE '%mtn%'), 0) AS mtn,
-      COALESCE(SUM(total_amount) FILTER (WHERE ${paymentMethod} LIKE '%airtel%'), 0) AS airtel,
-      COALESCE(SUM(total_amount) FILTER (WHERE ${paymentMethod} LIKE '%card%' OR ${paymentMethod} IN ('visa', 'pos')), 0) AS card,
-      COALESCE(SUM(total_amount) FILTER (
-        WHERE ${paymentMethod} LIKE '%credit%'
-          OR ${paymentMethod} LIKE '%payable%'
-      ), 0) AS bought_on_credit,
-      COALESCE(SUM(total_amount) FILTER (
-        WHERE ${paymentMethod} NOT LIKE '%credit%'
-          AND ${paymentMethod} NOT LIKE '%payable%'
-      ), 0) AS total
-    FROM public.purchase_receipts
-    WHERE purchase_type = 'INVENTORY'
-      AND ${dateFilter}`;
+      COALESCE(SUM(gl.credit - gl.debit) FILTER (WHERE gl.account_code = '1001'), 0) AS cash,
+      COALESCE(SUM(gl.credit - gl.debit) FILTER (WHERE gl.account_code = '1006'), 0) AS mtn,
+      COALESCE(SUM(gl.credit - gl.debit) FILTER (WHERE gl.account_code = '1007'), 0) AS airtel,
+      COALESCE(SUM(gl.credit - gl.debit) FILTER (WHERE gl.account_code = '1002'), 0) AS card,
+      COALESCE(SUM(gl.credit - gl.debit) FILTER (WHERE gl.account_code = '2001'), 0) AS bought_on_credit,
+      COALESCE(SUM(gl.debit - gl.credit) FILTER (WHERE gl.account_code = '1201'), 0) AS total
+    FROM public.journal_entries entry
+    LEFT JOIN public.journal_entries original ON original.id = entry.reversal_of
+    JOIN public.general_ledger gl ON gl.journal_entry_id = entry.id
+    WHERE entry.system_type = 'MAIN'
+      AND entry.status IN ('Posted', 'Reversed')
+      AND ${dateFilter}
+      AND (
+        entry.source_transaction ~ '^PUR-[0-9]+$'
+        OR original.source_transaction ~ '^PUR-[0-9]+$'
+      )`;
 }
 
 export function calculateMonthlyFinancials({
@@ -208,6 +209,7 @@ export async function getMonthlyFinancials(pool, month) {
     pool.query(`
       SELECT
         COALESCE(SUM(main_items.gross_total), 0) AS gross_sales,
+        COALESCE(SUM(main_items.net_total), 0) AS net_sales,
         COALESCE(SUM(main_items.collected_total), 0) AS collected_sales,
         COALESCE(SUM(main_items.payable_total), 0) AS payable_sales,
         COALESCE(SUM(main_items.cash), 0) AS cash,
@@ -221,6 +223,7 @@ export async function getMonthlyFinancials(pool, month) {
           COALESCE(SUM(${orderItemPayableAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS payable_total,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}), 0) AS collected_total,
           COALESCE(SUM(${orderItemGrossAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS gross_total,
+          COALESCE(SUM(${orderItemNetSalesAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS net_total,
           COALESCE(SUM(${collectedItem}) FILTER (
             WHERE ${recognizedItem}
               AND LOWER(COALESCE(item->>'payment_method', o.payment_method, '')) = 'cash'
@@ -258,8 +261,10 @@ export async function getMonthlyFinancials(pool, month) {
         WHEN jsonb_typeof(cq.payment_details) = 'array' THEN cq.payment_details
         ELSE '[]'::jsonb
       END) AS payment(value)
-      WHERE cq.status = 'Confirmed'
-        AND UPPER(COALESCE(cq.method,'')) = 'SPLIT'
+      WHERE (
+          (cq.status = 'Confirmed' AND UPPER(COALESCE(cq.method,'')) = 'SPLIT')
+          OR (cq.status IN ('PendingManagerApproval', 'Approved') AND UPPER(COALESCE(cq.method,'')) = 'CREDIT')
+        )
         AND COALESCE(cq.business_date, (cq.confirmed_at AT TIME ZONE 'Africa/Kampala')::date)
           >= ($1 || '-01')::date
         AND COALESCE(cq.business_date, (cq.confirmed_at AT TIME ZONE 'Africa/Kampala')::date)
@@ -298,7 +303,6 @@ export async function getMonthlyFinancials(pool, month) {
       FROM credit_settlements cs
       JOIN credits c ON c.id = cs.credit_id
       WHERE TO_CHAR(COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi'))::timestamp, 'YYYY-MM') = $1
-        AND c.status IN ('FullySettled', 'PartiallySettled')
     `, [month]),
     pool.query(inventoryPurchaseTotalsSql('month'), [month]),
     pool.query(`
@@ -313,6 +317,7 @@ export async function getMonthlyFinancials(pool, month) {
       JOIN public.general_ledger line ON line.journal_entry_id = entry.id
       JOIN public.chart_of_accounts account ON account.code = line.account_code
       WHERE entry.system_type = 'MAIN' AND account.category = 'Expense'
+        AND entry.status IN ('Posted', 'Reversed')
         AND (
           entry.source_transaction LIKE 'cashier_expense:%'
           OR entry.reversal_of IN (
@@ -340,9 +345,9 @@ export async function getMonthlyFinancials(pool, month) {
         0
       )), 0) AS credit_balance
       FROM credits c
-      WHERE TO_CHAR(COALESCE(c.business_date, (c.created_at AT TIME ZONE 'Africa/Kampala')::date)::timestamp, 'YYYY-MM') = $1
+      WHERE COALESCE(c.business_date, (c.created_at AT TIME ZONE 'Africa/Kampala')::date) <= $2::date
         AND UPPER(c.status) IN ('APPROVED', 'PARTIALLYSETTLED', 'FULLYSETTLED')
-    `, [month]),
+    `, [month, monthEndDate]),
     pool.query(financialAuditTotalsSql('month'), [month]),
     getCashAndBankBalance(pool, monthEndDate),
   ]);
@@ -371,6 +376,7 @@ export async function getMonthlyFinancials(pool, month) {
     balanceSheetAssets: cashAndBankBalances.balanceSheetAssets,
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
+    netSales: Number(sales.net_sales) || 0,
     payableSales: Number(sales.payable_sales) || 0,
     outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,
@@ -425,6 +431,7 @@ export async function getDailyFinancials(pool, date) {
     pool.query(`
       SELECT
         COALESCE(SUM(main_items.gross_total), 0) AS gross_sales,
+        COALESCE(SUM(main_items.net_total), 0) AS net_sales,
         COALESCE(SUM(main_items.collected_total), 0) AS collected_sales,
         COALESCE(SUM(main_items.payable_total), 0) AS payable_sales,
         COALESCE(SUM(main_items.cash), 0) AS cash,
@@ -438,6 +445,7 @@ export async function getDailyFinancials(pool, date) {
           COALESCE(SUM(${orderItemPayableAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS payable_total,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}), 0) AS collected_total,
           COALESCE(SUM(${orderItemGrossAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS gross_total,
+          COALESCE(SUM(${orderItemNetSalesAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS net_total,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}
             AND LOWER(COALESCE(item->>'payment_method', o.payment_method, '')) = 'cash'), 0) AS cash,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}
@@ -467,8 +475,10 @@ export async function getDailyFinancials(pool, date) {
         WHEN jsonb_typeof(cq.payment_details) = 'array' THEN cq.payment_details
         ELSE '[]'::jsonb
       END) AS payment(value)
-      WHERE cq.status = 'Confirmed'
-        AND UPPER(COALESCE(cq.method,'')) = 'SPLIT'
+      WHERE (
+          (cq.status = 'Confirmed' AND UPPER(COALESCE(cq.method,'')) = 'SPLIT')
+          OR (cq.status IN ('PendingManagerApproval', 'Approved') AND UPPER(COALESCE(cq.method,'')) = 'CREDIT')
+        )
         AND COALESCE(cq.business_date, (cq.confirmed_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date
     `, [date]),
     pool.query(`
@@ -504,7 +514,6 @@ export async function getDailyFinancials(pool, date) {
       FROM credit_settlements cs
       JOIN credits c ON c.id = cs.credit_id
       WHERE COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi')) = $1::date
-        AND c.status IN ('FullySettled', 'PartiallySettled')
     `, [date]),
     pool.query(inventoryPurchaseTotalsSql('day'), [date]),
     pool.query(`
@@ -518,6 +527,7 @@ export async function getDailyFinancials(pool, date) {
       JOIN public.general_ledger line ON line.journal_entry_id = entry.id
       JOIN public.chart_of_accounts account ON account.code = line.account_code
       WHERE entry.system_type = 'MAIN' AND account.category = 'Expense'
+        AND entry.status IN ('Posted', 'Reversed')
         AND (
           entry.source_transaction LIKE 'cashier_expense:%'
           OR entry.reversal_of IN (
@@ -544,7 +554,7 @@ export async function getDailyFinancials(pool, date) {
         0
       )), 0) AS credit_balance
       FROM credits c
-      WHERE COALESCE(c.business_date, (c.created_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date
+      WHERE COALESCE(c.business_date, (c.created_at AT TIME ZONE 'Africa/Kampala')::date) <= $1::date
         AND UPPER(c.status) IN ('APPROVED', 'PARTIALLYSETTLED', 'FULLYSETTLED')
     `, [date]),
     pool.query(financialAuditTotalsSql('day'), [date]),
@@ -574,6 +584,7 @@ export async function getDailyFinancials(pool, date) {
     balanceSheetAssets: cashAndBankBalances.balanceSheetAssets,
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
+    netSales: Number(sales.net_sales) || 0,
     payableSales: Number(sales.payable_sales) || 0,
     outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,

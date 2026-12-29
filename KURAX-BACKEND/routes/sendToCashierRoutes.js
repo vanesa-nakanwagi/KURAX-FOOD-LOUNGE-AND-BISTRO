@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto";
 import pool from "../db.js";
 import { updateDailySummary } from '../helpers/summaryHelper.js';
 import { consumeSoldOrderItems } from '../helpers/recipeConsumption.js';
-import { createSalesJournalEntry, resolveRevenueAccountCode } from '../helpers/accounting.js';
+import {
+  createReceivableSettlementJournalEntry,
+  createSalesJournalEntry,
+  resolvePaymentDebitAccountCode,
+  resolveRevenueAccountCode,
+} from '../helpers/accounting.js';
 import {
   getOrderItemOriginalAmount,
   getOrderItemPaidAmount,
@@ -13,7 +18,10 @@ import {
   getOrderItemUnitStates,
   getOrderPayableTotal,
 } from '../helpers/complimentaryItems.js';
-import { applyApprovedCreditToItems } from '../helpers/approvedCreditItems.js';
+import {
+  applyApprovedCreditToItems,
+  applyUnitCreditSettlement,
+} from '../helpers/approvedCreditItems.js';
 import notificationService from '../helpers/notificationService.js';
 import logActivity from '../utils/logsActivity.js';
 import requireCashier from '../middleware/cashierAuth.js';
@@ -3393,112 +3401,230 @@ router.patch("/credits/:id/settle", requireCashier, async (req, res) => {
   const { id } = req.params;
   const { method, transaction_id, notes, amount_paid } = req.body || {};
 
-  const paymentMethod = (method && method.trim()) ? method.trim() : "Cash";
+  const creditId = Number(id);
+  const payment = Number(amount_paid);
+  const paymentMethod = String(method || "Cash").trim();
   const transactionId = String(transaction_id || '').trim();
-  if (paymentMethod.startsWith('Momo-') && !isMomoTransactionIdLastFour(transactionId)) {
+  const requestKey = String(req.get('Idempotency-Key') || '').trim();
+  if (!Number.isSafeInteger(creditId) || creditId <= 0) {
+    return res.status(400).json({ error: 'A valid credit ID is required.' });
+  }
+  if (!Number.isFinite(payment)
+    || payment <= 0
+    || payment > 9999999999.99
+    || Math.abs(payment * 100 - Math.round(payment * 100)) > 1e-7) {
+    return res.status(400).json({ error: 'amount_paid must be a positive number.' });
+  }
+  if (!/^[a-zA-Z0-9._:-]{16,128}$/.test(requestKey)) {
+    return res.status(400).json({ error: 'A valid Idempotency-Key is required for credit settlement.' });
+  }
+  let paymentAccount;
+  try {
+    paymentAccount = resolvePaymentDebitAccountCode(paymentMethod);
+  } catch {
+    return res.status(400).json({ error: 'Choose a valid payment method.' });
+  }
+  if (!['1001', '1002', '1006', '1007'].includes(paymentAccount)) {
+    return res.status(400).json({ error: 'Choose a valid payment method.' });
+  }
+  if (/^momo-/i.test(paymentMethod) && !isMomoTransactionIdLastFour(transactionId)) {
     return res.status(400).json({ error: 'Enter the last 4 digits of the mobile money transaction ID.' });
   }
-  console.log(`🔵 Settling credit #${id} with method: ${paymentMethod}, amount: ${amount_paid}`);
 
+  const client = await pool.connect();
   try {
-    const cRes = await pool.query(`SELECT * FROM credits WHERE id = $1`, [id]);
-    if (!cRes.rows.length) return res.status(404).json({ error: "Credit not found" });
+    await client.query('BEGIN');
+    const cRes = await client.query(`SELECT * FROM credits WHERE id = $1 FOR UPDATE`, [creditId]);
+    if (!cRes.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: "Credit not found" });
+    }
     const credit = cRes.rows[0];
-
-    const paid_amount   = Number(amount_paid) || 0;
-    const credit_total  = Number(credit.amount);
-    const already_paid  = Number(credit.amount_paid || 0);
-    const total_paid    = already_paid + paid_amount;
-    const is_full       = total_paid >= credit_total;
-
-    // Insert settlement record
-    await pool.query(
-      `INSERT INTO credit_settlements 
-         (credit_id, amount_paid, method, transaction_id, notes, settled_by, settled_by_staff_id, business_date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date)`,
-      [id, paid_amount, paymentMethod, transactionId || null, notes || null, req.cashier.name, req.cashier.id, req.businessDate]
+    const existingResult = await client.query(
+      `SELECT * FROM credit_settlements WHERE request_key = $1`,
+      [requestKey]
     );
+    if (existingResult.rows.length) {
+      const existing = existingResult.rows[0];
+      if (Number(existing.credit_id) !== creditId
+        || Number(existing.settled_by_staff_id) !== Number(req.cashier.id)) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'This settlement request key was already used for another cashier or credit.' });
+      }
+      await client.query('COMMIT');
+      return res.json({
+        success: true,
+        credit_id: creditId,
+        settlement: existing,
+        fully_settled: credit.status === 'FullySettled',
+        remaining_balance: Number(credit.balance) || 0,
+        total_paid: Number(credit.amount_paid) || 0,
+        duplicate: true,
+      });
+    }
+    if (!['Approved', 'PartiallySettled'].includes(credit.status)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: `Cannot settle a credit with status: ${credit.status}` });
+    }
+    const creditAmount = Number(credit.amount);
+    const previouslyPaid = Number(credit.amount_paid) || 0;
+    const outstanding = creditAmount - previouslyPaid;
+    if (!Number.isFinite(creditAmount) || outstanding <= 0 || payment > outstanding) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Settlement amount exceeds the outstanding credit balance.' });
+    }
+    const totalPaid = previouslyPaid + payment;
+    const remainingBalance = creditAmount - totalPaid;
+    const newStatus = remainingBalance <= 0 ? 'FullySettled' : 'PartiallySettled';
+    const settlementResult = await client.query(
+      `INSERT INTO credit_settlements
+         (credit_id, amount_paid, method, transaction_id, notes, settled_by, settled_by_staff_id, request_key, business_date)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date)
+       RETURNING *`,
+      [
+        creditId,
+        payment,
+        paymentMethod,
+        transactionId || null,
+        notes || null,
+        req.cashier.name,
+        req.cashier.id,
+        requestKey,
+        req.businessDate,
+      ]
+    );
+    const settlement = settlementResult.rows[0];
 
-    // Update credit record
-    const newStatus = is_full ? 'FullySettled' : 'PartiallySettled';
-    await pool.query(
+    await createReceivableSettlementJournalEntry({
+      amount: payment,
+      paymentMethod,
+      sourceTransaction: `credit_settlement:${settlement.id}`,
+      postedBy: req.cashier.name,
+      postedByStaffId: req.cashier.id,
+      entryDate: req.businessDate,
+      queryable: client,
+    });
+    await client.query(
       `UPDATE credits
-       SET paid = $1,
-           paid_at = CASE WHEN $1 THEN NOW() ELSE paid_at END,
-           settle_method = $2,
-           settle_txn = $3,
-           amount_paid = $4,
-           balance = $5,
-           status = $6,
-           updated_at = NOW()
+       SET paid = $1, paid_at = CASE WHEN $1 THEN NOW() ELSE paid_at END,
+           settle_method = $2, settle_txn = $3, amount_paid = $4,
+           balance = $5, status = $6, updated_at = NOW()
        WHERE id = $7`,
-      [is_full, paymentMethod, transactionId || null, total_paid, credit_total - total_paid, newStatus, id]
+      [remainingBalance <= 0, paymentMethod, transactionId || null, totalPaid, remainingBalance, newStatus, creditId]
     );
 
-    // Update linked order item — mark paid but keep payment_method = 'Credit'
     if (credit.order_id) {
-      const orderRes = await pool.query(
-        `SELECT items, payment_method FROM orders WHERE id = $1`,
+      const targetResult = credit.cashier_queue_id
+        ? await client.query('SELECT is_item, item FROM cashier_queue WHERE id = $1', [credit.cashier_queue_id])
+        : { rows: [] };
+      const queueItem = targetResult.rows[0];
+      let targetItem = queueItem?.item;
+      if (typeof targetItem === 'string') targetItem = JSON.parse(targetItem);
+      const orderRes = await client.query(
+        `SELECT items FROM orders WHERE id = $1 FOR UPDATE`,
         [credit.order_id]
       );
-      if (orderRes.rows.length > 0) {
-        let items = orderRes.rows[0].items;
-        if (typeof items === 'string') items = JSON.parse(items);
-        if (Array.isArray(items)) {
-          let updated = false;
-          const creditItemName = (credit.label || "").toLowerCase();
-          const updatedItems = items.map(item => {
-            if ((creditItemName && item.name?.toLowerCase() === creditItemName) || item.creditRequested === true) {
-              if (item._rowPaid !== true) {
-                updated = true;
-                return {
-                  ...item,
-                  _rowPaid:        true,
-                  paid_at:         new Date().toISOString(),
-                  creditRequested: false,
-                };
-              }
+      if (orderRes.rows.length) {
+        let orderItems = orderRes.rows[0].items;
+        if (typeof orderItems === 'string') orderItems = JSON.parse(orderItems);
+        if (Array.isArray(orderItems)) {
+          const targetIndex = targetItem?._orderItemIndex != null
+            && Number.isInteger(Number(targetItem._orderItemIndex))
+            ? Number(targetItem._orderItemIndex)
+            : null;
+          const unitIndex = targetItem?._unitIndex != null
+            && Number.isInteger(Number(targetItem._unitIndex))
+            ? Number(targetItem._unitIndex)
+            : null;
+          let updatedItemCount = 0;
+          const updatedItems = orderItems.map((item, index) => {
+            const matchesTarget = targetIndex !== null
+              ? index === targetIndex
+              : item.creditRequested === true
+                && (!credit.label || String(item.name || '').toLowerCase() === String(credit.label).toLowerCase());
+            if (!matchesTarget || item.creditRequested !== true) return item;
+            if (unitIndex !== null && queueItem?.is_item) {
+              const result = applyUnitCreditSettlement(item, unitIndex, {
+                amountPaid: totalPaid,
+                balance: remainingBalance,
+                status: newStatus,
+                method: paymentMethod,
+              });
+              if (result.changed) updatedItemCount += 1;
+              return result.item;
             }
-            return item;
+            updatedItemCount += 1;
+            return {
+              ...item,
+              _rowPaid: remainingBalance <= 0,
+              paid_at: remainingBalance <= 0 ? new Date().toISOString() : item.paid_at,
+              payment_method: remainingBalance <= 0 ? paymentMethod : item.payment_method,
+              is_partially_paid: remainingBalance > 0,
+              partial_payment_method: remainingBalance > 0 ? paymentMethod : item.partial_payment_method,
+              partial_paid_at: remainingBalance > 0 ? new Date().toISOString() : item.partial_paid_at,
+              partial_amount_paid: totalPaid,
+              remaining_balance: remainingBalance,
+              creditRequested: remainingBalance > 0,
+              creditStatus: newStatus,
+              creditAmountPaid: totalPaid,
+              creditBalance: remainingBalance,
+              creditInitialPaidAmount: Number(
+                item.creditInitialPaidAmount ?? item.paidAmount ?? item.amount_paid ?? 0
+              ),
+            };
           });
-          if (updated) {
-            await pool.query(
-              `UPDATE orders SET items = $1, updated_at = NOW() WHERE id = $2`,
-              [JSON.stringify(updatedItems), credit.order_id]
+          if (targetItem && updatedItemCount === 0) {
+            throw new Error(`Credit item for credit #${creditId} was not found on order #${credit.order_id}.`);
+          }
+          if (updatedItemCount) {
+            const payableItems = updatedItems.filter(item =>
+              item.status !== 'VOIDED' && item.voidProcessed !== true && getOrderItemPayableAmount(item) > 0
             );
-            console.log(`✅ Updated order #${credit.order_id}: credit item marked paid (payment_method unchanged)`);
+            const allItemsSettled = payableItems.length > 0 && payableItems.every(item =>
+              Array.isArray(item.unitStates)
+                ? item.unitStates.filter(unit => unit?.voidProcessed !== true).every(unit => unit?.paid === true)
+                : item._rowPaid === true || Boolean(item.paid_at) || item.status === 'Paid'
+            );
+            await client.query(
+              `UPDATE orders
+               SET items = $1, status = CASE WHEN $2 THEN 'Paid' ELSE status END,
+                   payment_method = CASE WHEN $2 THEN $3 ELSE payment_method END,
+                   paid_at = CASE WHEN $2 THEN COALESCE(paid_at, NOW()) ELSE paid_at END
+               WHERE id = $4`,
+              [JSON.stringify(updatedItems), allItemsSettled, paymentMethod, credit.order_id]
+            );
           }
         }
       }
     }
 
-    // Archive the linked order once fully settled
-    if (is_full && credit.order_id) {
-      await pool.query(
-        `UPDATE orders 
-         SET sent_to_cashier = true, is_archived = true, updated_at = NOW()
-         WHERE id = $1 AND is_archived = false`,
-        [credit.order_id]
-      );
-      console.log(`✅ Order #${credit.order_id} archived after full credit settlement.`);
-    }
-
-    await updateDailySummary({ 
-      amount: paid_amount, 
-      method: paymentMethod,
-      is_credit_settlement: true,
-      date: req.businessDate,
+    await client.query(
+      `INSERT INTO daily_summary (summary_date, total_settled_credits, updated_at)
+       VALUES ($1::date, $2, NOW())
+       ON CONFLICT (summary_date) DO UPDATE SET
+         total_settled_credits = daily_summary.total_settled_credits + EXCLUDED.total_settled_credits,
+         updated_at = NOW()`,
+      [req.businessDate, payment]
+    );
+    await enqueueCacheInvalidation({
+      queryable: client,
+      groups: ['credits', 'cashier-queue', 'daily-summary', 'accountant-today', 'monthly-profit', 'accounting-reports', 'historical-summary'],
+      payload: { source: 'cashier-ops-credit-settlement', creditId, settlementId: settlement.id },
+      eventKey: `cashier-ops-credit-settlement:${settlement.id}`,
     });
-
-    res.json({ 
-      success: true, 
-      fully_settled: is_full,
-      remaining_balance: credit_total - total_paid,
-      total_paid: total_paid
+    await client.query('COMMIT');
+    res.json({
+      success: true,
+      fully_settled: remainingBalance <= 0,
+      remaining_balance: remainingBalance,
+      total_paid: totalPaid,
     });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error("settle credit failed:", err);
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
+  } finally {
+    client.release();
   }
 });
 

@@ -172,6 +172,58 @@ async function withServer(app, callback) {
   }
 }
 
+function makeCreditSettlementHarness() {
+  const calls = [];
+  const credit = {
+    id: 8,
+    amount: '10000.00',
+    amount_paid: '2000.00',
+    balance: '8000.00',
+    status: 'PartiallySettled',
+    order_id: null,
+    cashier_queue_id: null,
+  };
+  const client = {
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (sql.includes('SELECT * FROM credits WHERE id = $1 FOR UPDATE')) return { rows: [{ ...credit }] };
+      if (sql.includes('SELECT * FROM credit_settlements WHERE request_key = $1')) return { rows: [] };
+      if (sql.includes('INSERT INTO credit_settlements')) {
+        return {
+          rows: [{
+            id: 77,
+            credit_id: params[0],
+            amount_paid: params[1],
+            method: params[2],
+            settled_by_staff_id: params[6],
+            request_key: params[7],
+          }],
+        };
+      }
+      if (sql.includes('INSERT INTO public.journal_entries')) return { rows: [{ id: 90, reference: 'JE-90' }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const originalQuery = pool.query;
+  const originalConnect = pool.connect;
+  pool.query = async (sql, params = []) => {
+    calls.push({ sql, params });
+    if (sql.includes('FROM public.chart_of_accounts')) {
+      return { rows: [{ code: params[0], name: `Account ${params[0]}`, is_active: true }] };
+    }
+    return { rows: [] };
+  };
+  pool.connect = async () => client;
+  return {
+    calls,
+    restore() {
+      pool.query = originalQuery;
+      pool.connect = originalConnect;
+    },
+  };
+}
+
 test('cashier can load rejected public requests for a validated reporting period', async () => {
   const { app, calls } = makeRequestHarness();
   const token = createSessionToken({ ...cashier, scope: 'restaurant' });
@@ -672,4 +724,87 @@ test('cashier records the paid portion and forwards only the credit balance', as
     assert.equal(calls.filter(call => call.sql.includes('INSERT INTO public.orders')).length, 1);
     assert.equal(calls.some(call => call.sql.includes('INSERT INTO public.credits')), true);
   });
+});
+
+test('legacy cashier credit settlements post receivable collections atomically and idempotently', async () => {
+  const harness = makeCreditSettlementHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.businessDate = '2026-12-22';
+    next();
+  });
+  app.use('/api/cashier-ops', paymentRoutes);
+
+  try {
+    await withServer(app, async (url) => {
+      const response = await fetch(`${url}/api/cashier-ops/credits/8/settle`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'settlement-request-0001',
+        },
+        body: JSON.stringify({ amount_paid: 3000, method: 'Cash' }),
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.equal(result.fully_settled, false);
+      assert.equal(result.remaining_balance, 5000);
+      assert.equal(result.total_paid, 5000);
+      assert.equal(harness.calls.some(call => call.sql === 'BEGIN'), true);
+      assert.equal(harness.calls.some(call => call.sql === 'COMMIT'), true);
+      assert.equal(harness.calls.some(call => call.sql === 'ROLLBACK'), false);
+      const journalInsert = harness.calls.find(call => call.sql.includes('INSERT INTO public.journal_entries'));
+      assert.equal(journalInsert.params[4], 'credit_settlement:77');
+      const ledgerLines = harness.calls
+        .filter(call => call.sql.includes('INSERT INTO public.general_ledger'))
+        .map(call => call.params);
+      assert.deepEqual(ledgerLines.map(line => [line[1], Number(line[3]), Number(line[4])]), [
+        ['1001', 3000, 0],
+        ['1101', 0, 3000],
+      ]);
+      const summaryUpdate = harness.calls.find(call => call.sql.includes('INSERT INTO daily_summary'));
+      assert.deepEqual(summaryUpdate.params, ['2026-12-22', 3000]);
+    });
+  } finally {
+    harness.restore();
+  }
+});
+
+test('cashier credit settlements reject overpayments before posting a receipt', async () => {
+  const harness = makeCreditSettlementHarness();
+  const token = createSessionToken({ ...cashier, scope: 'restaurant' });
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.businessDate = '2026-12-22';
+    next();
+  });
+  app.use('/api/cashier-ops', paymentRoutes);
+
+  try {
+    await withServer(app, async (url) => {
+      const response = await fetch(`${url}/api/cashier-ops/credits/8/settle`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'settlement-request-0002',
+        },
+        body: JSON.stringify({ amount_paid: 8000.01, method: 'Cash' }),
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 400);
+      assert.match(result.error, /exceeds the outstanding credit balance/);
+      assert.equal(harness.calls.some(call => call.sql.includes('INSERT INTO credit_settlements')), false);
+      assert.equal(harness.calls.some(call => call.sql.includes('INSERT INTO public.journal_entries')), false);
+      assert.equal(harness.calls.some(call => call.sql === 'ROLLBACK'), true);
+    });
+  } finally {
+    harness.restore();
+  }
 });

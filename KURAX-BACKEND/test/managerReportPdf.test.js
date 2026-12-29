@@ -189,7 +189,7 @@ test('monthly manager report PDF completes through the monthly financials path',
     if (sql.includes('FROM public.cashier_queue cq')) {
       return { rows: [{ cash: '0', card: '0', mtn: '0', airtel: '0' }] };
     }
-    if (sql.includes('FROM public.purchase_receipts')) {
+    if (sql.includes("entry.source_transaction ~ '^PUR-[0-9]+$'")) {
       return { rows: [{ total: '0' }] };
     }
     if (sql.includes('FROM monthly_expenses')) return { rows: [] };

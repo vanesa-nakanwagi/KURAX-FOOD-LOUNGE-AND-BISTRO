@@ -8,6 +8,7 @@ import {
   buildAccountTransactionJournalLines,
   buildAccountTransferJournalLines,
   buildSalesRevenueBreakdown,
+  calculateIncomeStatementTotals,
   calculateCashFlowTotals,
   DEFAULT_ACCOUNTS,
   getAccountTransactionOptions,
@@ -85,6 +86,144 @@ test('income statement keeps paid sales and approved credit sales in their depar
 
   assert.deepEqual(revenue, { '4001': 50000, '4002': 25000, '4003': 25000 });
   assert.equal(resolveIncomeStatementRevenueCode('', 'Coffee'), '4003');
+  assert.equal(resolveIncomeStatementRevenueCode('Other'), '4005');
+  assert.equal(resolveIncomeStatementRevenueCode('', 'Miscellaneous fees'), '4005');
+});
+
+test('income statement reconciles gross sales, discounts, voids, inventory COGS, and profit', () => {
+  const report = calculateIncomeStatementTotals({
+    salesByCode: {
+      '4001': { gross: 100, net: 80 },
+      '4002': { gross: 50, net: 50 },
+      '4004': { gross: 40, net: 40 },
+    },
+    voidsByCode: { '4001': { gross: 10, net: 8 } },
+    inventoryOpening: 50,
+    inventoryPurchases: 20,
+    inventoryClosing: 30,
+    cogsLedgerAmount: 35,
+    operatingExpenses: 25,
+  });
+
+  assert.equal(report.revenue['4004'], undefined);
+  assert.equal(report.grossSales, 160);
+  assert.equal(report.totalDiscounts, 22);
+  assert.equal(report.voidedSales, 8);
+  assert.equal(report.netSales, 130);
+  assert.equal(report.costOfGoodsSold, 40);
+  assert.equal(report.cogsReconciliationVariance, 5);
+  assert.equal(report.grossProfit, 90);
+  assert.equal(report.netProfit, 65);
+  assert.equal(report.profitCalculationStatus, 'REVIEW_REQUIRED');
+  assert.equal(report.grossProfitMargin, (90 / 130) * 100);
+  assert.equal(report.netProfitMargin, (65 / 130) * 100);
+});
+
+test('income statement requires inventory cost evidence before reporting profit', () => {
+  const report = calculateIncomeStatementTotals({
+    salesByCode: { '4001': { gross: 100, net: 100 } },
+    operatingExpenses: 20,
+    inventoryDataAvailable: false,
+  });
+
+  assert.equal(report.costOfGoodsSold, null);
+  assert.equal(report.grossProfit, null);
+  assert.equal(report.netProfit, null);
+  assert.equal(report.profitCalculationStatus, 'INCOMPLETE_INVENTORY_COST_DATA');
+});
+
+test('opening inventory posted during the reporting period is included as opening stock, not purchases', () => {
+  const report = calculateIncomeStatementTotals({
+    salesByCode: { '4001': { gross: 1000, net: 1000 } },
+    inventoryOpening: 0,
+    openingInventoryAdditions: 300,
+    inventoryPurchases: 100,
+    inventoryClosing: 250,
+    cogsLedgerAmount: 150,
+    operatingExpenses: 0,
+  });
+
+  assert.equal(report.openingInventoryAdditions, 300);
+  assert.equal(report.costOfGoodsSold, 150);
+  assert.equal(report.grossProfit, 850);
+  assert.equal(report.netProfit, 850);
+});
+
+test('income statement reconciles departmental sales and posted inventory roll-forward', async (t) => {
+  const queries = [];
+  let departmentSummaryIndex = 0;
+  t.mock.method(pool, 'query', async (sql) => {
+    queries.push(sql);
+    if (sql.includes('FROM public.chart_of_accounts coa')) {
+      return { rows: [
+        ...['4001', '4002', '4003', '4005'].map((code) => ({
+          code, name: `Revenue ${code}`, category: 'Revenue', credit_total: '0', debit_total: '0',
+        })),
+        { code: '5010', name: 'Cost of Goods Sold', category: 'Expense', credit_total: '0', debit_total: '35' },
+        { code: '5001', name: 'Rent', category: 'Expense', credit_total: '0', debit_total: '10' },
+      ] };
+    }
+    if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
+      const summaries = [
+        { total_sales: '100', payable_amount: '90' },
+        { total_sales: '50', payable_amount: '50' },
+        { total_sales: '30', payable_amount: '30' },
+      ];
+      return { rows: [summaries[departmentSummaryIndex++] || {}] };
+    }
+    if (sql.includes('FROM public.orders o')) {
+      return { rows: [{ station: 'Other', category: 'Other', amount: '10', gross_amount: '15' }] };
+    }
+    if (sql.includes('FROM public.void_requests vr')) {
+      return { rows: [{ station: 'Kitchen', category: 'Food', amount: '9', gross_amount: '10' }] };
+    }
+    if (sql.includes('AS opening_inventory')) {
+      return { rows: [{ opening_inventory: '100', closing_inventory: '80', inventory_ledger_entries: '5' }] };
+    }
+    if (sql.includes('AS amount') && sql.includes('original.source_transaction')) {
+      return { rows: [{ amount: '20' }] };
+    }
+    return { rows: [] };
+  });
+
+  const report = await getIncomeStatement('2026-12-01', '2026-12-31');
+
+  assert.deepEqual(report.revenue.map(({ account_code, amount }) => [account_code, amount]), [
+    ['4001', 110], ['4002', 50], ['4003', 30], ['4005', 15],
+  ]);
+  assert.equal(report.grossSales, 205);
+  assert.equal(report.totalDiscounts, 16);
+  assert.equal(report.voidedSales, 9);
+  assert.equal(report.netSales, 180);
+  assert.equal(report.inventoryRollForward.openingInventory, 100);
+  assert.equal(report.inventoryRollForward.inventoryPurchases, 20);
+  assert.equal(report.inventoryRollForward.closingInventory, 80);
+  assert.equal(report.costOfGoodsSold, 40);
+  assert.equal(report.cogsLedgerAmount, 35);
+  assert.equal(report.cogsReconciliationVariance, 5);
+  assert.equal(report.totalOperatingExpenses, 10);
+  assert.equal(report.grossProfit, 140);
+  assert.equal(report.netProfit, 130);
+  assert.equal(report.profitCalculationStatus, 'REVIEW_REQUIRED');
+  assert.match(queries.find((sql) => sql.includes('AS opening_inventory')), /je\.status IN \('Posted', 'Reversed'\)/);
+  assert.match(queries.find((sql) => sql.includes('AS opening_inventory')), /gl\.source_transaction LIKE 'OPENING-INVENTORY:%'/);
+  assert.match(queries.find((sql) => sql.includes('original.source_transaction')), /entry\.reversal_of/);
+  assert.equal(queries.some((sql) => /FROM public\.shisha_(orders|void_requests)/i.test(sql)), false);
+  assert.equal(report.revenue.some(({ account_code, account_name }) => (
+    account_code === '4004' || /shisha/i.test(account_name)
+  )), false);
+  assert.doesNotMatch(report.inventoryCostCoverageNote, /shisha/i);
+});
+
+test('income statement rejects invalid reporting date ranges before querying', async (t) => {
+  t.mock.method(pool, 'query', async () => {
+    assert.fail('Invalid date input must not run report queries.');
+  });
+
+  await assert.rejects(getIncomeStatement('2026-02-30', '2026-03-01'), {
+    statusCode: 400,
+    message: 'Enter a valid reporting date range.',
+  });
 });
 
 test('income statement excludes source orders that have cashier payment copies', async (t) => {
@@ -140,6 +279,8 @@ test('income statement excludes source orders that have cashier payment copies',
   assert.match(refundsQuery, /item->'drink_serving'->>'unit_selling_price'/);
   assert.equal(report.grossSales, 35000);
   assert.equal(report.totalRevenue, 35000);
+  assert.equal(report.costOfGoodsSold, null);
+  assert.equal(report.profitCalculationStatus, 'INCOMPLETE_INVENTORY_COST_DATA');
 });
 
 test('income statement excludes fully waived items and reports voids separately', async (t) => {
@@ -177,9 +318,11 @@ test('income statement excludes fully waived items and reports voids separately'
   const partialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
   assert.equal(partialComp.totalRevenue, 4000);
 
-  refundRows = [{ station: 'Kitchen', category: 'Food', amount: '4000' }];
+  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' }];
+  refundRows = [{ station: 'Kitchen', category: 'Food', amount: '4000', gross_amount: '4000' }];
   const voidedPartialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
-  assert.equal(voidedPartialComp.totalRevenue, 4000);
+  assert.equal(voidedPartialComp.totalRevenue, 0);
+  assert.equal(voidedPartialComp.grossSales, 4000);
   assert.equal(voidedPartialComp.voidedSales, 4000);
 
   const refundsQuery = queries.find((sql) => sql.includes('FROM public.void_requests vr'));
@@ -193,7 +336,7 @@ test('income statement excludes fully waived items and reports voids separately'
   assert.match(departmentSalesQuery, /complimentaryWaivedAmount/);
 });
 
-test('income statement produces 165000 gross sales and 160000 net sales for the December scenario', async (t) => {
+test('income statement includes approved voids in gross sales and nets them exactly once', async (t) => {
   let departmentSummaryIndex = 0;
   t.mock.method(pool, 'query', async (sql) => {
     if (sql.includes('FROM public.chart_of_accounts coa')) {
@@ -225,14 +368,15 @@ test('income statement produces 165000 gross sales and 160000 net sales for the 
       };
     }
     if (sql.includes('FROM public.void_requests vr')) {
-      return { rows: [{ station: 'Kitchen', category: 'Food', amount: '5000' }] };
+      return { rows: [{ station: 'Kitchen', category: 'Food', amount: '5000', gross_amount: '5000' }] };
     }
     return { rows: [] };
   });
 
   const report = await getIncomeStatement('2026-12-01', '2026-12-31');
 
-  assert.equal(report.grossSales, 165000);
+  assert.equal(report.grossSales, 170000);
+  assert.equal(report.totalDiscounts, 5000);
   assert.equal(report.voidedSales, 5000);
   assert.equal(report.netSales, 160000);
 });

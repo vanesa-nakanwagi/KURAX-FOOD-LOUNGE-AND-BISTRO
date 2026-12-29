@@ -13,9 +13,10 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
         return {
           rows: [{
             gross_sales: '100000',
+            net_sales: '95000',
             collected_sales: '90000',
             payable_sales: '100000',
-            cash: '60000',
+            cash: '58000',
             card: '0',
             mtn: '30000',
             airtel: '0',
@@ -33,11 +34,11 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
       if (sql.includes('cashier_expense:%')) return { rows: [{ total: '1000' }] };
       if (sql.includes('AS credit_balance')) return { rows: [{ credit_balance: '4000' }] };
       if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '0', voided_cogs: '0' }] };
-      if (sql.includes('FROM public.purchase_receipts')) {
-        return { rows: [{ total: '2000', cash: '1000', card: '500', mtn: '300', airtel: '200', bought_on_credit: '750', bank: '0', other: '0' }] };
+      if (sql.includes("entry.source_transaction ~ '^PUR-[0-9]+$'")) {
+        return { rows: [{ total: '2750', cash: '1000', card: '500', mtn: '300', airtel: '200', bought_on_credit: '750' }] };
       }
       if (sql.includes('FROM public.cashier_queue cq')) {
-        return { rows: [{ cash: '0', card: '0', mtn: '0', airtel: '0' }] };
+        return { rows: [{ cash: '2000', card: '0', mtn: '0', airtel: '0' }] };
       }
       if (sql.includes('FROM public.chart_of_accounts coa')) {
         return { rows: [{
@@ -60,7 +61,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.ok(queries.every(({ params }) => params[0] === selectedDate));
   assert.ok(queries.some(({ sql }) => sql.includes('entry.entry_date = $1::date')));
   assert.ok(queries.some(({ sql }) => sql.includes("direction = 'OUT' AND entry_date = $1::date")));
-  const purchaseQuery = queries.find(({ sql }) => sql.includes('FROM public.purchase_receipts'));
+  const purchaseQuery = queries.find(({ sql }) => sql.includes("entry.source_transaction ~ '^PUR-[0-9]+$'"));
   assert.ok(purchaseQuery);
   const voidAuditQuery = queries.find(({ sql }) => sql.includes('AS voided_cogs'));
   assert.ok(voidAuditQuery);
@@ -68,23 +69,29 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.doesNotMatch(voidAuditQuery.sql, /COALESCE\(vr\.resolved_at, vr\.created_at\)/);
   assert.match(voidAuditQuery.sql, /it\.business_date = \$1::date/);
   assert.match(voidAuditQuery.sql, /it\.transaction_type = 'WASTE'/);
-  assert.match(purchaseQuery.sql, /COALESCE\(business_date, \(created_at AT TIME ZONE 'Africa\/Kampala'\)::date\) = \$1::date/);
+  assert.match(purchaseQuery.sql, /entry\.entry_date = \$1::date/);
+  assert.match(purchaseQuery.sql, /entry\.status IN \('Posted', 'Reversed'\)/);
+  assert.match(purchaseQuery.sql, /original\.source_transaction/);
+  assert.match(purchaseQuery.sql, /gl\.account_code = '1201'/);
   assert.match(purchaseQuery.sql, /AS bought_on_credit/);
-  assert.match(purchaseQuery.sql, /payment_method[\s\S]*LIKE '%credit%'/);
+  assert.doesNotMatch(purchaseQuery.sql, /FROM public\.purchase_receipts/);
   assert.doesNotMatch(purchaseQuery.sql, /AS bank|AS other/);
   assert.equal(financials.grossSales, 100000);
+  assert.equal(financials.netSales, 95000);
   assert.equal(financials.totalCollected, 95000);
+  assert.equal(financials.salesBreakdown.cash, 60000);
+  assert.equal(financials.salesBreakdown.mtn, 30000);
   assert.equal(financials.totalOrderValue, 100000);
   assert.equal(financials.actualRevenueCollected, 95000);
   assert.equal(financials.outstandingBalance, 4000);
   assert.equal(financials.voidedSales, 0);
   assert.equal(financials.voidedCogs, 0);
   assert.equal(financials.expenses, 3000);
-  assert.equal(financials.inventoryPurchases, 2000);
+  assert.equal(financials.inventoryPurchases, 2750);
   assert.equal(financials.inventoryPurchaseBreakdown.cash, 1000);
   assert.equal(financials.inventoryPurchaseBreakdown.card, 500);
   assert.equal(financials.inventoryPurchaseBreakdown.boughtOnCredit, 750);
-  assert.equal(financials.currentCash, 90000);
+  assert.equal(financials.currentCash, 89250);
   assert.equal(financials.cashAndBankBalance, 25000);
   assert.equal(financials.cashBalance, 10000);
   assert.equal(financials.bankBalance, 15000);
@@ -92,6 +99,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   const cashAndBankQuery = queries.find(({ sql }) => sql.includes('FROM public.chart_of_accounts coa'));
   assert.match(cashAndBankQuery.sql, /gl\.entry_date <= \$1::date/);
   assert.match(cashAndBankQuery.sql, /main_entry\.system_type = 'MAIN'/);
+  assert.match(cashAndBankQuery.sql, /main_entry\.status IN \('Posted', 'Reversed'\)/);
   assert.match(cashAndBankQuery.sql, /coa\.code = '1006'/);
   assert.match(cashAndBankQuery.sql, /coa\.code = '1101'/);
   assert.match(cashAndBankQuery.sql, /coa\.code = '1201'/);
@@ -112,6 +120,7 @@ test('monthly sales include paid public orders and approved void audit values', 
         return {
           rows: [{
             gross_sales: '24000',
+            net_sales: '24000',
             collected_sales: '24000',
             payable_sales: '24000',
             cash: '0',
@@ -132,8 +141,8 @@ test('monthly sales include paid public orders and approved void audit values', 
       }
       if (sql.includes('AS credit_balance')) return { rows: [{ credit_balance: '30000' }] };
       if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '15000', voided_cogs: '2500' }] };
-      if (sql.includes('FROM public.purchase_receipts')) {
-        return { rows: [{ total: '5000', cash: '0', card: '0', mtn: '5000', airtel: '0', bank: '0', other: '0' }] };
+      if (sql.includes("entry.source_transaction ~ '^PUR-[0-9]+$'")) {
+        return { rows: [{ total: '5000', cash: '0', card: '0', mtn: '5000', airtel: '0', bought_on_credit: '0' }] };
       }
       if (sql.includes('FROM public.chart_of_accounts coa')) {
         return { rows: [{
@@ -164,7 +173,13 @@ test('monthly sales include paid public orders and approved void audit values', 
   assert.doesNotMatch(queries[0], /mirror\.original_order_ids/);
   assert.match(queries[0], /o\.business_date >= \(\$1 \|\| '-01'\)::date/);
   assert.doesNotMatch(queries[0], /SUM\(main_items\.total\)/);
+  const purchaseQuery = queries.find(query => query.includes("entry.source_transaction ~ '^PUR-[0-9]+$'"));
+  assert.ok(purchaseQuery);
+  assert.match(purchaseQuery, /TO_CHAR\(entry\.entry_date, 'YYYY-MM'\) = \$1/);
+  assert.match(purchaseQuery, /SUM\(gl\.debit - gl\.credit\) FILTER \(WHERE gl\.account_code = '1201'\)/);
+  assert.match(purchaseQuery, /entry\.status IN \('Posted', 'Reversed'\)/);
   assert.equal(financials.grossSales, 24000);
+  assert.equal(financials.netSales, 24000);
   assert.equal(financials.totalCollected, 24000);
   assert.equal(financials.salesBreakdown.mtn, 24000);
   assert.equal(financials.inventoryPurchases, 5000);
@@ -213,6 +228,7 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
         return {
           rows: [{
             gross_sales: '150000',
+            net_sales: '100000',
             collected_sales: '100000',
             cash: '0',
             card: '0',
@@ -254,6 +270,7 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
   assert.match(queries[0], /payableAmount/);
   assert.doesNotMatch(queries[0], /BOOL_OR\(COALESCE\(item->>'complimentary'/);
   assert.equal(financials.grossSales, 150000);
+  assert.equal(financials.netSales, 100000);
   assert.equal(financials.collectedSales, 100000);
   assert.equal(financials.totalCollected, 100000);
   assert.equal(financials.complimentaryPaid, 100000);
@@ -270,7 +287,7 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
   assert.match(queries[0], /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
 });
 
-test('monthly chart balance snapshots include only active posted cash and bank ledger entries', async () => {
+test('monthly chart balance snapshots include posted transactions and their reversals', async () => {
   let capturedQuery = '';
   let capturedParams = [];
   const expectedRows = [
@@ -287,8 +304,8 @@ test('monthly chart balance snapshots include only active posted cash and bank l
 
   assert.equal(capturedParams[0], '2026-10');
   assert.match(capturedQuery, /generate_series/);
-  assert.match(capturedQuery, /je\.status = 'Posted'/);
-  assert.match(capturedQuery, /je\.reversal_of IS NULL/);
+  assert.match(capturedQuery, /je\.status IN \('Posted', 'Reversed'\)/);
+  assert.doesNotMatch(capturedQuery, /je\.reversal_of IS NULL/);
   assert.match(capturedQuery, /'cash', 'bank', 'bank account'/);
   assert.match(capturedQuery, /FILTER \(WHERE coa\.account_type = 'cash'\)/);
   assert.match(capturedQuery, /FILTER \(WHERE coa\.account_type IN \('bank', 'bank account'\)\)/);
@@ -319,6 +336,7 @@ test('daily current assets reconcile to their balance-sheet ledger balances', as
   assert.deepEqual(capturedParams, ['2026-12-26']);
   assert.match(capturedQuery, /coa\.category = 'Asset'/);
   assert.match(capturedQuery, /gl\.entry_date <= \$1::date/);
+  assert.match(capturedQuery, /main_entry\.status IN \('Posted', 'Reversed'\)/);
   assert.equal(balances.total, 830000);
   assert.deepEqual(balances.balanceSheetAssets, {
     cash: 715000,
@@ -342,6 +360,9 @@ test('monthly financial totals use collected sales for cash, not gross sales', (
   });
 
   assert.equal(financials.grossSales, 49000);
+  assert.equal(financials.collectedSales, 24000);
+  assert.equal(financials.creditSettlements, 1000);
+  assert.equal(financials.expenses, 5000);
   assert.equal(financials.inventoryPurchases, 2000);
   assert.equal(financials.currentCash, 18000);
 });

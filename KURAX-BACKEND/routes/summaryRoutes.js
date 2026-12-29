@@ -9,7 +9,10 @@ import {
   getCounterCash,
   updatePettyExpense,
 } from '../helpers/pettyCash.js';
-import { getMonthlyFinancials } from '../helpers/monthlyFinancials.js';
+import {
+  getDailyFinancials,
+  getMonthlyFinancials,
+} from '../helpers/monthlyFinancials.js';
 import { createExpenseJournalEntry, createReceivableSettlementJournalEntry, reverseJournalEntry } from '../helpers/accounting.js';
 import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
@@ -27,16 +30,6 @@ function kampalaDate(d = new Date()) {
   return `${year}-${month}-${day}`;
 }
 
-
-// ── Map settlement method → daily_summary column ─────────────────────────────
-function methodToColumn(method) {
-  const m = (method || '').toLowerCase();
-  if (m === 'cash')        return 'total_cash';
-  if (m === 'card')        return 'total_card';
-  if (m === 'momo-mtn'  || m === 'mtn')    return 'total_mtn';
-  if (m === 'momo-airtel'|| m === 'airtel') return 'total_airtel';
-  return null;
-}
 
 async function reversePettyCashJournalEntries(client, entryId, actor, actorStaffId, reversalDate, reason) {
   const result = await client.query(
@@ -98,28 +91,38 @@ router.get('/today', async (req, res) => {
       row = insertResult.rows[0] || {};
     }
 
-    const cash    = Number(row.total_cash    || 0);
-    const card    = Number(row.total_card    || 0);
-    const mtn     = Number(row.total_mtn     || 0);
-    const airtel  = Number(row.total_airtel  || 0);
-    const settled = Number(row.total_settled_credits || 0);
-
-    const calculatedGross = Number(row.total_gross ?? (cash + card + mtn + airtel));
-    const paymentBalances = await getAvailablePaymentBalances(pool, today);
+    const [paymentBalances, counterBalances, financials] = await Promise.all([
+      getAvailablePaymentBalances(pool, today),
+      getCounterCash(pool, today),
+      getDailyFinancials(pool, today),
+    ]);
+    const settled = financials.creditSettlements;
 
     res.json({
       summary_date:   today,
-      total_gross:    calculatedGross,
-      total_cash:     cash,
-      total_card:     card,
-      total_mtn:      mtn,
-      total_airtel:   airtel,
+      total_gross: financials.collectedSales,
+      gross_sales: financials.grossSales,
+      net_sales: financials.netSales,
+      sales_receipts: financials.collectedSales,
+      total_cash: financials.salesBreakdown.cash,
+      total_card: financials.salesBreakdown.card,
+      total_mtn: financials.salesBreakdown.mtn,
+      total_airtel: financials.salesBreakdown.airtel,
+      credit_settlements_breakdown: financials.settlementBreakdown,
       bank_card_available_balance: paymentBalances.bankCardAvailableBalance,
+      bank_card_opening_balance: paymentBalances.bankCardOpeningBalance,
+      bank_card_closing_balance: paymentBalances.bankCardAvailableBalance,
       mtn_available_balance: paymentBalances.mtnAvailableBalance,
+      mtn_opening_balance: paymentBalances.mtnOpeningBalance,
+      mtn_closing_balance: paymentBalances.mtnAvailableBalance,
       airtel_available_balance: paymentBalances.airtelAvailableBalance,
+      airtel_opening_balance: paymentBalances.airtelOpeningBalance,
+      airtel_closing_balance: paymentBalances.airtelAvailableBalance,
+      cash_opening_balance: counterBalances.cashOpeningBalance,
+      cash_closing_balance: counterBalances.cashClosingBalance,
       total_credit:   Number(row.total_credit  || 0),
       total_mixed:    Number(row.total_mixed   || 0),
-      order_count:    Number(row.order_count   || 0),
+      order_count: financials.orderCount,
       total_settled_credits:          settled,
       credit_settlements_today:       settled,
       pending_credit_requests_amount: Number(row.total_credit || 0),
@@ -189,17 +192,25 @@ router.get('/petty-cash', requireCashier, async (req, res) => {
       [date]
     );
     const total_out = result.rows.reduce((sum, row) => sum + Number(row.amount), 0);
-    const [{ cashOnCounter, cashOnCounterToday }, paymentBalances] = await Promise.all([
+    const [counterBalances, paymentBalances] = await Promise.all([
       getCounterCash(pool, date),
       getAvailablePaymentBalances(pool, date),
     ]);
     res.json({
       date,
       total_out,
-      cash_on_counter: cashOnCounter,
-      cash_on_counter_today: cashOnCounterToday,
+      cash_on_counter: counterBalances.cashClosingBalance,
+      cash_on_counter_today: counterBalances.cashOnCounterToday,
+      cash_opening_balance: counterBalances.cashOpeningBalance,
+      cash_closing_balance: counterBalances.cashClosingBalance,
+      bank_card_opening_balance: paymentBalances.bankCardOpeningBalance,
+      bank_card_closing_balance: paymentBalances.bankCardAvailableBalance,
+      mtn_opening_balance: paymentBalances.mtnOpeningBalance,
       bank_card_available_balance: paymentBalances.bankCardAvailableBalance,
+      mtn_closing_balance: paymentBalances.mtnAvailableBalance,
       mtn_available_balance: paymentBalances.mtnAvailableBalance,
+      airtel_opening_balance: paymentBalances.airtelOpeningBalance,
+      airtel_closing_balance: paymentBalances.airtelAvailableBalance,
       airtel_available_balance: paymentBalances.airtelAvailableBalance,
       entries: result.rows,
     });
@@ -597,35 +608,15 @@ router.patch('/credits/:id/settle', requireCashier, async (req, res) => {
       queryable: client,
     });
 
-    const today   = req.businessDate || kampalaDate();
-    const payCol  = methodToColumn(method);
-    if (payCol) {
-      await client.query(`
-        INSERT INTO daily_summary
-          (summary_date, total_settled_credits, ${payCol}, total_gross, updated_at)
-        VALUES ($1, $2, $2, $2, NOW())
-        ON CONFLICT (summary_date) DO UPDATE SET
-          total_settled_credits = daily_summary.total_settled_credits + $2,
-          ${payCol}             = daily_summary.${payCol}             + $2,
-          total_gross           = daily_summary.total_cash
-                                + daily_summary.total_card
-                                + daily_summary.total_mtn
-                                + daily_summary.total_airtel
-                                + daily_summary.total_settled_credits + $2,
-          updated_at            = NOW()
-      `, [today, paidAmt]);
-    } else {
-      console.warn(`[settle] Unknown method '${method}' — credited to total_settled_credits only`);
-      await client.query(`
-        INSERT INTO daily_summary
-          (summary_date, total_settled_credits, total_gross, updated_at)
-        VALUES ($1, $2, $2, NOW())
-        ON CONFLICT (summary_date) DO UPDATE SET
-          total_settled_credits = daily_summary.total_settled_credits + $2,
-          total_gross           = daily_summary.total_gross            + $2,
-          updated_at            = NOW()
-      `, [today, paidAmt]);
-    }
+    const today = req.businessDate || kampalaDate();
+    await client.query(`
+      INSERT INTO daily_summary
+        (summary_date, total_settled_credits, updated_at)
+      VALUES ($1, $2, NOW())
+      ON CONFLICT (summary_date) DO UPDATE SET
+        total_settled_credits = daily_summary.total_settled_credits + $2,
+        updated_at = NOW()
+    `, [today, paidAmt]);
 
     await enqueueCacheInvalidation({
       queryable: client,

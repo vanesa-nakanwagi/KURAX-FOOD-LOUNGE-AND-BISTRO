@@ -1,8 +1,14 @@
 import React from "react";
-import { Sparkles, Zap, ArrowUpRight, CircleDollarSign, AlertTriangle } from "lucide-react";
+import { Sparkles, ArrowUpRight, CircleDollarSign, AlertTriangle } from "lucide-react";
 import { formatCurrencyCompact } from "../utils/helpers";
 
-export default function GrossRevenueCard({ grossSales, settledCredits, pendingCredits }) {
+export default function GrossRevenueCard({
+  grossSales = 0,
+  netSales = 0,
+  salesReceipts = 0,
+  settledCredits = 0,
+  pendingCredits = 0,
+}) {
   const hasSettledCredits = settledCredits > 0;
   const hasPendingCredits = pendingCredits > 0;
 
@@ -44,8 +50,19 @@ export default function GrossRevenueCard({ grossSales, settledCredits, pendingCr
             {formatCurrencyCompact(grossSales)}
           </h3>
           <p className="text-[7px] font-bold text-black/40 uppercase tracking-wider mt-1">
-            Cash + Card + Mobile Money; credit settlements are separate
+            Recognized sales before discounts
           </p>
+        </div>
+
+        <div className="space-y-1.5 border-t border-black/20 pt-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[7px] font-black uppercase text-black/60 tracking-wider">Net Sales</p>
+            <p className="text-[9px] font-black text-black">{formatCurrencyCompact(netSales)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[7px] font-black uppercase text-black/60 tracking-wider">Payments Received</p>
+            <p className="text-[9px] font-black text-black">{formatCurrencyCompact(salesReceipts)}</p>
+          </div>
         </div>
         
         {hasSettledCredits && (
@@ -60,7 +77,9 @@ export default function GrossRevenueCard({ grossSales, settledCredits, pendingCr
                 <p className="text-[10px] font-black text-emerald-900 ">+ {formatCurrencyCompact(settledCredits)}</p>
               </div>
             </div>
-            
+            <p className="text-[7px] font-bold text-black/50 uppercase tracking-wider">
+              Collections on credit sales from previous dates; not new sales
+            </p>
           </div>
         )}
       </div>

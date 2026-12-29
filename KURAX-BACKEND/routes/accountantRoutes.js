@@ -64,6 +64,7 @@ import {
   invalidateCacheGroups,
 } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
+import { getDailyFinancials } from '../helpers/monthlyFinancials.js';
 
 const router = express.Router();
 const ACCOUNTING_ENTRY_TYPES = new Set(['all', 'sales', 'cogs', 'other']);
@@ -99,11 +100,10 @@ async function authenticateCashbookActor(req, res, next) {
       return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
     }
     const canReadCashbook = actor.role === 'CASHIER' && req.method === 'GET';
-    const canPostCashbook = actor.role === 'CASHIER' && req.method === 'POST';
-    if (!['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(actor.role) && !canReadCashbook && !canPostCashbook) {
+    if (!['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(actor.role) && !canReadCashbook) {
       return res.status(403).json({
         error: actor.role === 'CASHIER'
-          ? 'Cashier cashbook access is limited to reading and posting transactions.'
+          ? 'Cashier cashbook access is read-only.'
           : 'Accounting Centre access is required.',
       });
     }
@@ -207,13 +207,6 @@ router.get('/today', async (req, res) => {
 
         const summaryRes = await pool.query(
           `SELECT
-             COALESCE(total_gross, 0) AS total_gross,
-             COALESCE(total_cash, 0) AS total_cash,
-             COALESCE(total_card, 0) AS total_card,
-             COALESCE(total_mtn, 0) AS total_mtn,
-             COALESCE(total_airtel, 0) AS total_airtel,
-             COALESCE(order_count, 0) AS order_count,
-             COALESCE(total_settled_credits, 0) AS total_settled_credits,
              COALESCE(day_closed, false) AS day_closed
            FROM daily_summary
            WHERE summary_date = $1`,
@@ -221,7 +214,13 @@ router.get('/today', async (req, res) => {
         );
 
         const daily = summaryRes.rows[0] || {};
-        const [{ cashOnCounter, cashOnCounterToday }, paymentBalances, paymentTransfers] = await Promise.all([
+        const [
+          financials,
+          { cashOnCounter, cashOnCounterToday, cashOpeningBalance, cashClosingBalance },
+          paymentBalances,
+          paymentTransfers,
+        ] = await Promise.all([
+          getDailyFinancials(pool, businessDate),
           getCounterCash(pool, businessDate),
           getAvailablePaymentBalances(pool, businessDate),
           getPaymentChannelTransfers(pool, businessDate),
@@ -229,22 +228,29 @@ router.get('/today', async (req, res) => {
         const transferAdjustments = getPaymentChannelTransferAdjustments(paymentTransfers);
         return {
           summary_date: businessDate,
-          total_gross: Number(daily.total_gross) || 0,
-          total_cash: Number(daily.total_cash) || 0,
+          total_gross: financials.collectedSales,
+          gross_sales: financials.grossSales,
+          net_sales: financials.netSales,
+          sales_receipts: financials.collectedSales,
+          total_cash: financials.salesBreakdown.cash,
           cash_on_counter: cashOnCounter,
           cash_on_counter_today: cashOnCounterToday,
-          total_card: Number(daily.total_card) || 0,
-          total_mtn: Number(daily.total_mtn) || 0,
-          total_airtel: Number(daily.total_airtel) || 0,
+          cash_opening_balance: cashOpeningBalance,
+          cash_closing_balance: cashClosingBalance,
+          total_card: financials.salesBreakdown.card,
+          total_mtn: financials.salesBreakdown.mtn,
+          total_airtel: financials.salesBreakdown.airtel,
+          credit_settlements_breakdown: financials.settlementBreakdown,
           bank_card_available_balance: paymentBalances.bankCardAvailableBalance,
           mtn_available_balance: paymentBalances.mtnAvailableBalance,
           airtel_available_balance: paymentBalances.airtelAvailableBalance,
-          card_reconciliation_expected: (Number(daily.total_card) || 0) + transferAdjustments.card,
-          mtn_reconciliation_expected: (Number(daily.total_mtn) || 0) + transferAdjustments.mtn,
-          airtel_reconciliation_expected: (Number(daily.total_airtel) || 0) + transferAdjustments.airtel,
+          card_reconciliation_expected: financials.salesBreakdown.card + transferAdjustments.card,
+          mtn_reconciliation_expected: financials.salesBreakdown.mtn + transferAdjustments.mtn,
+          airtel_reconciliation_expected: financials.salesBreakdown.airtel + transferAdjustments.airtel,
           payment_channel_transfers: paymentTransfers,
-          order_count: Number(daily.order_count) || 0,
-          total_settled_credits: Number(daily.total_settled_credits) || 0,
+          order_count: financials.orderCount,
+          total_settled_credits: financials.creditSettlements,
+          credit_settlements_today: financials.creditSettlements,
           day_closed: Boolean(daily.day_closed),
         };
       },
@@ -477,12 +483,19 @@ router.get('/petty-cash', async (req, res) => {
 
     const entries   = result.rows;
     const total_out = entries.reduce((sum, entry) => sum + Number(entry.amount), 0);
-    const { cashOnCounter, cashOnCounterToday } = await getCounterCash(pool, today);
+    const {
+      cashOnCounter,
+      cashOnCounterToday,
+      cashOpeningBalance,
+      cashClosingBalance,
+    } = await getCounterCash(pool, today);
 
     res.json({
       total_out,
       cash_on_counter: cashOnCounter,
       cash_on_counter_today: cashOnCounterToday,
+      cash_opening_balance: cashOpeningBalance,
+      cash_closing_balance: cashClosingBalance,
       entries,
     });
   } catch (err) {
@@ -1424,7 +1437,7 @@ router.post('/reports/income-statement', async (req, res) => {
     res.json(report);
   } catch (err) {
     console.error(' POST /reports/income-statement error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -1650,15 +1663,17 @@ router.get('/accounting/overview', async (req, res) => {
 
     const accountMap = Object.fromEntries(accounts.map((account) => [account.code, account]));
     const cashAccount = accountMap['1001'];
-    const revenueTotal = income.totalRevenue || 0;
-    const expenseTotal = income.totalExpenses || 0;
+    const profitAvailable = income.profitCalculationStatus === 'CALCULATED';
+    const revenueTotal = income.totalRevenue;
+    const expenseTotal = profitAvailable ? income.totalExpenses : null;
 
     res.json({
       accounts: accounts.length,
       cash_account: cashAccount,
       total_revenue: revenueTotal,
       total_expenses: expenseTotal,
-      net_profit: revenueTotal - expenseTotal,
+      net_profit: profitAvailable ? income.netProfit : null,
+      profit_calculation_status: income.profitCalculationStatus,
       trial_balance: trial,
       cash_flow: cashFlow,
     });
@@ -1881,6 +1896,7 @@ router.get('/accounting/historical-summary', async (req, res) => {
          JOIN public.journal_entries je ON je.id = gl.journal_entry_id AND je.system_type = 'MAIN'
          JOIN public.chart_of_accounts coa ON coa.code = gl.account_code
          WHERE coa.category = 'Expense' AND gl.entry_date BETWEEN $1 AND $2
+           AND je.status IN ('Posted', 'Reversed')
            AND ($3::time IS NULL OR gl.business_time >= $3::time)
            AND ($4::time IS NULL OR gl.business_time <= $4::time)
          GROUP BY gl.account_code, gl.account_name ORDER BY gl.account_code`,
@@ -2097,7 +2113,7 @@ router.get('/accounting/income-statement', cacheSuccessfulResponse({
     res.json(report);
   } catch (err) {
     console.error('Income statement error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 

@@ -891,7 +891,7 @@ export async function ensureDatabaseSchema() {
       id SERIAL PRIMARY KEY,
       item_id INTEGER REFERENCES public.inventory_items(id) ON DELETE CASCADE,
       reference_number TEXT,
-      transaction_type TEXT NOT NULL CHECK (transaction_type IN ('PURCHASE','CONSUMPTION','TRANSFER_IN','TRANSFER_OUT','WASTE','ADJUSTMENT_IN','ADJUSTMENT_OUT','RETURN_TO_SUPPLIER','STOCK_COUNT','REVERSAL')),
+      transaction_type TEXT NOT NULL CHECK (transaction_type IN ('PURCHASE','CONSUMPTION','TRANSFER_IN','TRANSFER_OUT','WASTE','ADJUSTMENT_IN','ADJUSTMENT_OUT','RETURN_TO_SUPPLIER','STOCK_COUNT','REVERSAL','OPENING_STOCK')),
       quantity NUMERIC(12,3) NOT NULL DEFAULT 0,
       unit TEXT NOT NULL DEFAULT 'kg',
       unit_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
@@ -1100,6 +1100,76 @@ export async function ensureDatabaseSchema() {
       details JSONB DEFAULT '{}',
       created_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+
+    `DO $$
+       BEGIN
+         IF NOT EXISTS (
+           SELECT 1 FROM pg_constraint
+           WHERE conname = 'inventory_transactions_transaction_type_check'
+             AND conrelid = 'public.inventory_transactions'::regclass
+             AND pg_get_constraintdef(oid) LIKE '%OPENING_STOCK%'
+         ) THEN
+           ALTER TABLE public.inventory_transactions
+             DROP CONSTRAINT IF EXISTS inventory_transactions_transaction_type_check;
+           ALTER TABLE public.inventory_transactions
+             ADD CONSTRAINT inventory_transactions_transaction_type_check
+             CHECK (transaction_type IN ('PURCHASE','CONSUMPTION','TRANSFER_IN','TRANSFER_OUT','WASTE','ADJUSTMENT_IN','ADJUSTMENT_OUT','RETURN_TO_SUPPLIER','STOCK_COUNT','REVERSAL','OPENING_STOCK'));
+         END IF;
+       END $$;`,
+    `CREATE TABLE IF NOT EXISTS public.opening_inventory_batches (
+      id SERIAL PRIMARY KEY,
+      reference TEXT NOT NULL UNIQUE,
+      business_date DATE NOT NULL,
+      equity_account_code TEXT NOT NULL REFERENCES public.chart_of_accounts(code) ON DELETE RESTRICT,
+      status TEXT NOT NULL DEFAULT 'Pending Approval'
+        CHECK (status IN ('Pending Approval','Approved','Rejected','Posted')),
+      total_value NUMERIC(14,2) NOT NULL CHECK (total_value > 0),
+      notes TEXT NOT NULL,
+      created_by_staff_id INTEGER NOT NULL,
+      created_by TEXT NOT NULL,
+      approved_by_staff_id INTEGER,
+      approved_by TEXT,
+      approved_at TIMESTAMPTZ,
+      rejected_by_staff_id INTEGER,
+      rejected_by TEXT,
+      rejected_at TIMESTAMPTZ,
+      rejection_reason TEXT,
+      posted_by_staff_id INTEGER,
+      posted_by TEXT,
+      posted_at TIMESTAMPTZ,
+      journal_entry_id INTEGER UNIQUE REFERENCES public.journal_entries(id) ON DELETE RESTRICT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CHECK (
+        (status = 'Pending Approval' AND approved_at IS NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
+        OR (status = 'Approved' AND approved_at IS NOT NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
+        OR (status = 'Rejected' AND rejected_at IS NOT NULL AND posted_at IS NULL AND journal_entry_id IS NULL)
+        OR (status = 'Posted' AND approved_at IS NOT NULL AND posted_at IS NOT NULL AND journal_entry_id IS NOT NULL)
+      )
+    );`,
+    `CREATE INDEX IF NOT EXISTS opening_inventory_batches_status_date_idx
+       ON public.opening_inventory_batches (status, business_date, created_at DESC);`,
+    `CREATE TABLE IF NOT EXISTS public.opening_inventory_lines (
+      id SERIAL PRIMARY KEY,
+      batch_id INTEGER NOT NULL REFERENCES public.opening_inventory_batches(id) ON DELETE RESTRICT,
+      item_id INTEGER NOT NULL REFERENCES public.inventory_items(id) ON DELETE RESTRICT,
+      station TEXT NOT NULL CHECK (station IN ('KITCHEN','BAR','BARISTA')),
+      location_id INTEGER NOT NULL REFERENCES public.inventory_locations(id) ON DELETE RESTRICT,
+      expected_location_id INTEGER REFERENCES public.inventory_locations(id) ON DELETE RESTRICT,
+      quantity NUMERIC(12,3) NOT NULL CHECK (quantity > 0),
+      unit TEXT NOT NULL,
+      unit_cost NUMERIC(12,2) NOT NULL CHECK (unit_cost > 0),
+      total_value NUMERIC(14,2) NOT NULL CHECK (total_value > 0),
+      expected_quantity NUMERIC(12,3) NOT NULL DEFAULT 0,
+      expected_inventory_value NUMERIC(12,2) NOT NULL DEFAULT 0,
+      posted_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (batch_id, item_id)
+    );`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS opening_inventory_lines_posted_item_unique
+       ON public.opening_inventory_lines (item_id) WHERE posted_at IS NOT NULL;`,
+    `CREATE INDEX IF NOT EXISTS opening_inventory_lines_batch_idx
+       ON public.opening_inventory_lines (batch_id, item_id);`,
 
     `CREATE TABLE IF NOT EXISTS public.accounts_receivable (
       id SERIAL PRIMARY KEY,

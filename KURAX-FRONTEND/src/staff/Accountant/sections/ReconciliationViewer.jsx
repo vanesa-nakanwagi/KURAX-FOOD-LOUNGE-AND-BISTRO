@@ -115,8 +115,10 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   const physCard = Number(physical?.card) || 0;
   const pettyExpenses = Number(pettyCash?.total_out) || 0;
   const systemCash = Number(
-    summary?.cash_on_counter_today
-      ?? pettyCash?.cash_on_counter_today
+    summary?.cash_on_counter
+      ?? summary?.cash_closing_balance
+      ?? pettyCash?.cash_on_counter
+      ?? pettyCash?.cash_closing_balance
       ?? (sys.cash - pettyExpenses)
   );
   const varCash = physCash - systemCash;

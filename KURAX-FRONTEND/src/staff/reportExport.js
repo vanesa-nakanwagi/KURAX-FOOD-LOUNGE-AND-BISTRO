@@ -1,20 +1,21 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
-export function downloadReportPdf({ filename, title, from, to, sections, periodText, companyName, footerLabel = 'Department Report', orientation = 'portrait' }) {
+export function downloadReportPdf({ filename, title, from, to, sections, periodText, companyName, footerLabel = 'Department Report', orientation = 'portrait', brandAccent = false }) {
   const document = new jsPDF({ unit: 'pt', format: 'a4', orientation });
   const pageWidth = document.internal.pageSize.getWidth();
   const pageHeight = document.internal.pageSize.getHeight();
 
-  document.setTextColor(0, 0, 0);
+  document.setTextColor(...(brandAccent ? [176, 128, 24] : [0, 0, 0]));
   document.setFont('helvetica', 'bold');
   document.setFontSize(16);
   document.text(title, 40, 46);
   document.setFont('helvetica', 'normal');
   document.setFontSize(10);
+  document.setTextColor(0, 0, 0);
   if (companyName) document.text(companyName, 40, 64);
   document.text(periodText || `Period: ${from} to ${to}`, 40, companyName ? 80 : 64);
-  document.setDrawColor(0, 0, 0);
+  document.setDrawColor(...(brandAccent ? [176, 128, 24] : [0, 0, 0]));
   document.setLineWidth(0.7);
   const headerLineY = companyName ? 92 : 76;
   document.line(40, headerLineY, pageWidth - 40, headerLineY);

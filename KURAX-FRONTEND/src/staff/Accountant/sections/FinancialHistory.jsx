@@ -59,7 +59,9 @@ export default function FinancialHistory({
           note="MTN + Airtel"
         />
         <GrossRevenueCard
-          grossSales={dayClosed ? 0 : sys.gross}
+          grossSales={dayClosed ? 0 : sys.gross_sales}
+          netSales={dayClosed ? 0 : sys.net_sales}
+          salesReceipts={dayClosed ? 0 : sys.sales_receipts}
           settledCredits={dayClosed ? 0 : (sys.credit_settlements || 0)}  // ✅ FIXED: Use sys.credit_settlements
           pendingCredits={dayClosed ? 0 : sys.pending_credits}
         />
