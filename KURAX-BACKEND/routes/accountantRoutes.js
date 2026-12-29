@@ -1791,6 +1791,10 @@ router.get('/accounting/general-ledger', async (req, res) => {
 
 router.get('/accounting/journal-entries', async (req, res) => {
   const { startDate, endDate, startTime, endTime, limit } = req.query;
+  const submittedFrom = String(req.query.submittedFrom || '').trim();
+  const submittedTo = String(req.query.submittedTo || '').trim();
+  const accountSearch = String(req.query.account || '').trim();
+  const transactionId = String(req.query.transactionId || '').trim();
   const entryType = parseAccountingEntryType(req.query.entryType);
   if (!entryType) return res.status(400).json({ error: 'Select a valid accounting entry type.' });
   let pagination;
@@ -1810,9 +1814,32 @@ router.get('/accounting/journal-entries', async (req, res) => {
         params.push(startDate, endDate, startTime || null, endTime || null);
         conditions.push(`je.entry_date BETWEEN $1 AND $2 AND ($3::time IS NULL OR je.business_time >= $3::time) AND ($4::time IS NULL OR je.business_time <= $4::time)`);
       }
-      if (entryType !== 'all') {
-        params.push(entryType);
-        conditions.push(`(${accountingEntryTypeSql()}) = $${params.length}`);
+      if (submittedFrom || submittedTo) {
+        params.push(submittedFrom || null, submittedTo || null);
+        const fromParameter = params.length - 1;
+        const toParameter = params.length;
+        conditions.push(`($${fromParameter}::date IS NULL OR (je.posted_at AT TIME ZONE 'Africa/Kampala')::date >= $${fromParameter}::date)
+          AND ($${toParameter}::date IS NULL OR (je.posted_at AT TIME ZONE 'Africa/Kampala')::date <= $${toParameter}::date)`);
+      }
+      if (accountSearch) {
+        params.push(toSearchPattern(accountSearch));
+        conditions.push(`EXISTS (
+          SELECT 1
+          FROM public.general_ledger search_gl
+          WHERE search_gl.journal_entry_id = je.id
+            AND (
+              search_gl.account_code ILIKE $${params.length} ESCAPE '!'
+              OR search_gl.account_name ILIKE $${params.length} ESCAPE '!'
+            )
+        )`);
+      }
+      if (transactionId) {
+        params.push(toSearchPattern(transactionId));
+        conditions.push(`(
+          je.id::text ILIKE $${params.length} ESCAPE '!'
+          OR je.reference ILIKE $${params.length} ESCAPE '!'
+          OR je.source_transaction ILIKE $${params.length} ESCAPE '!'
+        )`);
       }
       if (pagination.search) {
         params.push(toSearchPattern(pagination.search));
@@ -1833,6 +1860,10 @@ router.get('/accounting/journal-entries', async (req, res) => {
           )
         )`);
       }
+      if (entryType !== 'all') {
+        params.push(entryType);
+        conditions.push(`(${accountingEntryTypeSql()}) = $${params.length}`);
+      }
       const count = await pool.query(`SELECT COUNT(*) AS total_records FROM public.journal_entries je WHERE ${conditions.join(' AND ')}`, params);
       pageWindow = getPageWindow(Number(count.rows[0]?.total_records || 0), pagination);
       journal = await getJournalEntries({
@@ -1840,6 +1871,10 @@ router.get('/accounting/journal-entries', async (req, res) => {
         endDate: endDate || null,
         startTime: startTime || null,
         endTime: endTime || null,
+        submittedFrom,
+        submittedTo,
+        accountSearch,
+        transactionId,
         search: pagination.search,
         entryType,
         sortBy: pagination.sortBy || 'entry_date',

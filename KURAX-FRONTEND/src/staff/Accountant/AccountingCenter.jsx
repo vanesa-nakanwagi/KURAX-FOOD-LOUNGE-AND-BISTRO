@@ -11,6 +11,7 @@ import {
   ArrowDownUp,
   RefreshCw,
   RotateCcw,
+  Search,
   Wallet,
 } from "lucide-react";
 import * as XLSX from "xlsx";
@@ -37,6 +38,14 @@ const VIEWS = [
   { key: "cashflow", label: "Cash Flow", icon: Wallet },
   { key: "statements", label: "Financial Statements", icon: FileSpreadsheet },
 ];
+
+const EMPTY_JOURNAL_FILTERS = {
+  account: "",
+  transactionId: "",
+  submittedFrom: "",
+  submittedTo: "",
+  details: "",
+};
 
 function getBusinessDate() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(new Date());
@@ -284,6 +293,8 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
   const [pageSize, setPageSize] = useState(20);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
+  const [journalFilterInput, setJournalFilterInput] = useState(EMPTY_JOURNAL_FILTERS);
+  const [journalFilters, setJournalFilters] = useState(EMPTY_JOURNAL_FILTERS);
   const [entryType, setEntryType] = useState("all");
   const [periodForm, setPeriodForm] = useState({
     period_name: activeBusinessDate.slice(0, 7),
@@ -353,7 +364,14 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
     if (["journals", "ledger", "audit"].includes(targetView)) {
       query.set("page", String(page));
       query.set("limit", String(pageSize));
-      if (search) query.set("search", search);
+      const textSearch = targetView === "journals" ? journalFilters.details : search;
+      if (textSearch) query.set("search", textSearch);
+    }
+    if (targetView === "journals") {
+      if (journalFilters.account) query.set("account", journalFilters.account);
+      if (journalFilters.transactionId) query.set("transactionId", journalFilters.transactionId);
+      if (journalFilters.submittedFrom) query.set("submittedFrom", journalFilters.submittedFrom);
+      if (journalFilters.submittedTo) query.set("submittedTo", journalFilters.submittedTo);
     }
     if (["journals", "ledger"].includes(targetView) && entryType !== "all") {
       query.set("entryType", entryType);
@@ -387,7 +405,7 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
     } finally {
       setLoading(false);
     }
-  }, [dateRange, timeRange, view, page, pageSize, search, entryType]);
+  }, [dateRange, timeRange, view, page, pageSize, search, entryType, journalFilters]);
 
   useEffect(() => {
     loadView(view);
@@ -401,6 +419,26 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
     setPage(1);
     setSearchInput("");
     setSearch("");
+    setJournalFilterInput({ ...EMPTY_JOURNAL_FILTERS });
+    setJournalFilters({ ...EMPTY_JOURNAL_FILTERS });
+  };
+
+  const applyJournalFilters = (event) => {
+    event.preventDefault();
+    if (journalFilterInput.submittedFrom && journalFilterInput.submittedTo
+        && journalFilterInput.submittedFrom > journalFilterInput.submittedTo) {
+      setError("Submitted date start must be on or before submitted date end.");
+      return;
+    }
+    setError("");
+    setJournalFilters({
+      account: journalFilterInput.account.trim(),
+      transactionId: journalFilterInput.transactionId.trim(),
+      submittedFrom: journalFilterInput.submittedFrom,
+      submittedTo: journalFilterInput.submittedTo,
+      details: journalFilterInput.details.trim(),
+    });
+    setPage(1);
   };
 
   const getCompleteTable = async () => {
@@ -423,7 +461,14 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
       });
       if (timeRange?.start) query.set("startTime", timeRange.start);
       if (timeRange?.end) query.set("endTime", timeRange.end);
-      if (search) query.set("search", search);
+      const textSearch = view === "journals" ? journalFilters.details : search;
+      if (textSearch) query.set("search", textSearch);
+      if (view === "journals") {
+        if (journalFilters.account) query.set("account", journalFilters.account);
+        if (journalFilters.transactionId) query.set("transactionId", journalFilters.transactionId);
+        if (journalFilters.submittedFrom) query.set("submittedFrom", journalFilters.submittedFrom);
+        if (journalFilters.submittedTo) query.set("submittedTo", journalFilters.submittedTo);
+      }
       if (["journals", "ledger"].includes(view) && entryType !== "all") query.set("entryType", entryType);
       const result = await requestJSON(`${API_URL}/api/accountant/accounting/${endpoint}?${query}`);
       allEntries.push(...(result.entries || []));
@@ -554,11 +599,11 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
           <div className="flex flex-wrap items-end justify-between gap-3 border-b border-gray-200 pb-4">
             <div className="flex flex-wrap items-end gap-3">
               <label className="text-[10px] font-bold uppercase text-gray-500">
-                From
+                {view === "journals" ? "Transaction Date From" : "From"}
                 <input type="date" value={dateRange.start} onChange={(event) => changeDateRange({ ...dateRange, start: event.target.value })} className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900" />
               </label>
               <label className="text-[10px] font-bold uppercase text-gray-500">
-                To / As of
+                {view === "journals" ? "Transaction Date To" : "To / As of"}
                 <input type="date" value={dateRange.end} onChange={(event) => changeDateRange({ ...dateRange, end: event.target.value })} className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900" />
               </label>
               <button onClick={() => loadView()} disabled={loading} className="inline-flex items-center gap-2 rounded-md bg-yellow-500 px-4 py-2 text-sm font-bold text-black disabled:opacity-50">
@@ -566,7 +611,7 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
               </button>
               {["journals", "ledger"].includes(view) && (
                 <label className="text-[10px] font-bold uppercase text-gray-500">
-                  Entry group
+                  {view === "journals" ? "Filter" : "Entry group"}
                   <select
                     value={entryType}
                     onChange={(event) => {
@@ -582,16 +627,14 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
                   </select>
                 </label>
               )}
-              {["journals", "ledger", "audit"].includes(view) && (
+              {["ledger", "audit"].includes(view) && (
                 <label className="text-[10px] font-bold uppercase text-gray-500">
-                  {view === "journals" ? "Search journal entries" : "Search records"}
+                  Search records
                   <input
                     type="search"
                     value={searchInput}
                     onChange={(event) => setSearchInput(event.target.value)}
-                    placeholder={view === "journals"
-                      ? "Reference, description, account, source, poster..."
-                      : "Reference, description, account..."}
+                    placeholder="Reference, description, account..."
                     className="mt-1 block w-64 max-w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
                   />
                 </label>
@@ -604,6 +647,79 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
               </div>
             )}
           </div>
+
+          {view === "journals" && (
+            <form onSubmit={applyJournalFilters} className="grid grid-cols-1 gap-3 border-b border-gray-200 pb-4 sm:grid-cols-2 xl:grid-cols-3">
+              <label className="text-[10px] font-bold uppercase text-gray-500">
+                GL Account Name or Code
+                <input
+                  type="search"
+                  value={journalFilterInput.account}
+                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, account: event.target.value }))}
+                  placeholder="Account name or code"
+                  maxLength={200}
+                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
+                />
+              </label>
+              <label className="text-[10px] font-bold uppercase text-gray-500">
+                Transaction ID
+                <input
+                  type="search"
+                  value={journalFilterInput.transactionId}
+                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, transactionId: event.target.value }))}
+                  placeholder="Journal reference or transaction ID"
+                  maxLength={200}
+                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
+                />
+              </label>
+              <label className="text-[10px] font-bold uppercase text-gray-500">
+                Submitted on Date From
+                <input
+                  type="date"
+                  value={journalFilterInput.submittedFrom}
+                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, submittedFrom: event.target.value }))}
+                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
+                />
+              </label>
+              <label className="text-[10px] font-bold uppercase text-gray-500">
+                Submitted on Date To
+                <input
+                  type="date"
+                  value={journalFilterInput.submittedTo}
+                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, submittedTo: event.target.value }))}
+                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
+                />
+              </label>
+              <label className="text-[10px] font-bold uppercase text-gray-500">
+                Description / Source / Posted By
+                <input
+                  type="search"
+                  value={journalFilterInput.details}
+                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, details: event.target.value }))}
+                  placeholder="Optional keywords"
+                  maxLength={200}
+                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
+                />
+              </label>
+              <div className="flex items-end gap-2">
+                <button type="submit" className="inline-flex items-center gap-2 rounded-md bg-yellow-500 px-4 py-2 text-sm font-bold text-black hover:bg-yellow-600">
+                  <Search size={14} /> Search entries
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJournalFilterInput({ ...EMPTY_JOURNAL_FILTERS });
+                    setJournalFilters({ ...EMPTY_JOURNAL_FILTERS });
+                    setError("");
+                    setPage(1);
+                  }}
+                  className="rounded-md border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
+                >
+                  Clear
+                </button>
+              </div>
+            </form>
+          )}
 
           {error && <p role="alert" className="border-l-4 border-red-500 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
           {notice && <p role="status" className="border-l-4 border-green-600 bg-green-50 px-4 py-3 text-sm text-green-800">{notice}</p>}
