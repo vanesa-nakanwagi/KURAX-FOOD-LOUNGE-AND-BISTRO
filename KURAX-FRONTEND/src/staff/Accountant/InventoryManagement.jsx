@@ -364,7 +364,7 @@ export default function InventoryManagement() {
                 setCatalogForm((current) => ({ ...current, station: value, unit: allowedUnits.includes(current.unit) ? current.unit : allowedUnits[0] }));
               }} options={['KITCHEN', 'BAR', 'BARISTA'].map((value) => ({ value, label: value === 'KITCHEN' ? 'Food / Kitchen' : value }))} required />
               <Select label="Stock unit" value={catalogForm.unit} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, unit: value })); }} options={inventoryUnitsForStation(catalogForm.station).map((value) => ({ value, label: value }))} required />
-              <Select label="Storage location" value={catalogForm.location_id} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, location_id: value })); }} options={locations.map((location) => ({ value: String(location.id), label: location.name }))} required />
+              <Select label="Storage location" value={catalogForm.location_id} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, location_id: value })); }} options={[{ value: '', label: 'Select a storage location' }, ...locations.map((location) => ({ value: String(location.id), label: location.name }))]} required />
               <Input label="Minimum stock level" type="number" min="0" value={catalogForm.minimum_stock_level} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, minimum_stock_level: value })); }} />
               <div className="flex items-end">
                 <button
