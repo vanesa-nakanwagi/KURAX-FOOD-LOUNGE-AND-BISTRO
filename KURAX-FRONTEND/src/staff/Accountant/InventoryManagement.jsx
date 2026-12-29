@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRightLeft, Boxes, Package, Pencil, Plus, Search, TrendingUp } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import API_URL from '../../config/api';
+import { useData } from '../../customer/components/context/DataContext';
 import InventoryWorkflows from './InventoryWorkflows';
 import Pagination from '../components/Pagination';
 import { defaultPurchaseConversionFactor, inventoryUnitsForStation, normalizeInventoryUnit } from './inventoryUnits';
@@ -50,6 +51,13 @@ function currency(value) {
   }).format(number);
 }
 
+function previousBusinessDate(value) {
+  const businessDate = value || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+  const date = new Date(`${businessDate}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
 function staffAuthHeaders() {
   try {
     const token = JSON.parse(localStorage.getItem('kurax_user') || '{}').token;
@@ -60,6 +68,7 @@ function staffAuthHeaders() {
 }
 
 export default function InventoryManagement() {
+  const { businessDate } = useData();
   const location = useLocation();
   const navigate = useNavigate();
   const selectedSlug = location.pathname.replace('/accountant/inventory', '').split('/').filter(Boolean)[0] || '';
@@ -86,6 +95,11 @@ export default function InventoryManagement() {
     station: 'KITCHEN',
     location_id: '',
     minimum_stock_level: '0',
+    opening_quantity: '',
+    opening_unit_cost: '',
+    opening_business_date: '',
+    equity_account_code: '',
+    opening_notes: 'Opening stock at system handover',
   });
   const [saving, setSaving] = useState(false);
   const [catalogSaving, setCatalogSaving] = useState(false);
@@ -135,6 +149,7 @@ export default function InventoryManagement() {
     const endpointsBySection = {
       '': ['purchases'],
       purchases: ['purchases'],
+      items: ['opening-inventory/options'],
       'opening-stock': ['opening-inventory', 'opening-inventory/options'],
       transfers: ['transfers'],
       recipes: ['recipes?station=ALL', 'recipes/menu-items?station=ALL'],
@@ -224,6 +239,10 @@ export default function InventoryManagement() {
       item.unit,
     ].some((value) => String(value ?? '').toLowerCase().includes(query)));
   }, [dashboardPurchaseLines, purchaseSearch]);
+  const openingStockOptions = relatedData['opening-inventory/options'] || {};
+  const openingEquityAccounts = openingStockOptions.equity_accounts || [];
+  const openingQuantity = Number(catalogForm.opening_quantity || 0);
+  const liveBusinessDate = businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -272,9 +291,15 @@ export default function InventoryManagement() {
   const createCatalogItem = async (event) => {
     event.preventDefault();
     setActionError('');
+    const startingQuantity = Number(catalogForm.opening_quantity || 0);
+    const startingUnitCost = Number(catalogForm.opening_unit_cost || 0);
     const location = locations.find((item) => String(item.id) === String(catalogForm.location_id));
     const unitOptions = inventoryUnitsForStation(catalogForm.station);
     const unit = normalizeInventoryUnit(catalogForm.unit);
+    if (!Number.isFinite(startingQuantity) || startingQuantity < 0) {
+      setActionError('Enter a valid non-negative opening quantity.');
+      return;
+    }
     if (!location) {
       setActionError('Choose an active storage location.');
       return;
@@ -283,9 +308,30 @@ export default function InventoryManagement() {
       setActionError(`Choose a stock unit supported by the ${catalogForm.station || 'selected'} department.`);
       return;
     }
+    if (startingQuantity > 0) {
+      if (!Number.isFinite(startingUnitCost) || startingUnitCost <= 0) {
+        setActionError('Enter a positive unit cost for the opening stock.');
+        return;
+      }
+      if (!openingStockOptions.capabilities?.can_post) {
+        setActionError('Opening-stock posting is unavailable. Refresh the page and try again.');
+        return;
+      }
+      if (!openingEquityAccounts.some((account) => account.code === catalogForm.equity_account_code)) {
+        setActionError('Choose an active opening balance equity account.');
+        return;
+      }
+      if (String(catalogForm.opening_notes || '').trim().length < 3) {
+        setActionError('Enter a count or handover reference of at least 3 characters.');
+        return;
+      }
+      const openingValue = Math.round((startingQuantity * startingUnitCost + Number.EPSILON) * 100) / 100;
+      if (!window.confirm(`Create this item and post ${startingQuantity} ${unit} at UGX ${startingUnitCost.toLocaleString()} per ${unit} (total UGX ${openingValue.toLocaleString()}) to inventory and the General Ledger?`)) return;
+    }
+
     setCatalogSaving(true);
     try {
-      const result = await runInventoryAction('items', {
+      const itemPayload = {
         item_name: catalogForm.item_name,
         category: catalogForm.category,
         unit,
@@ -298,9 +344,33 @@ export default function InventoryManagement() {
         location_id: Number(location.id),
         location_name: location.name,
         station: catalogForm.station,
-      }, 'POST', 'Inventory item created with zero stock. Record its opening quantity in Opening Stock.');
+      };
+      const result = await runInventoryAction(
+        startingQuantity > 0 ? 'items/opening-stock' : 'items',
+        startingQuantity > 0
+          ? {
+            ...itemPayload,
+            opening_stock: {
+              quantity: startingQuantity,
+              unit_cost: startingUnitCost,
+              business_date: catalogForm.opening_business_date || previousBusinessDate(businessDate),
+              equity_account_code: catalogForm.equity_account_code,
+              notes: catalogForm.opening_notes,
+            },
+          }
+          : itemPayload,
+        'POST',
+        startingQuantity > 0
+          ? 'Item created and opening stock posted to inventory and the General Ledger.'
+          : 'Inventory item created with zero stock.',
+      );
       if (result) {
-        setCatalogForm((current) => ({ ...current, item_name: '' }));
+        setCatalogForm((current) => ({
+          ...current,
+          item_name: '',
+          opening_quantity: '',
+          opening_unit_cost: '',
+        }));
       }
     } finally {
       setCatalogSaving(false);
@@ -354,7 +424,7 @@ export default function InventoryManagement() {
         {currentSection.slug === 'items' && (
           <section className="mb-6 rounded-xl border border-zinc-200 bg-white p-5 shadow-sm">
             <h2 className="text-lg font-black uppercase tracking-tight">Add inventory item</h2>
-            <p className="mt-1 text-sm text-zinc-500">Create a zero-stock catalog item first. Record starting quantities and valuation in Opening Stock; this form does not post a purchase or journal.</p>
+            <p className="mt-1 text-sm text-zinc-500">Enter the item details and, if stock is already on hand, its starting quantity and documented unit cost here. Saving with a positive quantity posts the opening stock and balanced journal immediately.</p>
             <form onSubmit={createCatalogItem} className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
               <Input label="Item name" value={catalogForm.item_name} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, item_name: value })); }} required />
               <Input label="Category" value={catalogForm.category} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, category: value })); }} required />
@@ -366,13 +436,63 @@ export default function InventoryManagement() {
               <Select label="Stock unit" value={catalogForm.unit} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, unit: value })); }} options={inventoryUnitsForStation(catalogForm.station).map((value) => ({ value, label: value }))} required />
               <Select label="Storage location" value={catalogForm.location_id} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, location_id: value })); }} options={[{ value: '', label: 'Select a storage location' }, ...locations.map((location) => ({ value: String(location.id), label: location.name }))]} required />
               <Input label="Minimum stock level" type="number" min="0" value={catalogForm.minimum_stock_level} onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, minimum_stock_level: value })); }} />
+              <div className="md:col-span-2 xl:col-span-4">
+                <h3 className="text-sm font-black uppercase tracking-wide text-zinc-800">Starting stock (optional)</h3>
+                <p className="mt-1 text-xs text-zinc-500">Leave quantity at zero to create a catalog-only item. A positive quantity requires unit cost and posts to inventory and the General Ledger.</p>
+              </div>
+              <Input
+                label={`Opening quantity (${catalogForm.unit})`}
+                type="number"
+                min="0"
+                step="0.001"
+                value={catalogForm.opening_quantity}
+                onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, opening_quantity: value })); }}
+              />
+              <Input
+                label={`Cost per ${catalogForm.unit} (UGX)`}
+                type="number"
+                min="0"
+                step="0.01"
+                value={catalogForm.opening_unit_cost}
+                onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, opening_unit_cost: value })); }}
+                required={openingQuantity > 0}
+              />
+              {openingQuantity > 0 && (
+                <>
+                  <Input
+                    label="Opening stock business date"
+                    type="date"
+                    max={liveBusinessDate}
+                    value={catalogForm.opening_business_date || previousBusinessDate(liveBusinessDate)}
+                    onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, opening_business_date: value })); }}
+                    required
+                  />
+                  <Select
+                    label="Opening balance equity account"
+                    value={catalogForm.equity_account_code}
+                    onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, equity_account_code: value })); }}
+                    options={[
+                      { value: '', label: 'Select an equity account' },
+                      ...openingEquityAccounts.map((account) => ({ value: account.code, label: `${account.code} · ${account.name}` })),
+                    ]}
+                    required
+                  />
+                  <Input
+                    label="Count / handover reference"
+                    value={catalogForm.opening_notes}
+                    onChange={(value) => { setActionError(''); setCatalogForm((current) => ({ ...current, opening_notes: value })); }}
+                    required
+                  />
+                </>
+              )}
+              {relatedDataError && <p role="alert" className="md:col-span-2 xl:col-span-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{relatedDataError}</p>}
               <div className="flex items-end">
                 <button
                   type="submit"
-                  disabled={catalogSaving || !catalogForm.item_name || !locations.length}
+                  disabled={catalogSaving || !catalogForm.item_name || !locations.length || (openingQuantity > 0 && (!openingEquityAccounts.length || !openingStockOptions.capabilities?.can_post))}
                   className="rounded-lg bg-zinc-900 px-4 py-2.5 text-xs font-black uppercase tracking-widest text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-300"
                 >
-                  {catalogSaving ? 'Saving…' : 'Create zero-stock item'}
+                  {catalogSaving ? 'Saving…' : openingQuantity > 0 ? 'Create item and post stock' : 'Create zero-stock item'}
                 </button>
               </div>
             </form>
@@ -651,14 +771,15 @@ function SummaryRow({ label, value }) {
   );
 }
 
-function Input({ label, value, onChange, type = 'text', min, required = false }) {
+function Input({ label, value, onChange, type = 'text', min, max, step, required = false }) {
   return (
     <label className="block">
       <span className="mb-1 block text-[9px] font-black uppercase tracking-[0.18em] text-zinc-500">{label}</span>
       <input
         type={type}
         min={min}
-        step={type === 'number' ? 'any' : undefined}
+        max={max}
+        step={step || (type === 'number' ? 'any' : undefined)}
         required={required}
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -668,12 +789,13 @@ function Input({ label, value, onChange, type = 'text', min, required = false })
   );
 }
 
-function Select({ label, value, onChange, options = [] }) {
+function Select({ label, value, onChange, options = [], required = false }) {
   return (
     <label className="block">
       <span className="mb-1 block text-[9px] font-black uppercase tracking-[0.18em] text-zinc-500">{label}</span>
       <select
         value={value}
+        required={required}
         onChange={(event) => onChange(event.target.value)}
         className="w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-zinc-500"
       >

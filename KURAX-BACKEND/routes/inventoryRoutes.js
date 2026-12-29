@@ -626,6 +626,79 @@ async function postOpeningInventoryBatch(client, id, actor) {
   return { batch: postedResult.rows[0], journal };
 }
 
+async function recordAndPostOpeningInventoryBatch(client, batch, actor, itemsById) {
+  const reference = `OI-${randomUUID()}`;
+  const batchResult = await client.query(
+    `INSERT INTO public.opening_inventory_batches
+       (reference, business_date, equity_account_code, status, total_value, notes,
+        created_by_staff_id, created_by)
+     VALUES ($1, $2, $3, 'Posting', $4, $5, $6, $7)
+     RETURNING *`,
+    [
+      reference,
+      batch.business_date,
+      batch.equity_account_code,
+      batch.total_value,
+      batch.notes,
+      actor.id,
+      actor.name,
+    ],
+  );
+  const savedBatch = batchResult.rows[0];
+
+  for (const line of batch.items) {
+    const item = itemsById.get(line.item_id);
+    if (!item) {
+      throw Object.assign(new Error('An opening inventory item could not be found.'), { statusCode: 409 });
+    }
+    await client.query(
+      `INSERT INTO public.opening_inventory_lines
+         (batch_id, item_id, station, location_id, expected_location_id, quantity, unit,
+          unit_cost, total_value, expected_quantity, expected_inventory_value)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        savedBatch.id,
+        line.item_id,
+        line.station,
+        line.location_id,
+        item.location_id,
+        line.quantity,
+        normalizeInventoryUnit(item.unit || 'kg'),
+        line.unit_cost,
+        line.line_value,
+        item.current_quantity,
+        item.inventory_value,
+      ],
+    );
+  }
+
+  await client.query(
+    `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
+     VALUES ('opening_inventory_batch', $1, 'recorded', $2, $3)`,
+    [
+      savedBatch.id,
+      actor.name,
+      JSON.stringify({
+        reference,
+        business_date: batch.business_date,
+        total_value: batch.total_value,
+        equity_account_code: batch.equity_account_code,
+        item_count: batch.items.length,
+        items: batch.items.map((line) => ({
+          item_id: line.item_id,
+          station: line.station,
+          location_id: line.location_id,
+          quantity: line.quantity,
+          unit_cost: line.unit_cost,
+          line_value: line.line_value,
+        })),
+      }),
+    ],
+  );
+
+  return postOpeningInventoryBatch(client, savedBatch.id, actor);
+}
+
 router.get('/opening-inventory/options', authenticateOpeningInventoryActor, async (req, res) => {
   try {
     const [accounts, items] = await Promise.all([
@@ -788,72 +861,7 @@ router.post('/opening-inventory', authenticateAccountant, async (req, res) => {
       });
     }
 
-    const reference = `OI-${randomUUID()}`;
-    const batchInsert = await client.query(
-      `INSERT INTO public.opening_inventory_batches
-         (reference, business_date, equity_account_code, status, total_value, notes,
-          created_by_staff_id, created_by)
-       VALUES ($1, $2, $3, 'Posting', $4, $5, $6, $7)
-       RETURNING *`,
-      [
-        reference,
-        batch.business_date,
-        batch.equity_account_code,
-        batch.total_value,
-        batch.notes,
-        req.inventoryActor.id,
-        req.inventoryActor.name,
-      ]
-    );
-    const savedBatch = batchInsert.rows[0];
-
-    for (const line of batch.items) {
-      const item = itemsById.get(line.item_id);
-      await client.query(
-        `INSERT INTO public.opening_inventory_lines
-           (batch_id, item_id, station, location_id, expected_location_id, quantity, unit,
-            unit_cost, total_value, expected_quantity, expected_inventory_value)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [
-          savedBatch.id,
-          line.item_id,
-          line.station,
-          line.location_id,
-          item.location_id,
-          line.quantity,
-          normalizeInventoryUnit(item.unit || 'kg'),
-          line.unit_cost,
-          line.line_value,
-          item.current_quantity,
-          item.inventory_value,
-        ]
-      );
-    }
-
-    await client.query(
-      `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
-       VALUES ('opening_inventory_batch', $1, 'recorded', $2, $3)`,
-      [
-        savedBatch.id,
-        req.inventoryActor.name,
-        JSON.stringify({
-          reference,
-          business_date: batch.business_date,
-          total_value: batch.total_value,
-          equity_account_code: batch.equity_account_code,
-          item_count: batch.items.length,
-          items: batch.items.map((line) => ({
-            item_id: line.item_id,
-            station: line.station,
-            location_id: line.location_id,
-            quantity: line.quantity,
-            unit_cost: line.unit_cost,
-            line_value: line.line_value,
-          })),
-        }),
-      ]
-    );
-    const postedBatch = await postOpeningInventoryBatch(client, savedBatch.id, req.inventoryActor);
+    const postedBatch = await recordAndPostOpeningInventoryBatch(client, batch, req.inventoryActor, itemsById);
     await client.query('COMMIT');
     try {
       await invalidateInventoryCaches();
@@ -982,6 +990,152 @@ router.post('/items', authenticateAccountant, async (req, res) => {
     res.status(201).json(await buildItemSummary(item));
   } catch (error) {
     res.status(error instanceof UnitConversionError ? 400 : 500).json({ error: error.message });
+  }
+});
+
+router.post('/items/opening-stock', authenticateAccountant, async (req, res) => {
+  const payload = req.body || {};
+  const {
+    item_name,
+    sku,
+    category,
+    unit,
+    base_unit,
+    purchase_unit,
+    purchase_conversion_factor,
+    minimum_stock_level,
+    location_id,
+    station,
+    opening_stock,
+  } = payload;
+
+  if (!String(item_name || '').trim()) {
+    return res.status(400).json({ error: 'Item name is required.' });
+  }
+
+  let finalStation;
+  let finalUnit;
+  let finalPurchaseUnit;
+  let conversionFactor;
+  let resolvedLocationId;
+  try {
+    finalStation = normalizeInventoryStation(station || 'KITCHEN');
+    finalUnit = normalizeUnit(unit || 'kg');
+    finalPurchaseUnit = normalizeUnit(purchase_unit || finalUnit);
+    if (!finalStation) return res.status(400).json({ error: 'Select a valid inventory station.' });
+    if (!isInventoryPurchaseUnitForStock(finalUnit, finalPurchaseUnit, finalStation)) {
+      return res.status(400).json({ error: 'Select stock and purchase units supported by the selected station.' });
+    }
+    if (!isValidDecimal(minimum_stock_level ?? 0, true)) {
+      return res.status(400).json({ error: 'Minimum stock must be a valid non-negative amount.' });
+    }
+    conversionFactor = configuredPurchaseConversionFactor(
+      finalUnit,
+      finalPurchaseUnit,
+      purchase_conversion_factor,
+      { unit: finalUnit, purchase_unit: finalPurchaseUnit },
+    );
+    resolvedLocationId = Number(location_id);
+    if (!Number.isInteger(resolvedLocationId) || resolvedLocationId < 1) {
+      return res.status(400).json({ error: 'Choose an active inventory storage location.' });
+    }
+  } catch (error) {
+    return res.status(error instanceof UnitConversionError ? 400 : 500).json({ error: error.message });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const equityResult = await client.query(
+      `SELECT * FROM public.chart_of_accounts
+       WHERE code = $1 AND category = 'Equity' AND is_active = true
+       FOR SHARE`,
+      [opening_stock?.equity_account_code],
+    );
+    const equityAccount = equityResult.rows[0];
+    if (!equityAccount || equityAccount.is_postable === false) {
+      throw Object.assign(new Error('Choose an active, postable equity account for the opening balance.'), { statusCode: 400 });
+    }
+
+    const locationResult = await client.query(
+      `SELECT id FROM public.inventory_locations WHERE id = $1 AND is_active = true FOR SHARE`,
+      [resolvedLocationId],
+    );
+    if (!locationResult.rowCount) {
+      throw Object.assign(new Error('Choose an active inventory storage location.'), { statusCode: 400 });
+    }
+
+    const finalBaseUnit = normalizeUnit(base_unit || finalUnit);
+    const itemResult = await client.query(
+      `INSERT INTO public.inventory_items (
+        item_name, sku, category, unit, base_unit, purchase_unit, purchase_conversion_factor,
+        minimum_stock_level, current_quantity, unit_cost, inventory_value, location_id,
+        station, is_active, created_by, updated_by
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 0, $9, $10, true, $11, $11)
+      RETURNING *`,
+      [
+        String(item_name).trim(),
+        sku || null,
+        category || 'General',
+        finalUnit,
+        finalBaseUnit,
+        finalPurchaseUnit,
+        conversionFactor,
+        Number(minimum_stock_level || 0),
+        resolvedLocationId,
+        finalStation,
+        req.inventoryActor.name,
+      ],
+    );
+    const item = itemResult.rows[0];
+    const batch = normalizeOpeningInventoryInput({
+      business_date: opening_stock?.business_date,
+      equity_account_code: opening_stock?.equity_account_code,
+      notes: opening_stock?.notes,
+      items: [{
+        item_id: item.id,
+        quantity: opening_stock?.quantity,
+        unit_cost: opening_stock?.unit_cost,
+        station: finalStation,
+        location_id: resolvedLocationId,
+      }],
+    });
+    if (batch.business_date > currentBusinessDate()) {
+      throw Object.assign(new Error('Opening inventory cannot be dated in the future.'), { statusCode: 400 });
+    }
+
+    const postedBatch = await recordAndPostOpeningInventoryBatch(
+      client,
+      batch,
+      req.inventoryActor,
+      new Map([[Number(item.id), item]]),
+    );
+    const savedItemResult = await client.query(
+      'SELECT * FROM public.inventory_items WHERE id = $1',
+      [item.id],
+    );
+    await client.query('COMMIT');
+    try {
+      await invalidateInventoryCaches();
+    } catch (cacheError) {
+      console.error('Combined inventory item and opening stock posted, but cache invalidation failed:', cacheError.message);
+    }
+    res.status(201).json({
+      item: await buildItemSummary(savedItemResult.rows[0]),
+      batch: postedBatch.batch,
+      journal: postedBatch.journal,
+    });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (error?.code === '23505') {
+      return res.status(409).json({ error: 'This inventory item already exists or its SKU is already in use.' });
+    }
+    if (error instanceof UnitConversionError) {
+      return res.status(400).json({ error: error.message });
+    }
+    sendOpeningInventoryError(res, error, 'Could not create the inventory item and post its opening stock.');
+  } finally {
+    client.release();
   }
 });
 
