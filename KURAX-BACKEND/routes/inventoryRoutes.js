@@ -296,7 +296,6 @@ async function findOpeningInventoryCorrectionContext(client, itemId) {
      JOIN public.chart_of_accounts equity
        ON equity.code = batch.equity_account_code
        AND equity.category = 'Equity' AND equity.is_active = true
-       AND equity.is_postable = true
      WHERE line.item_id = $1 AND line.posted_at IS NOT NULL
        AND NOT EXISTS (
          SELECT 1 FROM public.inventory_transactions activity
