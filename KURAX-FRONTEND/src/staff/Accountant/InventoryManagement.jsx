@@ -359,7 +359,15 @@ export default function InventoryManagement() {
               <Select label="Stock unit" value={catalogForm.unit} onChange={(value) => setCatalogForm((current) => ({ ...current, unit: value }))} options={inventoryUnitsForStation(catalogForm.station).map((value) => ({ value, label: value }))} required />
               <Select label="Storage location" value={catalogForm.location_id} onChange={(value) => setCatalogForm((current) => ({ ...current, location_id: value }))} options={locations.map((location) => ({ value: String(location.id), label: location.name }))} required />
               <Input label="Minimum stock level" type="number" min="0" value={catalogForm.minimum_stock_level} onChange={(value) => setCatalogForm((current) => ({ ...current, minimum_stock_level: value }))} />
-              <div className="flex items-end"><SubmitButton disabled={catalogSaving || !catalogForm.item_name || !locations.length}>{catalogSaving ? 'Saving…' : 'Create zero-stock item'}</SubmitButton></div>
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  disabled={catalogSaving || !catalogForm.item_name || !locations.length}
+                  className="rounded-lg bg-zinc-900 px-4 py-2.5 text-xs font-black uppercase tracking-widest text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-300"
+                >
+                  {catalogSaving ? 'Saving…' : 'Create zero-stock item'}
+                </button>
+              </div>
             </form>
           </section>
         )}

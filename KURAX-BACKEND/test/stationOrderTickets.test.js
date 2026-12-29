@@ -85,7 +85,8 @@ test('station ticket sync upserts confirmed or staff-routed items and leaves tic
   assert.match(query, /FROM public\.void_requests vr/);
   assert.match(query, /OR ticket\.items IS DISTINCT FROM EXCLUDED\.items/);
   assert.match(query, /LEFT JOIN public\.staff staff ON staff\.id = o\.staff_id/);
-  assert.match(query, /'Waiter name unavailable'/);
+  assert.match(query, /'WAITER NAME UNAVAILABLE'/);
+  assert.doesNotMatch(query, /Waiter name unavailable/);
   assert.match(query, /EXCLUDED\.staff_name/);
   assert.match(query, /ticket\.staff_name/);
   assert.doesNotMatch(query, /status\s*=/i);
@@ -98,7 +99,7 @@ test('station sender resolution prefers a named staff record and ignores generic
   assert.match(senderSql, /sender\.name/);
   assert.match(senderSql, /t\.staff_name/);
   assert.match(senderSql, /order_row\.staff_name/);
-  assert.match(senderSql, /NOT IN \('STAFF', 'WAITER', 'UNKNOWN', 'SYSTEM'\)/);
+  assert.match(senderSql, /NOT IN \('STAFF', 'WAITER', 'UNKNOWN', 'SYSTEM', 'WAITER NAME UNAVAILABLE'\)/);
   assert.match(senderSql, /'Waiter name unavailable'/);
 });
 

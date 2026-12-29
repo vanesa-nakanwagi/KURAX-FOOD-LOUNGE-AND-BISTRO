@@ -32,7 +32,7 @@ function parseItems(items) {
 function usableSenderNameSql(value) {
   return `CASE
     WHEN NULLIF(BTRIM(${value}), '') IS NOT NULL
-      AND UPPER(BTRIM(${value})) NOT IN ('STAFF', 'WAITER', 'UNKNOWN', 'SYSTEM')
+      AND UPPER(BTRIM(${value})) NOT IN ('STAFF', 'WAITER', 'UNKNOWN', 'SYSTEM', 'WAITER NAME UNAVAILABLE')
     THEN BTRIM(${value})
   END`;
 }
@@ -67,13 +67,11 @@ export async function syncRoutableStationTickets(queryable, stationKey, orderId 
   const orderFilter = orderId === null ? '' : `AND o.id = ${Number(orderId)}`;
   const incomingSenderName = `COALESCE(
     ${usableSenderNameSql('staff.name')},
-    ${usableSenderNameSql('o.staff_name')},
-    'Waiter name unavailable'
+    ${usableSenderNameSql('o.staff_name')}
   )`;
   const preservedSenderName = `COALESCE(
     ${usableSenderNameSql('EXCLUDED.staff_name')},
-    ${usableSenderNameSql('ticket.staff_name')},
-    'Waiter name unavailable'
+    ${usableSenderNameSql('ticket.staff_name')}
   )`;
 
   await queryable.query(

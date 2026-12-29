@@ -51,7 +51,7 @@ function money(value) {
 function stationSenderName(ticket) {
   return [ticket?.sender_name, ticket?.staff_name]
     .map(name => String(name || '').trim())
-    .find(name => name && !['STAFF', 'WAITER', 'UNKNOWN', 'SYSTEM'].includes(name.toUpperCase()))
+    .find(name => name && !['STAFF', 'WAITER', 'UNKNOWN', 'SYSTEM', 'WAITER NAME UNAVAILABLE'].includes(name.toUpperCase()))
     || 'Waiter name unavailable';
 }
 
