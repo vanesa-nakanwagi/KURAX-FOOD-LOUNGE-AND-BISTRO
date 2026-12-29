@@ -58,6 +58,13 @@ function previousBusinessDate(value) {
   return date.toISOString().slice(0, 10);
 }
 
+function inventoryStation(value) {
+  const station = String(value || 'KITCHEN').trim().toUpperCase();
+  if (station === 'CHEF') return 'KITCHEN';
+  if (station === 'BARMAN') return 'BAR';
+  return station;
+}
+
 function staffAuthHeaders() {
   try {
     const token = JSON.parse(localStorage.getItem('kurax_user') || '{}').token;
@@ -103,6 +110,9 @@ export default function InventoryManagement() {
   });
   const [saving, setSaving] = useState(false);
   const [catalogSaving, setCatalogSaving] = useState(false);
+  const [editingItem, setEditingItem] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editSaving, setEditSaving] = useState(false);
   const [locations, setLocations] = useState([]);
   const [relatedData, setRelatedData] = useState({});
   const [relatedDataError, setRelatedDataError] = useState('');
@@ -243,6 +253,9 @@ export default function InventoryManagement() {
   const openingEquityAccounts = openingStockOptions.equity_accounts || [];
   const openingQuantity = Number(catalogForm.opening_quantity || 0);
   const liveBusinessDate = businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
+  const editingItemHasStock = Boolean(editingItem && (
+    Number(editingItem.current_quantity || 0) > 0 || Number(editingItem.inventory_value || 0) > 0
+  ));
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -374,6 +387,99 @@ export default function InventoryManagement() {
       }
     } finally {
       setCatalogSaving(false);
+    }
+  };
+
+  const startEditingItem = (item) => {
+    const station = inventoryStation(item.station);
+    setEditingItem(item);
+    setEditForm({
+      item_name: item.item_name || '',
+      category: item.category || 'General',
+      station,
+      unit: normalizeInventoryUnit(item.unit || 'kg'),
+      purchase_unit: normalizeInventoryUnit(item.purchase_unit || item.unit || 'kg'),
+      purchase_conversion_factor: String(item.purchase_conversion_factor || '1'),
+      minimum_stock_level: String(item.minimum_stock_level ?? 0),
+      current_quantity: String(item.current_quantity ?? 0),
+      unit_cost: String(item.unit_cost ?? 0),
+      location_id: String(item.location_id || ''),
+    });
+    setActionError('');
+    setActionMessage('');
+  };
+
+  const saveItemEdit = async (event) => {
+    event.preventDefault();
+    if (!editingItem || !editForm) return;
+    setActionError('');
+
+    const station = inventoryStation(editForm.station);
+    const unit = normalizeInventoryUnit(editForm.unit);
+    const purchaseUnit = normalizeInventoryUnit(editForm.purchase_unit);
+    const quantity = Number(editForm.current_quantity);
+    const unitCost = Number(editForm.unit_cost);
+    const minimumStock = Number(editForm.minimum_stock_level);
+    const conversionFactor = Number(editForm.purchase_conversion_factor);
+    const locationId = Number(editForm.location_id);
+    const hasCurrentStock = editingItemHasStock;
+    const stockLocationId = Number(editingItem.location_id || 0);
+
+    if (!String(editForm.item_name || '').trim()) {
+      setActionError('Enter an item name.');
+      return;
+    }
+    if (!inventoryUnitsForStation(station).includes(unit)
+      || !inventoryUnitsForStation(station).includes(purchaseUnit)) {
+      setActionError(`Choose stock and purchase units supported by the ${station} department.`);
+      return;
+    }
+    if (![quantity, unitCost, minimumStock, conversionFactor].every(Number.isFinite)
+      || quantity < 0
+      || unitCost < 0
+      || minimumStock < 0
+      || conversionFactor <= 0
+      || (quantity > 0 && unitCost <= 0)) {
+      setActionError('Enter valid non-negative stock values, and a positive unit cost when stock is on hand.');
+      return;
+    }
+    if (!locations.some((location) => Number(location.id) === locationId)) {
+      setActionError('Choose an active storage location.');
+      return;
+    }
+    if (hasCurrentStock && (
+      station !== inventoryStation(editingItem.station)
+      || unit !== normalizeInventoryUnit(editingItem.unit || 'kg')
+      || locationId !== stockLocationId
+    )) {
+      setActionError('Department, stock unit, and location cannot be changed while stock is on hand. Use Transfers to move stock.');
+      return;
+    }
+
+    const stockChanged = quantity !== Number(editingItem.current_quantity || 0)
+      || unitCost !== Number(editingItem.unit_cost || 0);
+    if (stockChanged && !window.confirm('This change updates stock quantity or valuation and records the related inventory and accounting adjustments. Continue?')) return;
+
+    setEditSaving(true);
+    try {
+      const result = await runInventoryAction(`items/${editingItem.id}`, {
+        item_name: String(editForm.item_name).trim(),
+        category: String(editForm.category || 'General').trim() || 'General',
+        station,
+        unit,
+        purchase_unit: purchaseUnit,
+        purchase_conversion_factor: conversionFactor,
+        minimum_stock_level: minimumStock,
+        current_quantity: quantity,
+        unit_cost: unitCost,
+        location_id: locationId,
+      }, 'PATCH', 'Inventory item updated.');
+      if (result) {
+        setEditingItem(null);
+        setEditForm(null);
+      }
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -520,6 +626,98 @@ export default function InventoryManagement() {
               </span>
             </div>
 
+            {editingItem && editForm && (
+              <form onSubmit={saveItemEdit} className="mb-5 space-y-4 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
+                <div>
+                  <h3 className="font-black uppercase tracking-wide">Edit inventory item · {editingItem.item_name}</h3>
+                  <p className="mt-1 text-xs text-zinc-600">Changing quantity or unit cost records an inventory adjustment and the related valuation entry.</p>
+                  {editingItemHasStock && (
+                    <p className="mt-1 text-xs font-semibold text-amber-900">Department, stock unit, and location are locked while stock is on hand. Use Transfers to move stock.</p>
+                  )}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  <Input label="Item name" value={editForm.item_name} onChange={(value) => setEditForm((current) => ({ ...current, item_name: value }))} required />
+                  <Input label="Category" value={editForm.category} onChange={(value) => setEditForm((current) => ({ ...current, category: value }))} required />
+                  <Select
+                    label="Department"
+                    value={editForm.station}
+                    disabled={editingItemHasStock}
+                    onChange={(value) => {
+                      const units = inventoryUnitsForStation(value);
+                      setEditForm((current) => {
+                        const unit = units.includes(current.unit) ? current.unit : units[0];
+                        const purchaseUnit = units.includes(current.purchase_unit) ? current.purchase_unit : unit;
+                        const factor = defaultPurchaseConversionFactor(unit, purchaseUnit);
+                        return {
+                          ...current,
+                          station: value,
+                          unit,
+                          purchase_unit: purchaseUnit,
+                          purchase_conversion_factor: String(factor || 1),
+                        };
+                      });
+                    }}
+                    options={['KITCHEN', 'BAR', 'BARISTA'].map((value) => ({ value, label: value === 'KITCHEN' ? 'Food / Kitchen' : value }))}
+                    required
+                  />
+                  <Select
+                    label="Stock unit"
+                    value={editForm.unit}
+                    disabled={editingItemHasStock}
+                    onChange={(value) => setEditForm((current) => {
+                      const factor = defaultPurchaseConversionFactor(value, current.purchase_unit);
+                      return {
+                        ...current,
+                        unit: value,
+                        purchase_unit: factor === '' ? value : current.purchase_unit,
+                        purchase_conversion_factor: factor === '' ? '1' : String(factor),
+                      };
+                    })}
+                    options={inventoryUnitsForStation(editForm.station)}
+                    required
+                  />
+                  <Select
+                    label="Purchase unit"
+                    value={editForm.purchase_unit}
+                    onChange={(value) => setEditForm((current) => ({
+                      ...current,
+                      purchase_unit: value,
+                      purchase_conversion_factor: String(defaultPurchaseConversionFactor(current.unit, value)),
+                    }))}
+                    options={inventoryUnitsForStation(editForm.station)}
+                    required
+                  />
+                  <Input
+                    label={`Stock units per ${editForm.purchase_unit}`}
+                    type="number"
+                    min="0.000001"
+                    value={editForm.purchase_conversion_factor}
+                    onChange={(value) => setEditForm((current) => ({ ...current, purchase_conversion_factor: value }))}
+                    required
+                  />
+                  <Input label="Minimum stock level" type="number" min="0" step="0.001" value={editForm.minimum_stock_level} onChange={(value) => setEditForm((current) => ({ ...current, minimum_stock_level: value }))} required />
+                  <Input label={`Current quantity (${editForm.unit})`} type="number" min="0" step="0.001" value={editForm.current_quantity} onChange={(value) => setEditForm((current) => ({ ...current, current_quantity: value }))} required />
+                  <Input label={`Unit cost per ${editForm.unit} (UGX)`} type="number" min="0" step="0.01" value={editForm.unit_cost} onChange={(value) => setEditForm((current) => ({ ...current, unit_cost: value }))} required />
+                  <Select
+                    label="Storage location"
+                    value={editForm.location_id}
+                    disabled={editingItemHasStock}
+                    onChange={(value) => setEditForm((current) => ({ ...current, location_id: value }))}
+                    options={locations.map((location) => ({ value: String(location.id), label: location.name }))}
+                    required
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="submit" disabled={editSaving} className="rounded-lg bg-zinc-900 px-4 py-2.5 text-xs font-black uppercase tracking-widest text-white disabled:opacity-50">
+                    {editSaving ? 'Saving…' : 'Save item changes'}
+                  </button>
+                  <button type="button" disabled={editSaving} onClick={() => { setEditingItem(null); setEditForm(null); }} className="rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-xs font-bold uppercase tracking-widest text-zinc-700 disabled:opacity-50">
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="overflow-x-auto">
               <table className="min-w-full text-left text-xs">
                 <thead className="bg-zinc-100 text-zinc-700">
@@ -529,16 +727,17 @@ export default function InventoryManagement() {
                     <th className="px-3 py-2 font-black uppercase tracking-wide">Unit</th>
                     <th className="px-3 py-2 font-black uppercase tracking-wide">Value</th>
                     <th className="px-3 py-2 font-black uppercase tracking-wide">Status</th>
+                    <th className="px-3 py-2 font-black uppercase tracking-wide">Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-zinc-500">Loading inventory…</td>
+                      <td colSpan={6} className="px-3 py-6 text-center text-zinc-500">Loading inventory…</td>
                     </tr>
                   ) : visibleItems.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-zinc-500">No inventory items found.</td>
+                      <td colSpan={6} className="px-3 py-6 text-center text-zinc-500">No inventory items found.</td>
                     </tr>
                   ) : (
                     paginatedItems.map((item) => (
@@ -559,6 +758,17 @@ export default function InventoryManagement() {
                           }`}>
                             {item.stock_status || 'IN STOCK'}
                           </span>
+                        </td>
+                        <td className="px-3 py-3">
+                          <button
+                            type="button"
+                            onClick={() => startEditingItem(item)}
+                            aria-label={`Edit inventory item ${item.item_name}`}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-bold text-amber-900 hover:bg-amber-100"
+                          >
+                            <Pencil size={14} />
+                            <span>Edit</span>
+                          </button>
                         </td>
                       </tr>
                     ))
@@ -789,15 +999,16 @@ function Input({ label, value, onChange, type = 'text', min, max, step, required
   );
 }
 
-function Select({ label, value, onChange, options = [], required = false }) {
+function Select({ label, value, onChange, options = [], required = false, disabled = false }) {
   return (
     <label className="block">
       <span className="mb-1 block text-[9px] font-black uppercase tracking-[0.18em] text-zinc-500">{label}</span>
       <select
         value={value}
         required={required}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
-        className="w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-zinc-500"
+        className="w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-zinc-500 disabled:cursor-not-allowed disabled:opacity-60"
       >
         {options.map((option) => {
           const optionValue = typeof option === 'string' ? option : option.value;
