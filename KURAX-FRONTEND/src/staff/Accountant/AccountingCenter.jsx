@@ -40,11 +40,7 @@ const VIEWS = [
 ];
 
 const EMPTY_JOURNAL_FILTERS = {
-  account: "",
-  transactionId: "",
-  submittedFrom: "",
-  submittedTo: "",
-  details: "",
+  accountCode: "",
 };
 
 function getBusinessDate() {
@@ -295,6 +291,9 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
   const [search, setSearch] = useState("");
   const [journalFilterInput, setJournalFilterInput] = useState(EMPTY_JOURNAL_FILTERS);
   const [journalFilters, setJournalFilters] = useState(EMPTY_JOURNAL_FILTERS);
+  const [journalAccounts, setJournalAccounts] = useState([]);
+  const [journalAccountsLoading, setJournalAccountsLoading] = useState(false);
+  const [journalAccountsError, setJournalAccountsError] = useState("");
   const [entryType, setEntryType] = useState("all");
   const [periodForm, setPeriodForm] = useState({
     period_name: activeBusinessDate.slice(0, 7),
@@ -354,6 +353,27 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
     return () => clearTimeout(timeout);
   }, [searchInput]);
 
+  useEffect(() => {
+    if (view !== "journals") return undefined;
+    let active = true;
+    setJournalAccountsLoading(true);
+    setJournalAccountsError("");
+    requestJSON(`${API_URL}/api/accountant/accounting/chart-of-accounts?includeInactive=true`)
+      .then((result) => {
+        if (!Array.isArray(result.accounts)) throw new Error("The chart of accounts response was invalid.");
+        if (active) setJournalAccounts(result.accounts);
+      })
+      .catch((loadError) => {
+        if (active) setJournalAccountsError(loadError.message || "Unable to load chart of accounts.");
+      })
+      .finally(() => {
+        if (active) setJournalAccountsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [view]);
+
   const loadView = useCallback(async (targetView = view) => {
     if (["statements", "expenses", "cashbook", "transfers"].includes(targetView)) return;
     setLoading(true);
@@ -364,14 +384,10 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
     if (["journals", "ledger", "audit"].includes(targetView)) {
       query.set("page", String(page));
       query.set("limit", String(pageSize));
-      const textSearch = targetView === "journals" ? journalFilters.details : search;
-      if (textSearch) query.set("search", textSearch);
+      if (search) query.set("search", search);
     }
     if (targetView === "journals") {
-      if (journalFilters.account) query.set("account", journalFilters.account);
-      if (journalFilters.transactionId) query.set("transactionId", journalFilters.transactionId);
-      if (journalFilters.submittedFrom) query.set("submittedFrom", journalFilters.submittedFrom);
-      if (journalFilters.submittedTo) query.set("submittedTo", journalFilters.submittedTo);
+      if (journalFilters.accountCode) query.set("accountCode", journalFilters.accountCode);
     }
     if (["journals", "ledger"].includes(targetView) && entryType !== "all") {
       query.set("entryType", entryType);
@@ -425,19 +441,8 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
 
   const applyJournalFilters = (event) => {
     event.preventDefault();
-    if (journalFilterInput.submittedFrom && journalFilterInput.submittedTo
-        && journalFilterInput.submittedFrom > journalFilterInput.submittedTo) {
-      setError("Submitted date start must be on or before submitted date end.");
-      return;
-    }
     setError("");
-    setJournalFilters({
-      account: journalFilterInput.account.trim(),
-      transactionId: journalFilterInput.transactionId.trim(),
-      submittedFrom: journalFilterInput.submittedFrom,
-      submittedTo: journalFilterInput.submittedTo,
-      details: journalFilterInput.details.trim(),
-    });
+    setJournalFilters({ accountCode: journalFilterInput.accountCode });
     setPage(1);
   };
 
@@ -461,14 +466,8 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
       });
       if (timeRange?.start) query.set("startTime", timeRange.start);
       if (timeRange?.end) query.set("endTime", timeRange.end);
-      const textSearch = view === "journals" ? journalFilters.details : search;
-      if (textSearch) query.set("search", textSearch);
-      if (view === "journals") {
-        if (journalFilters.account) query.set("account", journalFilters.account);
-        if (journalFilters.transactionId) query.set("transactionId", journalFilters.transactionId);
-        if (journalFilters.submittedFrom) query.set("submittedFrom", journalFilters.submittedFrom);
-        if (journalFilters.submittedTo) query.set("submittedTo", journalFilters.submittedTo);
-      }
+      if (search) query.set("search", search);
+      if (view === "journals" && journalFilters.accountCode) query.set("accountCode", journalFilters.accountCode);
       if (["journals", "ledger"].includes(view) && entryType !== "all") query.set("entryType", entryType);
       const result = await requestJSON(`${API_URL}/api/accountant/accounting/${endpoint}?${query}`);
       allEntries.push(...(result.entries || []));
@@ -652,54 +651,19 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
             <form onSubmit={applyJournalFilters} className="grid grid-cols-1 gap-3 border-b border-gray-200 pb-4 sm:grid-cols-2 xl:grid-cols-3">
               <label className="text-[10px] font-bold uppercase text-gray-500">
                 GL Account Name or Code
-                <input
-                  type="search"
-                  value={journalFilterInput.account}
-                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, account: event.target.value }))}
-                  placeholder="Account name or code"
-                  maxLength={200}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
-                />
-              </label>
-              <label className="text-[10px] font-bold uppercase text-gray-500">
-                Transaction ID
-                <input
-                  type="search"
-                  value={journalFilterInput.transactionId}
-                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, transactionId: event.target.value }))}
-                  placeholder="Journal reference or transaction ID"
-                  maxLength={200}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
-                />
-              </label>
-              <label className="text-[10px] font-bold uppercase text-gray-500">
-                Submitted on Date From
-                <input
-                  type="date"
-                  value={journalFilterInput.submittedFrom}
-                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, submittedFrom: event.target.value }))}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
-                />
-              </label>
-              <label className="text-[10px] font-bold uppercase text-gray-500">
-                Submitted on Date To
-                <input
-                  type="date"
-                  value={journalFilterInput.submittedTo}
-                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, submittedTo: event.target.value }))}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
-                />
-              </label>
-              <label className="text-[10px] font-bold uppercase text-gray-500">
-                Description / Source / Posted By
-                <input
-                  type="search"
-                  value={journalFilterInput.details}
-                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, details: event.target.value }))}
-                  placeholder="Optional keywords"
-                  maxLength={200}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900"
-                />
+                <select
+                  value={journalFilterInput.accountCode}
+                  onChange={(event) => setJournalFilterInput((current) => ({ ...current, accountCode: event.target.value }))}
+                  disabled={journalAccountsLoading}
+                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-normal normal-case text-gray-900 disabled:bg-gray-100"
+                >
+                  <option value="">{journalAccountsLoading ? "Loading accounts..." : "All accounts"}</option>
+                  {journalAccounts.map((account) => (
+                    <option key={account.code} value={account.code}>
+                      {account.code} — {account.name}{account.is_active ? "" : " (Inactive)"}
+                    </option>
+                  ))}
+                </select>
               </label>
               <div className="flex items-end gap-2">
                 <button type="submit" className="inline-flex items-center gap-2 rounded-md bg-yellow-500 px-4 py-2 text-sm font-bold text-black hover:bg-yellow-600">
@@ -715,9 +679,14 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
                   }}
                   className="rounded-md border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
                 >
-                  Clear
+                  Clear account
                 </button>
               </div>
+              {journalAccountsError && (
+                <p role="alert" className="text-sm text-red-700 sm:col-span-2 xl:col-span-3">
+                  Unable to load account choices: {journalAccountsError}
+                </p>
+              )}
             </form>
           )}
 

@@ -648,9 +648,9 @@ export async function getAccountByCode(code) {
   return result.rows[0] || null;
 }
 
-export async function listAccounts() {
+export async function listAccounts({ includeInactive = false } = {}) {
   const result = await pool.query(
-    `SELECT * FROM public.chart_of_accounts WHERE is_active = true ORDER BY code ASC`
+    `SELECT * FROM public.chart_of_accounts ${includeInactive ? '' : 'WHERE is_active = true'} ORDER BY code ASC`
   );
   return result.rows;
 }
@@ -2030,7 +2030,7 @@ export async function getCashFlowStatement(startDate, endDate, startTime = null,
   };
 }
 
-export async function getJournalEntries({ startDate, endDate, startTime, endTime, submittedFrom, submittedTo, accountSearch, transactionId, limit, offset = 0, search, entryType = 'all', sortBy = 'entry_date', sortOrder = 'desc' } = {}) {
+export async function getJournalEntries({ startDate, endDate, startTime, endTime, accountCode, limit, offset = 0, search, entryType = 'all', sortBy = 'entry_date', sortOrder = 'desc' } = {}) {
   const entryTypeSql = accountingEntryTypeSql();
   let query = `SELECT je.*,
                       ${entryTypeSql} AS entry_type,
@@ -2050,33 +2050,13 @@ export async function getJournalEntries({ startDate, endDate, startTime, endTime
     params.push(startDate, endDate, startTime || null, endTime || null);
   }
 
-  if (submittedFrom || submittedTo) {
-    params.push(submittedFrom || null, submittedTo || null);
-    const fromParameter = params.length - 1;
-    const toParameter = params.length;
-    query += ` AND ($${fromParameter}::date IS NULL OR (je.posted_at AT TIME ZONE 'Africa/Kampala')::date >= $${fromParameter}::date)
-               AND ($${toParameter}::date IS NULL OR (je.posted_at AT TIME ZONE 'Africa/Kampala')::date <= $${toParameter}::date)`;
-  }
-
-  if (accountSearch) {
-    params.push(toSearchPattern(accountSearch));
+  if (accountCode) {
+    params.push(accountCode);
     query += ` AND EXISTS (
       SELECT 1
       FROM public.general_ledger search_gl
       WHERE search_gl.journal_entry_id = je.id
-        AND (
-          search_gl.account_code ILIKE $${params.length} ESCAPE '!'
-          OR search_gl.account_name ILIKE $${params.length} ESCAPE '!'
-        )
-    )`;
-  }
-
-  if (transactionId) {
-    params.push(toSearchPattern(transactionId));
-    query += ` AND (
-      je.id::text ILIKE $${params.length} ESCAPE '!'
-      OR je.reference ILIKE $${params.length} ESCAPE '!'
-      OR je.source_transaction ILIKE $${params.length} ESCAPE '!'
+        AND search_gl.account_code = $${params.length}
     )`;
   }
 
