@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FileSpreadsheet, FileText, LogOut, RefreshCw, X } from 'lucide-react';
+import { FileText, LogOut, RefreshCw, X } from 'lucide-react';
 import API_URL from '../../config/api';
 import { useData } from '../../customer/components/context/DataContext';
 import { downloadReportPdf } from '../reportExport';
@@ -9,10 +9,6 @@ const STATION_LABELS = { kitchen: 'Kitchen', bar: 'Bar', barista: 'Barista' };
 
 function kampalaDate(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(date);
-}
-
-function csvCell(value) {
-  return `"${String(value ?? '').replaceAll('"', '""')}"`;
 }
 
 function formatMoney(value) {
@@ -121,43 +117,22 @@ export default function ProductionPanel({ station, user, onClose }) {
     }
   }
 
-  function downloadCsv() {
-    const headers = ['Order', 'Table', 'Station', 'Item', 'Claimed by', 'Unit price', 'Claimed value', 'Voided total', 'Notes', 'Quantity', 'Completed quantity', 'Status', 'Claimed at', 'Started at', 'Completed at'];
-    const rows = ownHistory.map(item => [
-      item.order_id, item.table_name, item.station, item.item_name, item.claimed_by || item.staff_name || 'Unclaimed',
-      item.item_price, item.item_price == null ? '' : Number(item.item_price) * Number(item.quantity || 0),
-      item.status === 'Voided' && item.item_price != null ? Number(item.item_price) * Number(item.quantity || 0) : '',
-      item.item_notes, item.quantity, item.completed_quantity, item.status, item.claimed_at, item.started_at, item.completed_at,
-    ]);
-    const totals = [
-      'TOTALS', '', '', '', '', '',
-      history.totals?.production_value || 0,
-      history.totals?.voided_total || 0,
-      '', '', '', '', '', '', '',
-    ];
-    const content = [headers, ...rows, totals].map(row => row.map(csvCell).join(',')).join('\r\n');
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
-    link.download = `${station}-production-${getProductionReportPeriodDates(period, from, to, businessDate).join('-to-')}.csv`;
-    link.click();
-    URL.revokeObjectURL(link.href);
-  }
-
   function downloadPdf() {
     const [startDate, endDate] = getProductionReportPeriodDates(period, from, to, businessDate);
-    const formatDateTime = value => value ? new Date(value).toLocaleString() : '-';
+    const formatDateTime = value => {
+      if (!value) return '-';
+      const date = new Date(value);
+      return Number.isNaN(date.getTime())
+        ? '-'
+        : date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+    };
     const columns = [
       'Order / table',
       'Item / notes',
       'Claimed by',
-      'Unit price',
-      'Production value',
-      'Voided total',
-      'Qty',
-      'Completed',
-      'Status',
-      'Claimed at',
-      'Started / completed',
+      'Qty / status',
+      'Values',
+      'Timeline',
     ];
     const rows = ownHistory.map(item => {
       const quantity = Number(item.quantity || 0);
@@ -166,17 +141,12 @@ export default function ProductionPanel({ station, user, onClose }) {
         ? formatMoney(Number(item.item_price) * quantity)
         : '-';
       return [
-        `#${item.order_id} · ${item.table_name || '-'}`,
+        [`Order #${item.order_id}`, item.table_name || '-'].join('\n'),
         [item.item_name, item.item_notes].filter(Boolean).join('\n'),
         item.claimed_by || item.staff_name || 'Unclaimed',
-        item.item_price == null ? 'Not recorded' : formatMoney(item.item_price),
-        lineValue,
-        voidedValue,
-        quantity,
-        Number(item.completed_quantity || 0),
-        item.status,
-        formatDateTime(item.claimed_at),
-        `Started: ${formatDateTime(item.started_at)}\nCompleted: ${formatDateTime(item.completed_at)}`,
+        `Claimed: ${quantity}\nCompleted: ${Number(item.completed_quantity || 0)}\n${item.status}`,
+        `Unit: ${item.item_price == null ? 'Not recorded' : formatMoney(item.item_price)}\nProduction: ${lineValue}\nVoided: ${voidedValue}`,
+        `Claimed: ${formatDateTime(item.claimed_at)}\nStarted: ${formatDateTime(item.started_at)}\nCompleted: ${formatDateTime(item.completed_at)}`,
       ];
     });
 
@@ -188,12 +158,25 @@ export default function ProductionPanel({ station, user, onClose }) {
       periodText: `Period: ${startDate} to ${endDate} · Staff: ${user?.name || 'Staff'}`,
       companyName: 'Kurax Food Lounge & Bistro',
       footerLabel: 'Production History',
-      orientation: 'landscape',
-      sections: [{
-        title: `Production value: ${formatMoney(history.totals?.production_value)} · Voided total: ${formatMoney(history.totals?.voided_total)}`,
-        columns,
-        rows,
-      }],
+      format: 'a5',
+      margin: 24,
+      sections: [
+        {
+          title: 'Production totals',
+          columns: ['Metric', 'Value'],
+          rows: [
+            ['Production value', formatMoney(history.totals?.production_value)],
+            ['Voided total', formatMoney(history.totals?.voided_total)],
+          ],
+          styles: { fontSize: 10 },
+        },
+        {
+          title: 'Work history',
+          columns,
+          rows,
+          styles: { fontSize: 8, cellPadding: 3 },
+        },
+      ],
     });
   }
 
@@ -248,8 +231,7 @@ export default function ProductionPanel({ station, user, onClose }) {
               <label className="grid gap-1 text-xs font-bold">Period<select value={period} onChange={event => setPeriod(event.target.value)} className="rounded-lg border px-3 py-2 text-sm"><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">This week</option><option value="month">This month</option><option value="custom">Custom range</option></select></label>
               {period === 'custom' && <><label className="grid gap-1 text-xs font-bold">From<input type="date" value={from} onChange={event => setFrom(event.target.value)} className="rounded-lg border px-3 py-2 text-sm" /></label><label className="grid gap-1 text-xs font-bold">To<input type="date" value={to} onChange={event => setTo(event.target.value)} className="rounded-lg border px-3 py-2 text-sm" /></label></>}
               <button onClick={() => { loadHistory().catch(err => setError(err.message)); }} className="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-bold text-white">Apply</button>
-              <button onClick={downloadPdf} disabled={!ownHistory.length} className="rounded-lg border px-3 py-2 text-sm font-bold disabled:opacity-50"><FileText size={15} className="mr-1 inline" />PDF</button>
-              <button onClick={downloadCsv} disabled={!ownHistory.length} className="rounded-lg border px-3 py-2 text-sm font-bold disabled:opacity-50"><FileSpreadsheet size={15} className="mr-1 inline" />CSV</button>
+              <button onClick={downloadPdf} disabled={!ownHistory.length} className="rounded-lg border px-3 py-2 text-sm font-bold disabled:opacity-50"><FileText size={15} className="mr-1 inline" />Download PDF</button>
             </div>
             <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-10">
               <p className="rounded-lg bg-zinc-50 p-3 text-xs">Orders handled <b className="block text-lg">{history.totals?.orders_handled || 0}</b></p>

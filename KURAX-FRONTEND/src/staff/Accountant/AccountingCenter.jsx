@@ -565,11 +565,6 @@ export default function AccountingCenter({ initialDateRange, timeRange, onDateRa
 
   return (
     <div className="space-y-5">
-      <header>
-        <p className="text-[10px] font-black uppercase tracking-widest text-yellow-600">Accountant Workspace</p>
-        <h2 className="mt-1 text-2xl font-black text-gray-900">Accounting Centre</h2>
-      </header>
-
       <nav aria-label="Accounting views" className="flex gap-2 overflow-x-auto border-b border-gray-200 pb-2">
         {VIEWS.map((item) => {
           const Icon = item.icon;
