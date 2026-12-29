@@ -7,6 +7,8 @@ import {
   aggregateIncomeStatementRevenue,
   buildAccountTransactionJournalLines,
   buildAccountTransferJournalLines,
+  buildInventoryValueAdjustmentJournalLines,
+  buildOpeningInventoryCorrectionJournalLines,
   buildSalesRevenueBreakdown,
   calculateIncomeStatementTotals,
   calculateCashFlowTotals,
@@ -44,6 +46,31 @@ test('accounting entry groups distinguish COGS journals, sales journals, and oth
   assert.match(entryTypeSql, /account_code = '5010'/);
   assert.match(entryTypeSql, /sales_account\.category = 'Revenue'/);
   assert.match(entryTypeSql, /ELSE 'other'/);
+});
+
+test('inventory value adjustments post to inventory and COGS in the direction matching the stock change', () => {
+  assert.deepEqual(buildInventoryValueAdjustmentJournalLines(100), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 100, credit: 0 },
+    { accountCode: '5010', accountName: 'Cost of Goods Sold', debit: 0, credit: 100 },
+  ]);
+  assert.deepEqual(buildInventoryValueAdjustmentJournalLines(-50), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 0, credit: 50 },
+    { accountCode: '5010', accountName: 'Cost of Goods Sold', debit: 50, credit: 0 },
+  ]);
+  assert.deepEqual(buildInventoryValueAdjustmentJournalLines(0.004), []);
+});
+
+test('opening inventory corrections post to inventory and the original equity account', () => {
+  const equityAccount = { code: '3001', name: "Owner's Capital" };
+
+  assert.deepEqual(buildOpeningInventoryCorrectionJournalLines(900000, equityAccount), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 900000, credit: 0 },
+    { accountCode: '3001', accountName: "Owner's Capital", debit: 0, credit: 900000 },
+  ]);
+  assert.deepEqual(buildOpeningInventoryCorrectionJournalLines(-100000, equityAccount), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 0, credit: 100000 },
+    { accountCode: '3001', accountName: "Owner's Capital", debit: 100000, credit: 0 },
+  ]);
 });
 
 test('audit trail date filters use the journal business date and local business dates', async (t) => {
@@ -119,6 +146,22 @@ test('income statement reconciles gross sales, discounts, voids, inventory COGS,
   assert.equal(report.netProfitMargin, (65 / 130) * 100);
 });
 
+test('inventory revaluation changes profit once through COGS without changing operating expenses', () => {
+  const report = calculateIncomeStatementTotals({
+    salesByCode: { '4001': { gross: 1000, net: 1000 } },
+    inventoryOpening: 200,
+    inventoryPurchases: 200,
+    inventoryClosing: 300,
+    cogsLedgerAmount: 100,
+    operatingExpenses: 50,
+  });
+
+  assert.equal(report.costOfGoodsSold, 100);
+  assert.equal(report.totalOperatingExpenses, 50);
+  assert.equal(report.netProfit, 850);
+  assert.equal(report.profitCalculationStatus, 'CALCULATED');
+});
+
 test('income statement requires inventory cost evidence before reporting profit', () => {
   const report = calculateIncomeStatementTotals({
     salesByCode: { '4001': { gross: 100, net: 100 } },
@@ -147,6 +190,23 @@ test('opening inventory posted during the reporting period is included as openin
   assert.equal(report.costOfGoodsSold, 150);
   assert.equal(report.grossProfit, 850);
   assert.equal(report.netProfit, 850);
+});
+
+test('corrected opening inventory value does not appear as negative COGS or profit', () => {
+  const report = calculateIncomeStatementTotals({
+    salesByCode: {},
+    inventoryOpening: 0,
+    openingInventoryAdditions: 6000000,
+    inventoryPurchases: 0,
+    inventoryClosing: 6000000,
+    cogsLedgerAmount: 0,
+    operatingExpenses: 0,
+  });
+
+  assert.equal(report.costOfGoodsSold, 0);
+  assert.equal(report.grossProfit, 0);
+  assert.equal(report.netProfit, 0);
+  assert.equal(report.profitCalculationStatus, 'CALCULATED');
 });
 
 test('income statement reconciles departmental sales and posted inventory roll-forward', async (t) => {
@@ -207,6 +267,9 @@ test('income statement reconciles departmental sales and posted inventory roll-f
   assert.equal(report.profitCalculationStatus, 'REVIEW_REQUIRED');
   assert.match(queries.find((sql) => sql.includes('AS opening_inventory')), /je\.status IN \('Posted', 'Reversed'\)/);
   assert.match(queries.find((sql) => sql.includes('AS opening_inventory')), /gl\.source_transaction LIKE 'OPENING-INVENTORY:%'/);
+  assert.match(queries.find((sql) => sql.includes('AS opening_inventory')), /OPENING-INVENTORY-CORRECTION:%/);
+  assert.match(queries.find((sql) => sql.includes('FROM public.chart_of_accounts coa')), /opening_inventory_lines/);
+  assert.match(queries.find((sql) => sql.includes('FROM public.chart_of_accounts coa')), /Accountant inventory edit/);
   assert.match(queries.find((sql) => sql.includes('original.source_transaction')), /entry\.reversal_of/);
   assert.equal(queries.some((sql) => /FROM public\.shisha_(orders|void_requests)/i.test(sql)), false);
   assert.equal(report.revenue.some(({ account_code, account_name }) => (

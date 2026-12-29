@@ -1,7 +1,13 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import pool from '../db.js';
-import { createJournalEntry, listAccounts, reverseJournalEntry } from '../helpers/accounting.js';
+import {
+  buildOpeningInventoryCorrectionJournalLines,
+  buildInventoryValueAdjustmentJournalLines,
+  createJournalEntry,
+  listAccounts,
+  reverseJournalEntry,
+} from '../helpers/accounting.js';
 import { shishaInventoryFilterSql } from '../helpers/inventoryFilters.js';
 import { excludeReversedPurchaseActivity } from '../helpers/inventoryActivity.js';
 import { itemAssignedToStation } from '../helpers/inventoryStations.js';
@@ -269,7 +275,6 @@ async function postInventoryValueAdjustment(client, { amount, reference, descrip
   const value = Number(Math.abs(amount).toFixed(2));
   if (value === 0) return;
 
-  const inventoryDebit = amount > 0;
   await createJournalEntry({
     entryDate: businessDate,
     description,
@@ -277,11 +282,132 @@ async function postInventoryValueAdjustment(client, { amount, reference, descrip
     postedBy: actor,
     reference,
     queryable: client,
-    lines: [
-      { accountCode: '1201', accountName: 'Inventory', debit: inventoryDebit ? value : 0, credit: inventoryDebit ? 0 : value },
-      { accountCode: '5009', accountName: 'Other Operating Expenses', debit: inventoryDebit ? 0 : value, credit: inventoryDebit ? value : 0 },
-    ],
+    lines: buildInventoryValueAdjustmentJournalLines(amount),
   });
+}
+
+async function findOpeningInventoryCorrectionContext(client, itemId) {
+  const result = await client.query(
+    `SELECT batch.id AS batch_id, batch.equity_account_code,
+            equity.name AS equity_account_name
+     FROM public.opening_inventory_lines line
+     JOIN public.opening_inventory_batches batch
+       ON batch.id = line.batch_id AND batch.status = 'Posted'
+     JOIN public.chart_of_accounts equity
+       ON equity.code = batch.equity_account_code
+       AND equity.category = 'Equity' AND equity.is_active = true
+       AND equity.is_postable = true
+     WHERE line.item_id = $1 AND line.posted_at IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM public.inventory_transactions activity
+         WHERE activity.item_id = line.item_id
+           AND activity.transaction_type <> 'OPENING_STOCK'
+           AND COALESCE(activity.notes, '') <> 'Accountant inventory edit'
+       )
+     ORDER BY batch.posted_at, batch.id
+     LIMIT 1
+     FOR SHARE OF batch, equity`,
+    [itemId]
+  );
+  return result.rows[0] || null;
+}
+
+async function postOpeningInventoryValueCorrection(client, {
+  amount,
+  reference,
+  description,
+  actor,
+  businessDate,
+  itemId,
+  openingContext,
+}) {
+  const equityAccount = {
+    code: openingContext.equity_account_code,
+    name: openingContext.equity_account_name,
+  };
+  await createJournalEntry({
+    entryDate: businessDate,
+    description,
+    sourceTransaction: `OPENING-INVENTORY-CORRECTION:${openingContext.batch_id}:${itemId}:${reference}`,
+    postedBy: actor,
+    reference,
+    queryable: client,
+    lines: buildOpeningInventoryCorrectionJournalLines(amount, equityAccount),
+  });
+}
+
+async function reclassifyLegacyOpeningInventoryEdits(client, {
+  itemId,
+  openingContext,
+  actor,
+  businessDate,
+}) {
+  const referencePrefix = `OPENING-INVENTORY-CORRECTION:${openingContext.batch_id}:${itemId}:RECLASS:`;
+  const legacyEntries = await client.query(
+    `SELECT journal.id, journal.reference,
+            SUM(CASE WHEN ledger.account_code IN ('5009', '5010')
+              THEN ledger.debit - ledger.credit ELSE 0 END) AS expense_change,
+            SUM(CASE WHEN ledger.account_code = '1201'
+              THEN ledger.debit - ledger.credit ELSE 0 END) AS inventory_change,
+            MIN(CASE WHEN ledger.account_code IN ('5009', '5010')
+              THEN ledger.account_code END) AS expense_account_code,
+            MIN(CASE WHEN ledger.account_code IN ('5009', '5010')
+              THEN ledger.account_name END) AS expense_account_name
+     FROM public.journal_entries journal
+     JOIN public.general_ledger ledger ON ledger.journal_entry_id = journal.id
+     WHERE journal.status = 'Posted'
+       AND journal.source_transaction LIKE $1
+       AND EXISTS (
+         SELECT 1 FROM public.general_ledger inventory_line
+         WHERE inventory_line.journal_entry_id = journal.id
+           AND inventory_line.account_code = '1201'
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM public.journal_entries correction
+         WHERE correction.source_transaction = $2 || journal.id::text
+       )
+     GROUP BY journal.id, journal.reference
+     HAVING ABS(SUM(CASE WHEN ledger.account_code IN ('5009', '5010')
+                THEN ledger.debit - ledger.credit ELSE 0 END)
+              + SUM(CASE WHEN ledger.account_code = '1201'
+                THEN ledger.debit - ledger.credit ELSE 0 END)) < 0.01
+        AND ABS(SUM(CASE WHEN ledger.account_code IN ('5009', '5010')
+                THEN ledger.debit - ledger.credit ELSE 0 END)) > 0.005`,
+    [`INV-EDIT-${itemId}-%`, referencePrefix]
+  );
+
+  for (const entry of legacyEntries.rows) {
+    const expenseChange = Number(entry.expense_change);
+    const amount = Math.abs(expenseChange);
+    const expenseDebit = expenseChange < 0;
+    const equityAccount = {
+      code: openingContext.equity_account_code,
+      name: openingContext.equity_account_name,
+    };
+    const reference = `${referencePrefix}${entry.id}`;
+    await createJournalEntry({
+      entryDate: businessDate,
+      description: `Reclassify opening inventory edit ${entry.reference}`,
+      sourceTransaction: reference,
+      postedBy: actor,
+      reference,
+      queryable: client,
+      lines: [
+        {
+          accountCode: entry.expense_account_code,
+          accountName: entry.expense_account_name,
+          debit: expenseDebit ? amount : 0,
+          credit: expenseDebit ? 0 : amount,
+        },
+        {
+          accountCode: equityAccount.code,
+          accountName: equityAccount.name,
+          debit: expenseDebit ? 0 : amount,
+          credit: expenseDebit ? amount : 0,
+        },
+      ],
+    });
+  }
 }
 
 function isActiveOrderItem(item = {}) {
@@ -1214,6 +1340,16 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
       return res.status(404).json({ error: 'Active inventory item not found.' });
     }
 
+    const openingCorrectionContext = await findOpeningInventoryCorrectionContext(client, itemId);
+    if (openingCorrectionContext) {
+      await reclassifyLegacyOpeningInventoryEdits(client, {
+        itemId,
+        openingContext: openingCorrectionContext,
+        actor: req.inventoryActor.name,
+        businessDate: req.businessDate,
+      });
+    }
+
     const reference = `INV-EDIT-${itemId}-${Date.now()}`;
     const result = await client.query(
       `UPDATE public.inventory_items
@@ -1244,13 +1380,25 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
     const newValue = Number((Number(updated.current_quantity) * Number(updated.unit_cost)).toFixed(2));
     const valueChange = Number((newValue - oldValue).toFixed(2));
 
-    await postInventoryValueAdjustment(client, {
-      amount: valueChange,
-      reference,
-      description: `Inventory value adjustment for ${updated.item_name}`,
-      actor: req.inventoryActor.name,
-      businessDate: req.businessDate,
-    });
+    if (openingCorrectionContext && valueChange !== 0) {
+      await postOpeningInventoryValueCorrection(client, {
+        amount: valueChange,
+        reference,
+        description: `Opening inventory value correction for ${updated.item_name}`,
+        actor: req.inventoryActor.name,
+        businessDate: req.businessDate,
+        itemId,
+        openingContext: openingCorrectionContext,
+      });
+    } else {
+      await postInventoryValueAdjustment(client, {
+        amount: valueChange,
+        reference,
+        description: `Inventory value adjustment for ${updated.item_name}`,
+        actor: req.inventoryActor.name,
+        businessDate: req.businessDate,
+      });
+    }
 
     const quantityChange = Number((Number(updated.current_quantity) - Number(existing.current_quantity)).toFixed(3));
     if (quantityChange !== 0) {
@@ -1307,6 +1455,8 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
           station: updated.station,
         },
         value_change: valueChange,
+        opening_balance_correction: Boolean(openingCorrectionContext),
+        opening_equity_account_code: openingCorrectionContext?.equity_account_code || null,
         reference,
       })]
     );

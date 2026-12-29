@@ -509,6 +509,61 @@ export function buildAccountTransferJournalLines({ amount, sourceAccount, destin
   ];
 }
 
+export function buildInventoryValueAdjustmentJournalLines(amount) {
+  const adjustment = Number(amount);
+  if (!Number.isFinite(adjustment)) {
+    throw new Error('Inventory value adjustment must be a valid amount.');
+  }
+
+  const value = Number(Math.abs(adjustment).toFixed(2));
+  if (value === 0) return [];
+
+  const inventoryDebit = adjustment > 0;
+  return [
+    {
+      accountCode: '1201',
+      accountName: 'Inventory',
+      debit: inventoryDebit ? value : 0,
+      credit: inventoryDebit ? 0 : value,
+    },
+    {
+      accountCode: '5010',
+      accountName: 'Cost of Goods Sold',
+      debit: inventoryDebit ? 0 : value,
+      credit: inventoryDebit ? value : 0,
+    },
+  ];
+}
+
+export function buildOpeningInventoryCorrectionJournalLines(amount, equityAccount) {
+  const adjustment = Number(amount);
+  if (!Number.isFinite(adjustment)) {
+    throw new Error('Opening inventory correction must be a valid amount.');
+  }
+  if (!equityAccount?.code || !equityAccount?.name) {
+    throw new Error('An opening balance equity account is required.');
+  }
+
+  const value = Number(Math.abs(adjustment).toFixed(2));
+  if (value === 0) return [];
+
+  const inventoryDebit = adjustment > 0;
+  return [
+    {
+      accountCode: '1201',
+      accountName: 'Inventory',
+      debit: inventoryDebit ? value : 0,
+      credit: inventoryDebit ? 0 : value,
+    },
+    {
+      accountCode: String(equityAccount.code),
+      accountName: equityAccount.name,
+      debit: inventoryDebit ? 0 : value,
+      credit: inventoryDebit ? value : 0,
+    },
+  ];
+}
+
 export function getAccountTransactionOptions(accounts = []) {
   const postableAccounts = (Array.isArray(accounts) ? accounts : []).filter((account) =>
     account.is_active !== false && account.is_postable !== false);
@@ -1590,6 +1645,27 @@ function assertIncomeStatementRange(startDate, endDate, startTime, endTime) {
   }
 }
 
+function openingInventoryCorrectionSql(ledgerAlias) {
+  const sourceTransaction = `${ledgerAlias}.source_transaction`;
+  const itemId = `substring(${sourceTransaction} from '^INV-EDIT-([0-9]+)-')::integer`;
+  return `(
+    ${sourceTransaction} LIKE 'OPENING-INVENTORY-CORRECTION:%'
+    OR (
+      ${sourceTransaction} ~ '^INV-EDIT-[0-9]+-[0-9]+$'
+      AND EXISTS (
+        SELECT 1 FROM public.opening_inventory_lines opening_line
+        WHERE opening_line.item_id = ${itemId} AND opening_line.posted_at IS NOT NULL
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM public.inventory_transactions edit_activity
+        WHERE edit_activity.item_id = ${itemId}
+          AND edit_activity.transaction_type <> 'OPENING_STOCK'
+          AND COALESCE(edit_activity.notes, '') <> 'Accountant inventory edit'
+      )
+    )
+  )`;
+}
+
 export async function getIncomeStatement(startDate, endDate, startTime = null, endTime = null) {
   assertIncomeStatementRange(startDate, endDate, startTime, endTime);
   const recognizedItem = orderItemSalesRecognizedSql('item');
@@ -1612,6 +1688,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
               AND je.system_type = 'MAIN'
               AND je.status IN ('Posted', 'Reversed')
           )
+          AND NOT ${openingInventoryCorrectionSql('gl')}
           AND ($3::time IS NULL OR gl.business_time >= $3::time)
           AND ($4::time IS NULL OR gl.business_time <= $4::time)
        WHERE coa.category IN ('Revenue', 'Expense') AND coa.is_active = true
@@ -1723,7 +1800,10 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
          COALESCE(SUM(CASE WHEN gl.entry_date < $2::date
              OR (gl.entry_date = $2::date AND ($4::time IS NULL OR gl.business_time <= $4::time))
            THEN gl.debit - gl.credit ELSE 0 END), 0) AS closing_inventory,
-         COALESCE(SUM(CASE WHEN gl.source_transaction LIKE 'OPENING-INVENTORY:%'
+         COALESCE(SUM(CASE WHEN (
+             gl.source_transaction LIKE 'OPENING-INVENTORY:%'
+             OR ${openingInventoryCorrectionSql('gl')}
+           )
              AND (gl.entry_date > $1::date
                OR (gl.entry_date = $1::date AND ($3::time IS NULL OR gl.business_time >= $3::time)))
              AND (gl.entry_date < $2::date
