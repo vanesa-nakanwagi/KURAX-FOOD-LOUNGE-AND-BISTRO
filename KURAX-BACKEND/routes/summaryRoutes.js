@@ -103,6 +103,8 @@ router.get('/today', async (req, res) => {
       total_gross: financials.collectedSales,
       gross_sales: financials.grossSales,
       net_sales: financials.netSales,
+      net_sales_before_complimentary: financials.netSales + financials.complimentaryWaived,
+      net_sales_after_complimentary: financials.netSales,
       sales_receipts: financials.collectedSales,
       total_cash: financials.salesBreakdown.cash,
       total_card: financials.salesBreakdown.card,

@@ -194,7 +194,14 @@ function StatCard({ icon, label, value, color, note, trend, dateLabel }) {
 }
 
 // ─── SALES AND COLLECTIONS CARD ──────────────────────────────────────────────
-function GrossRevenueCard({ grossSales, netSales, salesReceipts, creditSettledToday, dateLabel }) {
+function GrossRevenueCard({
+  grossSales,
+  netSalesBeforeComplimentary,
+  netSalesAfterComplimentary,
+  salesReceipts,
+  creditSettledToday,
+  dateLabel,
+}) {
   return (
     <div className="group relative overflow-hidden rounded-2xl bg-white p-5 shadow-sm hover:shadow-md transition-all duration-300 border border-gray-200 hover:border-yellow-500/30">
       <div className="relative z-10">
@@ -218,7 +225,11 @@ function GrossRevenueCard({ grossSales, netSales, salesReceipts, creditSettledTo
           </div>
           <div className="flex items-center justify-between gap-2">
             <p className="text-[9px] text-zinc-500 font-bold">Net sales after discounts</p>
-            <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(netSales)}</p>
+            <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(netSalesBeforeComplimentary)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Net sales after complimentary waived</p>
+            <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(netSalesAfterComplimentary)}</p>
           </div>
           <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-2">
             <p className="text-[9px] text-zinc-500 font-bold">Receipts from new sales</p>
@@ -1550,7 +1561,12 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 />
                 <GrossRevenueCard
                   grossSales={Number(summaryForBusinessDate?.gross_sales) || 0}
-                  netSales={Number(summaryForBusinessDate?.net_sales) || 0}
+                  netSalesBeforeComplimentary={
+                    Number(summaryForBusinessDate?.net_sales_before_complimentary ?? summaryForBusinessDate?.net_sales) || 0
+                  }
+                  netSalesAfterComplimentary={
+                    Number(summaryForBusinessDate?.net_sales_after_complimentary ?? summaryForBusinessDate?.net_sales) || 0
+                  }
                   salesReceipts={displayedSalesReceipts}
                   creditSettledToday={creditSettledToday}
                   dateLabel={businessDateLabel}
