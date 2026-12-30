@@ -107,6 +107,17 @@ export function getOrderItemPaidAmount(item = {}) {
   return item._rowPaid === true ? getOrderItemPayableAmount(item) : 0;
 }
 
+export function getOrderItemOutstandingAmount(item = {}) {
+  if (Array.isArray(item.unitStates)) {
+    return item.unitStates.reduce((total, state, unitIndex) => {
+      if (state?.paid === true || state?.voidProcessed === true) return total;
+      const paid = Number(state?.paidAmount || 0);
+      return total + Math.max(0, getOrderItemUnitPayableAmount(item, unitIndex) - paid);
+    }, 0);
+  }
+  return Math.max(0, getOrderItemPayableAmount(item) - getOrderItemPaidAmount(item));
+}
+
 export function getOrderItemUnitCount(item = {}) {
   const quantity = Number(item.quantity || 1);
   return Number.isFinite(quantity) && quantity > 0 ? Math.max(1, Math.floor(quantity)) : 1;
@@ -136,7 +147,12 @@ export function expandOrderItemUnits(item = {}, metadata = {}) {
   const isPour = isMeasuredPour(item);
   const originalPerUnit = getOrderItemOriginalAmount(item) / count;
   const inheritedPaid = item._rowPaid === true || Boolean(item.paid_at);
-  const inheritedCreditRequested = item.creditRequested === true;
+  const inheritedPaidAmount = Array.isArray(item.unitStates) ? 0 : getOrderItemPaidAmount(item);
+  const payableByUnit = states.map((state, index) => getOrderItemUnitPayableAmount(item, index));
+  const payableTotal = payableByUnit.reduce((total, amount) => total + amount, 0);
+  const inheritedPaidCents = Math.round(inheritedPaidAmount * 100);
+  let allocatedPaidCents = 0;
+  const inheritedCreditRequested = item.creditRequested === true && item.creditRejected !== true;
   const inheritedCreditApproved = item.creditApproved === true;
   const inheritedCreditRejected = item.creditRejected === true;
   return states.map((state, index) => {
@@ -146,6 +162,19 @@ export function expandOrderItemUnits(item = {}, metadata = {}) {
     const payable = getOrderItemUnitPayableAmount(item, index);
     const cashierPrice = Number(state.cashierPricePerPour);
     const unitPrice = isPour ? getMeasuredPourUnitPrice(item, state) : originalPerUnit;
+    const defaultPaidAmount = state.paidAmount !== undefined
+      ? Number(state.paidAmount)
+      : paid
+        ? payable
+        : !Array.isArray(item.unitStates) && payableTotal > 0
+          ? (index === count - 1
+            ? inheritedPaidCents - allocatedPaidCents
+            : Math.round(inheritedPaidCents * payableByUnit[index] / payableTotal))
+            / 100
+          : 0;
+    if (state.paidAmount === undefined && !paid && !Array.isArray(item.unitStates)) {
+      allocatedPaidCents += Math.round(defaultPaidAmount * 100);
+    }
     return {
       ...item,
       ...metadata,
@@ -155,7 +184,7 @@ export function expandOrderItemUnits(item = {}, metadata = {}) {
       originalLineAmount: unitPrice,
       payableAmount: payable,
       complimentaryWaivedAmount: Number(item.complimentaryWaivedAmount || 0) / count,
-      paidAmount: Number(state.paidAmount ?? (paid ? payable : 0)),
+      paidAmount: defaultPaidAmount,
       unitStates: undefined,
       _unitCount: count,
       _unitIndex: count > 1 ? index : undefined,
@@ -170,7 +199,9 @@ export function expandOrderItemUnits(item = {}, metadata = {}) {
         || item.cashierPriceOverride === true
       ),
       paymentRequested: state.paymentRequested === true || item.paymentRequested === true,
-      creditRequested: state.creditRequested === true || inheritedCreditRequested,
+      creditRequested: state.creditRequested === undefined
+        ? inheritedCreditRequested
+        : state.creditRequested === true && state.creditRejected !== true,
       creditApproved: state.creditApproved === true || inheritedCreditApproved,
       creditRejected: state.creditRejected === true || inheritedCreditRejected,
       is_partially_paid: state.is_partially_paid === true || item.is_partially_paid === true,

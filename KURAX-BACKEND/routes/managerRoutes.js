@@ -2232,10 +2232,15 @@ router.patch('/credits/:id/reject', async (req, res) => {
         if (!matchesRequestedItem) return item;
         return {
           ...item,
-          creditRequested: true,
+          creditRequested: false,
+          creditApproved: false,
           creditRejected: true,
+          creditStatus: 'Rejected',
           creditRejectionReason: rejectionReason,
-          payment_method: item.payment_method || 'Credit',
+          cashierQueueId: null,
+          payment_method: String(item.payment_method || '').toUpperCase().includes('CREDIT')
+            ? null
+            : item.payment_method,
         };
       });
       if (updatedItems.some((item, index) => item !== items[index])) {

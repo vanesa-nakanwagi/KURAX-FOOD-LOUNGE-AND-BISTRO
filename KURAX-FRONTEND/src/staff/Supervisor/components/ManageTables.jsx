@@ -29,6 +29,8 @@ import ComplimentaryItemControl from "../../components/ComplimentaryItemControl"
 import OrderBillPreview from "../../components/OrderBillPreview";
 import {
   expandOrderItemUnits,
+  getOrderItemOutstandingAmount,
+  getOrderItemPaidAmount,
   getOrderItemPayableAmount,
 } from "../../../utils/orderItemAmounts";
 
@@ -113,7 +115,7 @@ function SupervisorOrderCard({
   const allNonVoidedItems = (order.items || []).filter(i => i.status !== "VOIDED" && !i.voidProcessed);
   const nonVoidedItems = getActiveOrderItems(order.items || []);
   const readyItems = getReadyOrderItemLines(nonVoidedItems);
-  const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemPayableAmount(item), 0);
+  const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemOutstandingAmount(item), 0);
   const hasUnpricedMeasuredPour = nonVoidedItems.some(item => (
     !item._rowPaid && isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
   ));
@@ -121,6 +123,9 @@ function SupervisorOrderCard({
     ? remainingTotal > 0 ? `${fmtUGX(remainingTotal)} + pour price at cashier` : "Pour price at cashier"
     : fmtUGX(remainingTotal);
   const allItemsPaid = allNonVoidedItems.length > 0 && allNonVoidedItems.every(item => item._rowPaid === true);
+  const hasRejectedCreditItems = allNonVoidedItems.some(item =>
+    item.creditRejected === true && !isItemFullyPaid(item)
+  );
   const allItemsServed = nonVoidedItems.length > 0 && nonVoidedItems.every(item =>
     isOrderItemServed(item) || isItemFullyPaid(item)
   );
@@ -130,9 +135,9 @@ function SupervisorOrderCard({
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
   const hasPendingCompRequests = allNonVoidedItems.some(item => item.complimentaryRequestPending === true);
   const payableItems = nonVoidedItems.filter(item =>
-    !item._rowPaid && !item.creditRequested && !item.paymentRequested
+    !item._rowPaid && (!item.creditRequested || item.creditRejected === true) && !item.paymentRequested
     && !item.complimentaryRequestPending
-    && (getOrderItemPayableAmount(item) > 0 || isMeasuredPour(item))
+    && (getOrderItemOutstandingAmount(item) > 0 || isMeasuredPour(item))
   );
   const isAwaitingCashier = tablePaymentPending || hasPendingPayment;
 
@@ -147,6 +152,11 @@ function SupervisorOrderCard({
     displayColor = "text-emerald-400";
     displayBg = "bg-emerald-500/10 border-emerald-500/20";
     statusIcon = <CheckCircle2 size={10} />;
+  } else if (hasRejectedCreditItems) {
+    displayStatus = "Pay";
+    displayColor = "text-red-400";
+    displayBg = "bg-red-500/10 border-red-500/20";
+    statusIcon = <CircleDollarSign size={10} />;
   } else if (hasPendingVoid) {
     displayStatus = "Void Requested";
     displayColor = "text-orange-400";
@@ -250,6 +260,11 @@ function SupervisorOrderCard({
                       <p className="text-[8px] sm:text-[9px] font-bold text-zinc-600">
                         ×{item.quantity || 1} · {fmtUGX(item.price || 0)}
                       </p>
+                      {isCreditRejected && getOrderItemPaidAmount(item) > 0 && (
+                        <p className="text-[8px] font-semibold text-red-500">
+                          Paid {fmtUGX(getOrderItemPaidAmount(item))} · Due {fmtUGX(getOrderItemOutstandingAmount(item))}
+                        </p>
+                      )}
                       {item.production_status && <p className="mt-0.5 text-[7px] sm:text-[8px] font-bold uppercase tracking-wide text-zinc-500">
                         {item.station || 'Kitchen'} · {item.production_status === 'Completed' ? 'Ready' : item.production_status}
                         {item.production_staff_name ? ` · ${item.production_staff_name}` : ''}
@@ -258,7 +273,7 @@ function SupervisorOrderCard({
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     {isOrderItemServed(item) && <span className="px-2 py-1 bg-blue-500/10 text-blue-500 rounded-lg text-[8px] font-black uppercase">Served</span>}
-                    {!readOnlyDate && item.readyForService && !isOrderItemServed(item) && !isPaid && !isVoidRequested && !item.paymentRequested && !item.creditRequested && !item.complimentaryRequestPending && item.status !== "VOIDED" && !item.voidProcessed && !isServing && (
+                    {!readOnlyDate && item.readyForService && !isOrderItemServed(item) && !isPaid && !isVoidRequested && !item.paymentRequested && (!item.creditRequested || item.creditRejected === true) && !item.complimentaryRequestPending && item.status !== "VOIDED" && !item.voidProcessed && !isServing && (
                       <button onClick={() => onServeItem && onServeItem(item)}
                         className="px-2 py-1 bg-emerald-500/10 text-emerald-600 rounded-lg hover:bg-emerald-500/20 text-[8px] font-black uppercase" title="Serve this ready item">
                         Serve
@@ -912,7 +927,7 @@ export default function SupervisorDashboard({ onAddItems }) {
     Object.values(groups).forEach(g => {
       g.total = g.items.reduce((sum, item) => {
         if (item.status !== "VOIDED" && !item.voidProcessed) {
-          return sum + getOrderItemPayableAmount(item);
+          return sum + getOrderItemOutstandingAmount(item);
         }
         return sum;
       }, 0);
@@ -1093,7 +1108,7 @@ export default function SupervisorDashboard({ onAddItems }) {
                         return;
                       }
                       const payableTotal = payableItems.reduce((sum, item) =>
-                        sum + getOrderItemPayableAmount(item), 0);
+                        sum + getOrderItemOutstandingAmount(item), 0);
                       setIsPaying(true);
                       setPayTarget({
                         type: "table",

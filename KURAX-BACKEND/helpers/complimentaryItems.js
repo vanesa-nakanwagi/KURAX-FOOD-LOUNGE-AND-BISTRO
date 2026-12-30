@@ -133,6 +133,19 @@ export function getOrderItemPaidAmount(item = {}) {
   return item._rowPaid === true ? getOrderItemPayableAmount(item) : 0;
 }
 
+export function getOrderItemOutstandingAmount(item = {}) {
+  if (Array.isArray(item.unitStates)) {
+    return roundMoney(item.unitStates.reduce((total, state, unitIndex) => {
+      if (state?.paid === true || state?.voidProcessed === true) return total;
+      return total + Math.max(
+        0,
+        getOrderItemUnitPayableAmount(item, unitIndex) - Number(state?.paidAmount || 0)
+      );
+    }, 0));
+  }
+  return roundMoney(Math.max(0, getOrderItemPayableAmount(item) - getOrderItemPaidAmount(item)));
+}
+
 export function getOrderItemUnitCount(item = {}) {
   const quantity = Number(item.quantity || 1);
   return Number.isFinite(quantity) && quantity > 0 ? Math.max(1, Math.floor(quantity)) : 1;

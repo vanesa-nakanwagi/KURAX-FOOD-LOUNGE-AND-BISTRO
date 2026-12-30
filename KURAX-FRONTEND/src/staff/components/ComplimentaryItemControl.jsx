@@ -1,5 +1,14 @@
 import React, { useState } from "react";
 import API_URL from "../../config/api";
+import {
+  getOrderItemOutstandingAmount,
+  getOrderItemOriginalAmount,
+  getOrderItemPaidAmount,
+} from "../../utils/orderItemAmounts";
+
+function formatMoney(value) {
+  return `UGX ${Number(value || 0).toLocaleString()}`;
+}
 
 function readStaffSession() {
   try {
@@ -130,7 +139,10 @@ export default function ComplimentaryItemControl({ order, item, onUpdated, prese
                     Complimentary request
                   </h2>
                   <p className="mt-1 text-sm font-semibold text-zinc-600">
-                    {item.name || "Order item"} · UGX {(Number(item.price || 0) * Number(item.quantity || 1)).toLocaleString()}
+                    {item.name || "Order item"} · Original value {formatMoney(getOrderItemOriginalAmount(item))}
+                  </p>
+                  <p className="mt-1 text-xs font-semibold text-zinc-500">
+                    Already paid {formatMoney(getOrderItemPaidAmount(item))} · Balance due {formatMoney(getOrderItemOutstandingAmount(item))}
                   </p>
                 </div>
                 <button

@@ -427,6 +427,45 @@ test('sending one single-quantity item marks only that item as pending', async (
   });
 });
 
+test('rejected split-credit item is sent to cashier for only its unpaid balance', async () => {
+  const { app, calls, order } = makeRequestHarness({
+    orderItems: [{
+      name: 'Meal',
+      quantity: 1,
+      price: 15000,
+      originalLineAmount: 15000,
+      paidAmount: 10000,
+      partial_amount_paid: 10000,
+      partial_payment_method: 'Cash',
+      creditRequested: true,
+      creditRejected: true,
+      payment_method: 'Credit',
+    }],
+  });
+
+  await withServer(app, async (url) => {
+    const response = await fetch(`${url}/api/cashier-ops/send-to-cashier`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_ids: [1],
+        table_name: 'TABLE 1',
+        amount: 15000,
+        is_item: true,
+        item: { name: 'Meal', _orderId: 1, _orderItemIndex: 0 },
+      }),
+    });
+
+    assert.equal(response.status, 200);
+    const queueInsert = calls.find(call => call.sql.includes('INSERT INTO cashier_queue'));
+    assert.equal(queueInsert.params[3], 5000);
+    assert.equal(order.items[0].paymentRequested, true);
+    assert.equal(order.items[0].creditRequested, false);
+    assert.equal(order.items[0].paidAmount, 10000);
+    assert.equal(order.items[0].payment_method, null);
+  });
+});
+
 test('staff cannot change payment methods', async () => {
   const { app, calls, queue, order } = makeRequestHarness();
   const token = createSessionToken({ ...actor, scope: 'restaurant' });

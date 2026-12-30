@@ -11,6 +11,7 @@ import {
 } from '../helpers/accounting.js';
 import {
   getOrderItemOriginalAmount,
+  getOrderItemOutstandingAmount,
   getOrderItemPaidAmount,
   getOrderItemPayableAmount,
   getOrderItemUnitCount,
@@ -141,8 +142,9 @@ function isPendingPaymentItem(item = {}) {
   return item.voidProcessed !== true
     && String(item.status || '').toUpperCase() !== 'VOIDED'
     && item._rowPaid !== true
-    && item.creditRequested !== true
-    && !String(item.payment_method || '').toUpperCase().includes('CREDIT');
+    && !(item.creditRequested === true && item.creditRejected !== true)
+    && (item.creditRejected === true
+      || !String(item.payment_method || '').toUpperCase().includes('CREDIT'));
 }
 
 function canQueueZeroAmountForMeasuredPour(items = []) {
@@ -924,19 +926,17 @@ router.post("/send-to-cashier", async (req, res) => {
         ? orderResult.rows[0].items
         : JSON.parse(orderResult.rows[0].items || '[]');
       const orderItem = orderItems[itemIndex];
+      const isRejectedCredit = orderItem?.creditRejected === true;
       if (!orderItem || orderItem.name !== item.name
         || String(orderItem.status || '').toUpperCase() === 'VOIDED' || orderItem.voidProcessed === true
         || orderItem.voidRequested === true || orderItem.paymentRequested === true
         || orderItem._rowPaid === true || Boolean(orderItem.paid_at)
-        || orderItem.creditRequested === true
-        || String(orderItem.payment_method || '').toUpperCase().includes('CREDIT')) {
+        || (orderItem.creditRequested === true && !isRejectedCredit)
+        || (!isRejectedCredit && String(orderItem.payment_method || '').toUpperCase().includes('CREDIT'))) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'The selected item is no longer payable.' });
       }
-      itemAmount = Math.max(
-        0,
-        getOrderItemPayableAmount(orderItem) - getOrderItemPaidAmount(orderItem)
-      );
+      itemAmount = getOrderItemOutstandingAmount(orderItem);
       if (itemAmount <= 0 && !isManualPourItem(orderItem)) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'The selected item has no payable balance.' });
@@ -964,9 +964,15 @@ router.post("/send-to-cashier", async (req, res) => {
       orderItems[itemIndex] = {
         ...orderItem,
         paymentRequested: true,
+        creditRequested: false,
         creditRejected: false,
+        creditStatus: null,
         creditRejectionReason: null,
         cashierQueueId: queueId,
+        payment_method: isRejectedCredit
+          && String(orderItem.payment_method || '').toUpperCase().includes('CREDIT')
+          ? null
+          : orderItem.payment_method,
       };
       await client.query(
         `UPDATE public.orders SET items = $1::jsonb, sent_to_cashier = true, updated_at = NOW() WHERE id = $2`,
@@ -1034,17 +1040,23 @@ router.post("/send-to-cashier", async (req, res) => {
       const orderItem = orderItems[itemIndex];
       const unitStates = orderItem ? getOrderItemUnitStates(orderItem) : [];
       const unitState = unitStates[unitIndex];
+      const isRejectedCredit = unitState?.creditRejected === true
+        || orderItem?.creditRejected === true;
       if (!orderItem || orderItem.name !== item.name || getOrderItemUnitCount(orderItem) < 2
         || !unitState || orderItem.voidRequested === true || unitState.paid === true
         || unitState.voidRequested === true || unitState.voidProcessed === true
-        || unitState.paymentRequested === true || unitState.creditRequested === true
+        || unitState.paymentRequested === true
+        || (unitState.creditRequested === true && !isRejectedCredit)
         || orderItem._rowPaid === true || Boolean(orderItem.paid_at)
-        || orderItem.creditRequested === true
-        || String(orderItem.payment_method || '').toUpperCase().includes('CREDIT')) {
+        || (orderItem.creditRequested === true && !isRejectedCredit)
+        || (!isRejectedCredit && String(orderItem.payment_method || '').toUpperCase().includes('CREDIT'))) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'The selected item unit is no longer payable.' });
       }
-      unitAmount = getOrderItemUnitPayableAmount(orderItem, unitIndex);
+      unitAmount = Math.max(
+        0,
+        getOrderItemUnitPayableAmount(orderItem, unitIndex) - Number(unitState.paidAmount || 0)
+      );
       if (unitAmount <= 0 && !isManualPourItem(orderItem)) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'The selected item unit has no payable balance.' });
@@ -1072,11 +1084,26 @@ router.post("/send-to-cashier", async (req, res) => {
       unitStates[unitIndex] = {
         ...unitState,
         paymentRequested: true,
+        creditRequested: false,
         creditRejected: false,
+        creditStatus: null,
         creditRejectionReason: null,
         cashierQueueId: queueId,
       };
-      orderItems[itemIndex] = { ...orderItem, unitStates };
+      const hasPendingCreditUnit = unitStates.some((state) =>
+        state?.creditRequested === true && state?.creditRejected !== true
+      );
+      const hasRejectedCredit = unitStates.some((state) => state?.creditRejected === true);
+      orderItems[itemIndex] = {
+        ...orderItem,
+        unitStates,
+        creditRequested: hasPendingCreditUnit,
+        creditRejected: !hasPendingCreditUnit && hasRejectedCredit,
+        payment_method: !hasPendingCreditUnit
+          && String(orderItem.payment_method || '').toUpperCase().includes('CREDIT')
+          ? null
+          : orderItem.payment_method,
+      };
       await client.query(
         `UPDATE public.orders SET items = $1::jsonb, sent_to_cashier = true, updated_at = NOW() WHERE id = $2`,
         [JSON.stringify(orderItems), orderId]
@@ -1149,11 +1176,13 @@ router.post("/send-to-cashier", async (req, res) => {
           && orderItem.voidProcessed !== true
           && (Array.isArray(orderItem.unitStates)
             ? orderItem.unitStates.some((state) => state?.voidProcessed !== true && state?.paid !== true
-              && state?.paymentRequested !== true && state?.voidRequested !== true && state?.creditRequested !== true)
+              && state?.paymentRequested !== true && state?.voidRequested !== true
+              && !(state?.creditRequested === true && state?.creditRejected !== true))
             : orderItem._rowPaid !== true)
           && orderItem.paymentRequested !== true
-          && orderItem.creditRequested !== true
-          && !String(orderItem.payment_method || '').toUpperCase().includes('CREDIT')
+          && !(orderItem.creditRequested === true && orderItem.creditRejected !== true)
+          && (orderItem.creditRejected === true
+            || !String(orderItem.payment_method || '').toUpperCase().includes('CREDIT'))
         );
         if (is_item) {
           chargeableItems = chargeableItems.filter(({ orderId, index, item: orderItem }) =>
@@ -1169,9 +1198,13 @@ router.post("/send-to-cashier", async (req, res) => {
           (total, entry) => total + (Array.isArray(entry.item.unitStates)
             ? getOrderItemUnitStates(entry.item).reduce((unitTotal, state, unitIndex) =>
               state?.voidProcessed === true || state?.paid === true
-                || state?.paymentRequested === true || state?.voidRequested === true || state?.creditRequested === true
+                || state?.paymentRequested === true || state?.voidRequested === true
+                || (state?.creditRequested === true && state?.creditRejected !== true)
                 ? unitTotal
-                : unitTotal + getOrderItemUnitPayableAmount(entry.item, unitIndex), 0)
+                : unitTotal + Math.max(
+                  0,
+                  getOrderItemUnitPayableAmount(entry.item, unitIndex) - Number(state?.paidAmount || 0)
+                ), 0)
             : Math.max(0, getOrderItemPayableAmount(entry.item) - getOrderItemPaidAmount(entry.item))),
           0
         );

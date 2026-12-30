@@ -27,7 +27,7 @@ test('manager rejection preserves a cashier payment and leaves the remaining ite
     status: 'PendingManagerApproval',
     client_name: 'Customer One',
     table_name: 'TABLE 1',
-    amount: 105000,
+    amount: 5000,
   };
   const order = {
     id: 1,
@@ -36,11 +36,13 @@ test('manager rejection preserves a cashier payment and leaves the remaining ite
     items: [{
       name: 'Meal',
       quantity: 1,
-      price: 205000,
-      paidAmount: 100000,
-      partial_amount_paid: 100000,
+      price: 15000,
+      paidAmount: 10000,
+      partial_amount_paid: 10000,
+      partial_payment_method: 'Cash',
       is_partially_paid: true,
       creditRequested: true,
+      payment_method: 'Credit',
       cashierQueueId: 55,
     }],
   };
@@ -97,9 +99,11 @@ test('manager rejection preserves a cashier payment and leaves the remaining ite
       assert.equal(queue.status, 'Rejected');
       assert.equal(credit.status, 'Rejected');
       assert.equal(order.items[0].creditRejected, true);
-      assert.equal(order.items[0].paidAmount, 100000);
-      assert.equal(order.items[0].partial_amount_paid, 100000);
-      assert.equal(order.items[0].price - order.items[0].paidAmount, 105000);
+      assert.equal(order.items[0].creditRequested, false);
+      assert.equal(order.items[0].payment_method, null);
+      assert.equal(order.items[0].paidAmount, 10000);
+      assert.equal(order.items[0].partial_amount_paid, 10000);
+      assert.equal(order.items[0].price - order.items[0].paidAmount, 5000);
     } finally {
       await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }

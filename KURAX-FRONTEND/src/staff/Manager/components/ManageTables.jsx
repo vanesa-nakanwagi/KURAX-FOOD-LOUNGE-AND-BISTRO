@@ -33,6 +33,8 @@ import OrderBillPreview from "../../components/OrderBillPreview";
 import Pagination from "../../components/Pagination";
 import {
   expandOrderItemUnits,
+  getOrderItemOutstandingAmount,
+  getOrderItemPaidAmount,
   getOrderItemPayableAmount,
 } from "../../../utils/orderItemAmounts";
 
@@ -101,10 +103,10 @@ function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
     isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
   ));
   const complimentaryItems = allPayableItems.filter(item => (
-    !isMeasuredPour(item) || getOrderItemPayableAmount(item) > 0
+    !isMeasuredPour(item) || getOrderItemOutstandingAmount(item) > 0
   ));
   const amount   = isItem
-    ? getOrderItemPayableAmount(target?.item || {})
+    ? getOrderItemOutstandingAmount(target?.item || {})
     : Number(target?.payableTotal ?? target?.total ?? 0);
 
   const isUnitSplit = isItem && Number(target?.item?._unitCount) > 1;
@@ -577,7 +579,7 @@ function OrderCard({
   const allNonVoidedItems = (order.items || []).filter(i => i.status !== "VOIDED" && !i.voidProcessed);
   const nonVoidedItems = getActiveOrderItems(order.items || []);
   const readyItems = getReadyOrderItemLines(nonVoidedItems);
-  const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemPayableAmount(item), 0);
+  const remainingTotal = nonVoidedItems.reduce((sum, item) => sum + getOrderItemOutstandingAmount(item), 0);
   const hasUnpricedMeasuredPour = nonVoidedItems.some(item => (
     !item._rowPaid && isMeasuredPour(item) && getOrderItemPayableAmount(item) <= 0
   ));
@@ -603,8 +605,9 @@ function OrderCard({
 
   const payableItems = nonVoidedItems.filter(item =>
     !item._rowPaid && item.status !== "VOIDED" && !item.voidProcessed
-      && !item.paymentRequested && !item.creditRequested && !item.complimentaryRequestPending
-      && (getOrderItemPayableAmount(item) > 0 || isMeasuredPour(item))
+      && !item.paymentRequested && (!item.creditRequested || item.creditRejected === true)
+      && !item.complimentaryRequestPending
+      && (getOrderItemOutstandingAmount(item) > 0 || isMeasuredPour(item))
   );
 
   const allItemsVoided = order.items?.length > 0 &&
@@ -612,14 +615,22 @@ function OrderCard({
 
   const allItemsPaidOrRequested = order.items?.length > 0 &&
     order.items.every(item =>
-      item._rowPaid === true || item.paymentRequested === true || item.creditRequested === true ||
+      item._rowPaid === true || item.paymentRequested === true
+      || (item.creditRequested === true && item.creditRejected !== true) ||
       item.complimentaryRequestPending === true || item.status === "VOIDED" || item.voidProcessed === true
     );
 
   const allItemsPaid      = allNonVoidedItems.length > 0 && allNonVoidedItems.every(item => item._rowPaid === true);
   const hasAnyPaidItems   = allNonVoidedItems.some(item => item._rowPaid === true);
-  const hasAnyCreditItems = allNonVoidedItems.some(item => item.creditRequested === true);
-  const hasAnyPendingItems       = nonVoidedItems.some(item => !item._rowPaid && !item.paymentRequested && !item.creditRequested && !item.complimentaryRequestPending);
+  const hasAnyCreditItems = allNonVoidedItems.some(item =>
+    item.creditRequested === true && item.creditRejected !== true
+  );
+  const hasRejectedCreditItems = allNonVoidedItems.some(item =>
+    item.creditRejected === true && item._rowPaid !== true
+  );
+  const hasAnyPendingItems       = nonVoidedItems.some(item => !item._rowPaid
+    && !item.paymentRequested && (!item.creditRequested || item.creditRejected === true)
+    && !item.complimentaryRequestPending);
   const hasAnyPaymentRequested   = allNonVoidedItems.some(item => item.paymentRequested === true);
   const hasPendingCompRequests   = allNonVoidedItems.some(item => item.complimentaryRequestPending === true);
 
@@ -640,6 +651,10 @@ function OrderCard({
     displayStatus = "Paid"; displayColor = "text-emerald-400";
     displayBg = "bg-emerald-500/10 border-emerald-500/20"; displayDot = "bg-emerald-400";
     statusIcon = <CheckCircle2 size={10} />;
+  } else if (hasRejectedCreditItems) {
+    displayStatus = "Pay"; displayColor = "text-red-400";
+    displayBg = "bg-red-500/10 border-red-500/20"; displayDot = "bg-red-400";
+    statusIcon = <CircleDollarSign size={10} />;
   } else if (hasAnyPaidItems && hasAnyCreditItems) {
     displayStatus = "Mixed Payment"; displayColor = "text-purple-400";
     displayBg = "bg-purple-500/10 border-purple-500/20"; displayDot = "bg-purple-400";
@@ -764,6 +779,11 @@ function OrderCard({
                       <p className="text-[8px] sm:text-[9px] font-bold text-zinc-600">
                         ×{item.quantity || 1} · {fmtUGX(item.price || 0)}
                       </p>
+                      {isCreditRejected && getOrderItemPaidAmount(item) > 0 && (
+                        <p className="text-[8px] font-semibold text-red-500">
+                          Paid {fmtUGX(getOrderItemPaidAmount(item))} · Due {fmtUGX(getOrderItemOutstandingAmount(item))}
+                        </p>
+                      )}
                       {item.production_status && <p className="mt-0.5 text-[7px] sm:text-[8px] font-bold uppercase tracking-wide text-zinc-500">
                         {item.station || 'Kitchen'} · {item.production_status === 'Completed' ? 'Ready' : item.production_status}
                         {item.production_staff_name ? ` · ${item.production_staff_name}` : ''}
@@ -1056,7 +1076,7 @@ export default function OrderHistory({ onAddItems }) {
       g.items = g.items.map((item, idx) => ({ ...item, _itemIndex: idx }));
       g.total = g.items.reduce((sum, item) => {
         if (item.status !== "VOIDED" && !item.voidProcessed) {
-          return sum + getOrderItemPayableAmount(item);
+          return sum + getOrderItemOutstandingAmount(item);
         }
         return sum;
       }, 0);
@@ -1420,7 +1440,7 @@ export default function OrderHistory({ onAddItems }) {
                       type:     "item",
                       item,
                       tableName: ord?.tableName ?? order.tableName,
-                      total:    getOrderItemPayableAmount(item || {}),
+                      total: getOrderItemOutstandingAmount(item || {}),
                       orderId:  item?._orderId ?? null,
                       orderIds: item?._orderId ? [item._orderId] : [],
                     });
@@ -1434,12 +1454,13 @@ export default function OrderHistory({ onAddItems }) {
                     }
                     setIsPaying(true);
                     const payableItems = (o.items || []).filter(item =>
-                      !item._rowPaid && !item.creditRequested && item.status !== "VOIDED" &&
+                      !item._rowPaid && (!item.creditRequested || item.creditRejected === true)
+                      && item.status !== "VOIDED" &&
                       !item.voidProcessed && !item.paymentRequested && !item.complimentaryRequestPending &&
                       (getOrderItemPayableAmount(item) > 0 || isMeasuredPour(item))
                     );
                     const payableTotal = payableItems.reduce((sum, item) =>
-                      sum + getOrderItemPayableAmount(item), 0);
+                      sum + getOrderItemOutstandingAmount(item), 0);
                     setPayTarget({
                       type:         "table",
                       tableName:    o.tableName,

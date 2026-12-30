@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  expandOrderItemUnits,
+  getOrderItemOutstandingAmount,
   getOrderItemPayableAmount,
   getOrderItemUnitPrice,
 } from "./orderItemAmounts.js";
@@ -91,4 +93,49 @@ test("configured wine glasses keep their saved price despite having a serving vo
 
   assert.equal(getOrderItemUnitPrice(item), 10000);
   assert.equal(getOrderItemPayableAmount(item), 20000);
+});
+
+test("rejected partial credit leaves only the unpaid balance outstanding", () => {
+  const item = {
+    price: 15000,
+    quantity: 1,
+    originalLineAmount: 15000,
+    paidAmount: 10000,
+    partial_amount_paid: 10000,
+    creditRequested: true,
+    creditRejected: true,
+  };
+
+  assert.equal(getOrderItemPayableAmount(item), 15000);
+  assert.equal(getOrderItemOutstandingAmount(item), 5000);
+});
+
+test("expanding a partially paid rejected-credit line preserves its paid amount", () => {
+  const [item] = expandOrderItemUnits({
+    name: "Meal",
+    price: 15000,
+    quantity: 1,
+    originalLineAmount: 15000,
+    paidAmount: 10000,
+    partial_amount_paid: 10000,
+    creditRequested: true,
+    creditRejected: true,
+  });
+
+  assert.equal(item.creditRequested, false);
+  assert.equal(item.paidAmount, 10000);
+  assert.equal(getOrderItemOutstandingAmount(item), 5000);
+});
+
+test("outstanding amount handles paid and partially paid units independently", () => {
+  const item = {
+    price: 15000,
+    quantity: 2,
+    unitStates: [
+      { paid: true, paidAmount: 15000 },
+      { paid: false, paidAmount: 10000 },
+    ],
+  };
+
+  assert.equal(getOrderItemOutstandingAmount(item), 5000);
 });

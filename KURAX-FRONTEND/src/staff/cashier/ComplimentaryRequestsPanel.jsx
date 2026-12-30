@@ -17,6 +17,13 @@ function formatMoney(value) {
   return `UGX ${Number(value || 0).toLocaleString()}`;
 }
 
+function getRemainingPayment(item, waivedAmount) {
+  return Math.max(
+    0,
+    originalAmount(item) - Number(waivedAmount || 0) - getOrderItemPaidAmount(item)
+  );
+}
+
 export default function ComplimentaryRequestsPanel() {
   const { refreshData } = useData();
   const [requests, setRequests] = useState([]);
@@ -73,7 +80,7 @@ export default function ComplimentaryRequestsPanel() {
     const draft = drafts[request.id] || {};
     const maxAmount = originalAmount(request.item);
     const waivedAmount = Number(draft.waivedAmount);
-    const payableAmount = Math.max(0, maxAmount - waivedAmount - getOrderItemPaidAmount(request.item));
+    const payableAmount = getRemainingPayment(request.item, waivedAmount);
     if (decision === "approve" && (!draft.complimentary
       || !Number.isFinite(waivedAmount) || waivedAmount <= 0 || waivedAmount > maxAmount)) {
       setError(`Tick Comp and enter an amount between UGX 1 and ${formatMoney(maxAmount)}.`);
@@ -218,10 +225,9 @@ export default function ComplimentaryRequestsPanel() {
             const item = request.item || {};
             const draft = drafts[request.id] || { complimentary: false, waivedAmount: "", paymentMethod: "" };
             const maxAmount = originalAmount(item);
-            const payableAmount = Math.max(
-              0,
-              maxAmount - Number(draft.waivedAmount || 0) - getOrderItemPaidAmount(item)
-            );
+            const paidAmount = getOrderItemPaidAmount(item);
+            const waivedAmount = Number(draft.waivedAmount || 0);
+            const payableAmount = getRemainingPayment(item, waivedAmount);
             return (
               <article key={request.id} className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -233,7 +239,9 @@ export default function ComplimentaryRequestsPanel() {
                       {item.name || "Order item"} × {Number(item.quantity || 1)}
                     </p>
                     <p className="mt-1 text-xs text-zinc-500">
-                      Original value {formatMoney(maxAmount)} · Requested by {request.requester_name || "Staff"}
+                      Original value {formatMoney(maxAmount)}
+                      {paidAmount > 0 && <> · Already recorded paid {formatMoney(paidAmount)}</>}
+                      {" · "}Requested by {request.requester_name || "Staff"}
                     </p>
                     {request.reason && <p className="mt-1 text-xs text-zinc-500">Reason: {request.reason}</p>}
                   </div>
@@ -334,9 +342,15 @@ export default function ComplimentaryRequestsPanel() {
                   </button>
                 </div>
                 {draft.complimentary && (
-                  <p className="mt-3 text-xs font-bold text-zinc-600">
-                    Customer will pay {formatMoney(payableAmount)}.
-                  </p>
+                  <div className="mt-3 space-y-1 text-xs font-bold text-zinc-600">
+                    <p>Additional payment due now: {formatMoney(payableAmount)}.</p>
+                    {paidAmount > 0 && (
+                      <p className="font-medium text-amber-700">
+                        Calculation: {formatMoney(maxAmount)} original - {formatMoney(waivedAmount)} waived
+                        - {formatMoney(paidAmount)} already recorded as paid.
+                      </p>
+                    )}
+                  </div>
                 )}
               </article>
             );

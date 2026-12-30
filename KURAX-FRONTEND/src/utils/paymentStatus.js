@@ -70,7 +70,7 @@ export function hasVoidedOrderItems(items = []) {
 export function isItemFullyPaid(item) {
   if (!item) return false;
 
-  if (item.creditRequested === true) {
+  if (item.creditRequested === true && item.creditRejected !== true) {
     return item._rowPaid === true && item.is_partially_paid !== true;
   }
 
@@ -98,7 +98,8 @@ export function getOrderItemsWithPaymentState(order) {
     ...item,
     _orderStatus: order?.status,
     _rowPaid: isItemFullyPaid(item)
-      || (useOrderPaymentFallback && item.complimentary !== true && item.creditRequested !== true),
+      || (useOrderPaymentFallback && item.complimentary !== true
+        && !(item.creditRequested === true && item.creditRejected !== true)),
   }));
 }
 

@@ -96,8 +96,9 @@ test('Shisha waiter can send a method-free payment request to the HOD', async ()
           id: 7,
           shisha_waiter_id: actor.id,
           order_status: 'SERVED',
-          amount_paid: 0,
-          outstanding_amount: 50000,
+          total_amount: 15000,
+          amount_paid: 10000,
+          outstanding_amount: 5000,
         }] };
       }
       if (sql.includes('SELECT id FROM public.shisha_payment_requests')) return { rows: [] };
@@ -122,8 +123,10 @@ test('Shisha waiter can send a method-free payment request to the HOD', async ()
 
       assert.equal(response.status, 201);
       assert.equal(result.status, 'PENDING');
-      assert.equal(result.requested_amount, 50000);
-      assert.ok(calls.some(call => call.sql.includes("VALUES ($1, $2, 'PENDING', $3, 'PENDING'")));
+      assert.equal(result.requested_amount, 5000);
+      assert.ok(calls.some(call =>
+        call.sql.includes("VALUES ($1, $2, 'PENDING', $3, 'PENDING'") && call.params[2] === 5000
+      ));
     });
   } finally {
     pool.connect = originalConnect;
