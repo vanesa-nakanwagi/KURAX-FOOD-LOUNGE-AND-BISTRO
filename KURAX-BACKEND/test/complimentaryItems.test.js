@@ -122,6 +122,23 @@ test('zero-payment complimentary confirmation preserves the tender for a previou
   assert.equal(confirmed.payment_method, 'Cash');
   assert.equal(getOrderItemPaidAmount(confirmed), 10000);
   assert.equal(getOrderItemPayableAmount(confirmed), 10000);
+  assert.equal(confirmed.complimentaryPaidAmount, 0);
+});
+
+test('complimentary paid amount counts only new payment collected during approval', () => {
+  const item = applyComplimentaryTerms(
+    { name: 'Meal', price: 15000, quantity: 1, paidAmount: 10000 },
+    { complimentary: true, waivedAmount: 3000, actorId: 4, actorName: 'Manager' }
+  );
+  const confirmed = markOrderItemPaidAfterComplimentaryConfirmation(item, {
+    amount: 2000,
+    paymentMethod: 'Cash',
+    transactionId: null,
+    paidAt: '2026-11-29T14:00:00.000Z',
+  });
+
+  assert.equal(getOrderItemPaidAmount(confirmed), 12000);
+  assert.equal(confirmed.complimentaryPaidAmount, 2000);
 });
 
 test('complimentary confirmation settles unpaid units and preserves the payment reference', () => {

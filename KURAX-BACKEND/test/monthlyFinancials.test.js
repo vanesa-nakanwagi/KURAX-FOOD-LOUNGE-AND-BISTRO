@@ -26,7 +26,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
         };
       }
       if (sql.includes('AS complimentary_paid')) {
-        return { rows: [{ complimentary_paid: '7000', complimentary_waived: '3000' }] };
+        return { rows: [{ complimentary_paid: '0', complimentary_waived: '3000' }] };
       }
       if (sql.includes('AS credit_settlements')) {
         return { rows: [{ credit_settlements: '5000', cash: '5000', card: '0', mtn: '0', airtel: '0', settlement_count: '1' }] };
@@ -108,8 +108,10 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.match(cashAndBankQuery.sql, /coa\.code = '1006'/);
   assert.match(cashAndBankQuery.sql, /coa\.code = '1101'/);
   assert.match(cashAndBankQuery.sql, /coa\.code = '1201'/);
-  assert.equal(financials.complimentaryPaid, 7000);
+  assert.equal(financials.complimentaryPaid, 0);
   assert.equal(financials.complimentaryWaived, 3000);
+  const complimentaryQuery = queries.find(({ sql }) => sql.includes('AS complimentary_paid'));
+  assert.match(complimentaryQuery.sql, /complimentaryPaidAmount/);
   assert.equal(financials.creditBalance, 4000);
   const salesQuery = queries.find(({ sql }) => sql.includes('AS gross_sales')).sql;
   assert.match(salesQuery, /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
@@ -286,7 +288,7 @@ test('monthly sales include paid public orders and approved void audit values', 
   assert.match(splitTenderQuery, /cq\.status IN \('PendingManagerApproval', 'Approved', 'Rejected'\)/);
 });
 
-test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 150000 and collections of UGX 100000', async () => {
+test('cash paid before a complimentary waiver is not reported as paid during comp approval', async () => {
   const queries = [];
   const fakePool = {
     async query(sql) {
@@ -294,21 +296,21 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
       if (sql.includes('AS gross_sales')) {
         return {
           rows: [{
-            gross_sales: '150000',
-            net_sales: '100000',
-            collected_sales: '100000',
-            cash: '0',
+            gross_sales: '15000',
+            net_sales: '10000',
+            collected_sales: '10000',
+            cash: '10000',
             card: '0',
-            mtn: '100000',
+            mtn: '0',
             airtel: '0',
-            complimentary_paid: '100000',
-            complimentary_waived: '50000',
+            complimentary_paid: '0',
+            complimentary_waived: '5000',
             order_count: '1',
           }],
         };
       }
       if (sql.includes('AS complimentary_paid')) {
-        return { rows: [{ complimentary_paid: '100000', complimentary_waived: '50000' }] };
+        return { rows: [{ complimentary_paid: '0', complimentary_waived: '5000' }] };
       }
       if (sql.includes('AS credit_settlements')) {
         return { rows: [{ credit_settlements: '0', cash: '0', card: '0', mtn: '0', airtel: '0', settlement_count: '0' }] };
@@ -336,13 +338,13 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
   assert.match(queries[0], /originalLineAmount/);
   assert.match(queries[0], /payableAmount/);
   assert.doesNotMatch(queries[0], /BOOL_OR\(COALESCE\(item->>'complimentary'/);
-  assert.equal(financials.grossSales, 150000);
-  assert.equal(financials.netSales, 100000);
-  assert.equal(financials.collectedSales, 100000);
-  assert.equal(financials.totalCollected, 100000);
-  assert.equal(financials.complimentaryPaid, 100000);
-  assert.equal(financials.complimentaryWaived, 50000);
-  assert.equal(financials.currentCash, 95000);
+  assert.equal(financials.grossSales, 15000);
+  assert.equal(financials.netSales, 10000);
+  assert.equal(financials.collectedSales, 10000);
+  assert.equal(financials.totalCollected, 10000);
+  assert.equal(financials.complimentaryPaid, 0);
+  assert.equal(financials.complimentaryWaived, 5000);
+  assert.equal(financials.currentCash, 5000);
   assert.equal(financials.cashAndBankBalance, 25000);
   assert.equal(financials.cashBalance, 10000);
   assert.equal(financials.bankBalance, 15000);
@@ -350,6 +352,7 @@ test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 15000
   assert.match(complimentaryQuery, /AS complimentary_waived/);
   assert.match(complimentaryQuery, /o\.original_order_ids/);
   assert.match(complimentaryQuery, /complimentaryWaivedAmount/);
+  assert.match(complimentaryQuery, /complimentaryPaidAmount/);
   assert.match(complimentaryQuery, /payment_confirmed/);
   assert.match(queries[0], /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
 });

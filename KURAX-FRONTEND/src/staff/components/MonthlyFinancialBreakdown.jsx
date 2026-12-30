@@ -128,7 +128,7 @@ export default function MonthlyFinancialBreakdown({
         ["Bought on Credit", purchaseMethods.boughtOnCredit, "#8b5cf6"],
       ],
     },
-    { title: "Complimentary Items", items: [["Complimentary Paid", complimentaryPaid, "#06b6d4"], ["Complimentary Waived", complimentaryWaived, "#f97316"]] },
+    { title: "Complimentary Items", items: [["Paid during comp approval", complimentaryPaid, "#06b6d4"], ["Complimentary Waived", complimentaryWaived, "#f97316"]] },
     {
       title: "Current Assets (Balance Sheet)",
       items: [

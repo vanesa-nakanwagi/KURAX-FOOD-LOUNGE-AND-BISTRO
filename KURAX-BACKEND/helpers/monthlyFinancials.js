@@ -275,7 +275,10 @@ export async function getMonthlyFinancials(pool, month) {
         COALESCE(SUM(CASE
           WHEN COALESCE(item->>'complimentary', 'false') = 'true'
             AND ${recognizedItem}
-          THEN ${collectedItem}
+          THEN LEAST(
+            ${collectedItem},
+            GREATEST(COALESCE(NULLIF(item->>'complimentaryPaidAmount', '')::numeric, 0), 0)
+          )
           ELSE 0
         END), 0) AS complimentary_paid,
         COALESCE(SUM(CASE
@@ -491,7 +494,10 @@ export async function getDailyFinancials(pool, date) {
         COALESCE(SUM(CASE
           WHEN COALESCE(item->>'complimentary', 'false') = 'true'
             AND ${recognizedItem}
-          THEN ${collectedItem}
+          THEN LEAST(
+            ${collectedItem},
+            GREATEST(COALESCE(NULLIF(item->>'complimentaryPaidAmount', '')::numeric, 0), 0)
+          )
           ELSE 0
         END), 0) AS complimentary_paid,
         COALESCE(SUM(CASE

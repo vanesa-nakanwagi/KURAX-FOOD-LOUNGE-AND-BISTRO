@@ -197,6 +197,10 @@ export function markOrderItemPaidAfterComplimentaryConfirmation(item, {
     paymentRequested: false,
     payment_confirmed: true,
     payment_method: paymentAmount > 0 ? paymentMethod : zeroPaymentMethod,
+    complimentaryPaidAmount: roundMoney(
+      Number(item.complimentaryPaidAmount || 0)
+        + (item.complimentary === true ? paymentAmount : 0)
+    ),
     transaction_id: paymentAmount > 0 ? transactionId || null : null,
     paid_at: paidAt,
   };

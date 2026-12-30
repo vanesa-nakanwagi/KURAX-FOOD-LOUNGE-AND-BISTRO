@@ -218,9 +218,6 @@ export default function ReceiptPrint({ receipt, onClose }) {
             {receipt.fdn && <p>FDN: {receipt.fdn}</p>}
             {receipt.verificationCode && <p className="break-words">Verification: {receipt.verificationCode}</p>}
             {receipt.efrisLoading && <p>EFRIS: Fiscalizing...</p>}
-            {!receipt.efrisLoading && receipt.efrisError && (
-              <p role="alert" className="break-words text-red-700">EFRIS error: {receipt.efrisError}</p>
-            )}
           </div>
 
           <footer className="py-2 text-center">
@@ -234,7 +231,12 @@ export default function ReceiptPrint({ receipt, onClose }) {
             )}
           </footer>
         </section>
-        <div className="receipt-print-actions fixed bottom-5 flex gap-3">
+        <div className="receipt-print-actions fixed bottom-5 flex max-w-[95vw] flex-wrap items-center justify-center gap-3">
+          {!receipt.efrisLoading && receipt.efrisError && (
+            <p role="alert" className="max-w-xl rounded-lg bg-white px-4 py-3 text-sm text-red-700 shadow-lg">
+              EFRIS fiscalization failed: {receipt.efrisError}
+            </p>
+          )}
           <button type="button" onClick={() => window.print()} className="rounded-lg bg-amber-400 px-5 py-3 text-sm font-bold text-black">
             Print receipt
           </button>
