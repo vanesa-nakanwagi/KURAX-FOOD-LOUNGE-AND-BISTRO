@@ -1,8 +1,13 @@
 export function orderItemUnitPriceSql(item = 'item') {
   return `COALESCE(
-    NULLIF(${item}->'drink_serving'->>'unit_selling_price', '')::numeric,
-    NULLIF(${item}->>'price', '')::numeric,
-    NULLIF(${item}->>'unit_price', '')::numeric
+    NULLIF(NULLIF(${item}->'drink_serving'->>'unit_selling_price', '')::numeric, 0),
+    NULLIF(NULLIF(${item}->>'price', '')::numeric, 0),
+    NULLIF(NULLIF(${item}->>'unit_price', '')::numeric, 0),
+    NULLIF(NULLIF(${item}->>'originalUnitPrice', '')::numeric, 0),
+    NULLIF(NULLIF(${item}->>'original_unit_price', '')::numeric, 0),
+    NULLIF(NULLIF(${item}->>'originalLineAmount', '')::numeric, 0)
+      / NULLIF(COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1), 0),
+    0
   )`;
 }
 
@@ -20,8 +25,9 @@ export function orderItemCashierAdjustedUnitPriceSql(item = 'item') {
   const isMeasuredServing = hasMeasuredServingSql(item);
   const lineUnitPrice = `CASE
     WHEN ${isMeasuredServing}
-    THEN CASE WHEN COALESCE(${item}->>'cashierPriceOverride', 'false') = 'true'
-      THEN ${baseUnitPrice} ELSE 0 END
+      AND COALESCE(${item}->>'cashierPriceOverride', 'false') <> 'true'
+      AND COALESCE(${baseUnitPrice}, 0) <= 0
+    THEN 0
     ELSE ${baseUnitPrice}
   END`;
   return `CASE
@@ -30,7 +36,11 @@ export function orderItemCashierAdjustedUnitPriceSql(item = 'item') {
     THEN COALESCE((
       SELECT AVG(CASE
         WHEN ${isMeasuredServing}
-        THEN COALESCE(NULLIF(priced_unit.value->>'cashierPricePerPour', '')::numeric, 0)
+        THEN COALESCE(
+          NULLIF(NULLIF(priced_unit.value->>'cashierPricePerPour', '')::numeric, 0),
+          ${baseUnitPrice},
+          0
+        )
         ELSE COALESCE(
           NULLIF(priced_unit.value->>'cashierPricePerPour', '')::numeric,
           ${baseUnitPrice}
@@ -50,7 +60,11 @@ function servingLineAmountSql(item) {
     SELECT SUM(CASE
       WHEN COALESCE(serving_unit.value->>'voidProcessed', 'false') = 'true' THEN 0
       WHEN ${isMeasuredServing}
-      THEN COALESCE(NULLIF(serving_unit.value->>'cashierPricePerPour', '')::numeric, 0)
+      THEN COALESCE(
+        NULLIF(NULLIF(serving_unit.value->>'cashierPricePerPour', '')::numeric, 0),
+        ${unitPrice},
+        0
+      )
       ELSE COALESCE(
         NULLIF(serving_unit.value->>'cashierPricePerPour', '')::numeric,
         ${unitPrice}
@@ -71,7 +85,14 @@ function servingLineAmountSql(item) {
 }
 
 function originalAmountSql(item) {
+  const measuredBaseFallback = `CASE
+    WHEN ${hasMeasuredServingSql(item)}
+      AND COALESCE(${orderItemUnitPriceSql(item)}, 0) > 0
+      AND COALESCE(NULLIF(${item}->>'originalLineAmount', '')::numeric, 0) <= 0
+    THEN ${servingLineAmountSql(item)}
+  END`;
   return `COALESCE(
+    ${measuredBaseFallback},
     CASE WHEN jsonb_typeof(${item}->'drink_serving') = 'object'
       THEN ${servingLineAmountSql(item)}
     END,
@@ -95,7 +116,21 @@ function originalAmountSql(item) {
 }
 
 function storedLineAmountSql(item) {
+  const measuredBaseFallback = `CASE
+    WHEN ${hasMeasuredServingSql(item)}
+      AND COALESCE(${orderItemUnitPriceSql(item)}, 0) > 0
+      AND COALESCE(
+        NULLIF(${item}->>'line_total', '')::numeric,
+        NULLIF(${item}->>'lineTotal', '')::numeric,
+        0
+      ) <= 0
+    THEN COALESCE(
+      NULLIF(NULLIF(${item}->>'payableAmount', '')::numeric, 0),
+      ${servingLineAmountSql(item)}
+    )
+  END`;
   return `COALESCE(
+    ${measuredBaseFallback},
     CASE WHEN jsonb_typeof(${item}->'drink_serving') = 'object'
       THEN CASE
         WHEN EXISTS (

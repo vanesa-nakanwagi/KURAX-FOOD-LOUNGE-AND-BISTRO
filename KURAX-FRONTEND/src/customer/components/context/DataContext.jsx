@@ -83,6 +83,7 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
   // ─── Refs for polling / SSE / timers ──────────────────────────────────────
   const refreshIntervalRef = useRef(null);
   const sseRef             = useRef(null);
+  const todaySummaryRequestRef = useRef(null);
   const currentUserRef     = useRef(currentUser);
   const lastClosedDateRef  = useRef(lastClosedDate);
   const dayClosedRef       = useRef(dayClosed);
@@ -105,10 +106,25 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
 
   // ─── DATA FETCHERS ────────────────────────────────────────────────────────
   const fetchTodaySummary = useCallback(async () => {
+    if (todaySummaryRequestRef.current) return todaySummaryRequestRef.current;
+
+    const request = (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/summaries/today?t=${Date.now()}`);
+        if (res.ok) setTodaySummary(await res.json());
+      } catch (err) {
+        console.error("fetchTodaySummary error:", err);
+      }
+    })();
+    todaySummaryRequestRef.current = request;
+
     try {
-      const res = await fetch(`${API_URL}/api/summaries/today?t=${Date.now()}`);
-      if (res.ok) setTodaySummary(await res.json());
-    } catch (err) { console.error("fetchTodaySummary error:", err); }
+      await request;
+    } finally {
+      if (todaySummaryRequestRef.current === request) {
+        todaySummaryRequestRef.current = null;
+      }
+    }
   }, []);
 
   const refreshBusinessDate = useCallback(async () => {
@@ -306,12 +322,16 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
         })));
       }
 
+      const role = String(user?.role || '').toUpperCase();
+      if (['DIRECTOR', 'CASHIER'].includes(role)) {
+        fetchTodaySummary();
+      }
+
       await Promise.allSettled([
-        fetchTodaySummary(),
         fetchWeeklyRevenue(),
         fetchTargets(),
       ]);
-      if (user?.role === 'CASHIER') fetchPettyCash();
+      if (role === 'CASHIER') fetchPettyCash();
     } catch (err) {
       console.error("refreshAllData error:", err.message);
     } finally {
@@ -438,7 +458,10 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
           }
           if (['ORDER_CONFIRMED', 'PAYMENT_CONFIRMED', 'SUMMARY_UPDATE',
                'CASHIER_CONFIRMED', 'CREDIT_SETTLED'].includes(data.type)) {
-            fetchTodaySummary();
+            const role = String(currentUserRef.current?.role || '').toUpperCase();
+            if (['DIRECTOR', 'CASHIER'].includes(role)) {
+              fetchTodaySummary();
+            }
             fetchWeeklyRevenue();
           }
           if (['CREDIT_CREATED', 'CREDIT_APPROVED', 'CREDIT_SETTLED',

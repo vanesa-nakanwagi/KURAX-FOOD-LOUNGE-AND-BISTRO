@@ -707,41 +707,153 @@ router.post('/orders', requireRoles('SHISHA_WAITER'), async (req, res) => {
       const quantity = Number(item.quantity);
       return { product, quantity, lineTotal: Number(product.price) * quantity };
     });
-    const total = orderItems.reduce((sum, item) => sum + item.lineTotal, 0);
-    const orderResult = await client.query(
-      `INSERT INTO public.shisha_orders
-         (shisha_waiter_id, table_id, total_amount, outstanding_amount, notes, business_date)
-       VALUES ($1, $2, $3, $3, $4, $5) RETURNING *`,
-      [req.actor.id, tableId, total, String(req.body.notes || '').trim() || null, req.businessDate]
+    const total = Number(orderItems.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2));
+    const requestNotes = String(req.body.notes || '').trim();
+    const normalizedTableId = tableId.toLowerCase();
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext('shisha_order_table'), hashtext($1))`,
+      [`${req.businessDate}:${normalizedTableId}`]
     );
-    const order = orderResult.rows[0];
-    for (const item of orderItems) {
+    const existingResult = await client.query(
+      `SELECT * FROM public.shisha_orders
+       WHERE shisha_waiter_id=$1
+         AND LOWER(BTRIM(table_id))=LOWER(BTRIM($2))
+         AND business_date=$3::date
+         AND COALESCE(day_cleared, false)=false
+         AND order_status IN ('PENDING', 'ASSIGNED', 'PREPARING', 'READY')
+         AND (order_status <> 'PENDING' OR assigned_chef_id IS NULL)
+         AND payment_status='UNPAID'
+         AND COALESCE(amount_paid, 0)=0
+         AND NOT EXISTS (
+           SELECT 1 FROM public.shisha_payment_requests payment_request
+           WHERE payment_request.order_id=shisha_orders.id
+             AND payment_request.status IN ('PENDING', 'OUTSTANDING')
+         )
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [req.actor.id, tableId, req.businessDate]
+    );
+    const existingOrder = existingResult.rows[0] || null;
+    const nextOrderStatus = existingOrder?.order_status === 'READY'
+      ? existingOrder.assigned_chef_id ? 'PREPARING' : 'PENDING'
+      : existingOrder?.order_status;
+    let order;
+    let addedItemsSummary = '';
+    if (existingOrder) {
+      const nextTotal = Number((Number(existingOrder.total_amount) + total).toFixed(2));
+      const nextOutstanding = Number(Math.max(nextTotal - Number(existingOrder.amount_paid || 0), 0).toFixed(2));
+      const combinedNotes = [existingOrder.notes, requestNotes].filter(Boolean).join('\n') || null;
+      addedItemsSummary = orderItems
+        .map(item => `${item.quantity} × ${item.product.name}`)
+        .join(', ');
       await client.query(
+        `UPDATE public.shisha_orders
+         SET total_amount=$1, outstanding_amount=$2, notes=$3, payment_status='UNPAID', updated_at=NOW()
+         WHERE id=$4`,
+        [nextTotal, nextOutstanding, combinedNotes, existingOrder.id]
+      );
+      order = {
+        ...existingOrder,
+        total_amount: nextTotal,
+        outstanding_amount: nextOutstanding,
+        notes: combinedNotes,
+        order_status: nextOrderStatus,
+      };
+    } else {
+      const orderResult = await client.query(
+        `INSERT INTO public.shisha_orders
+           (shisha_waiter_id, table_id, total_amount, outstanding_amount, notes, business_date)
+         VALUES ($1, $2, $3, $3, $4, $5) RETURNING *`,
+        [req.actor.id, tableId, total, requestNotes || null, req.businessDate]
+      );
+      order = orderResult.rows[0];
+    }
+
+    const insertedItemIds = [];
+    for (const item of orderItems) {
+      const insertedItem = await client.query(
         `INSERT INTO public.shisha_order_items (order_id, shisha_package_id, package_name, quantity, unit_price, line_total)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
         [order.id, item.product.id, item.product.name, item.quantity, item.product.price, item.lineTotal]
       );
+      if (!insertedItem.rows[0]) throw new Error('Could not save a Shisha order item.');
+      insertedItemIds.push(insertedItem.rows[0].id);
     }
     await syncShishaProductionWork(client);
-    await recordHistory(client, order, 'PENDING', 'ORDER_CREATED', req.actor, order.notes);
+    if (existingOrder?.assigned_chef_id) {
+      const workStatus = existingOrder.order_status === 'ASSIGNED' ? 'Claimed' : 'Preparing';
+      const assignedWork = await client.query(
+        `UPDATE public.shisha_production_work
+         SET staff_id=$1,
+             staff_name=(SELECT name FROM public.shisha_staff WHERE id=$1),
+             status=$2,
+             claimed_at=NOW(),
+             started_at=CASE WHEN $2='Preparing' THEN NOW() ELSE started_at END,
+             updated_at=NOW()
+         WHERE order_item_id=ANY($3::int[]) AND status='Unclaimed'
+         RETURNING id`,
+        [existingOrder.assigned_chef_id, workStatus, insertedItemIds]
+      );
+      if (assignedWork.rows.length !== insertedItemIds.length) {
+        throw new Error('Could not assign all added Shisha items to the active mixer.');
+      }
+      await client.query(
+        `INSERT INTO public.shisha_production_events
+           (work_id, event_type, to_staff_id, actor_id, from_status, to_status)
+         SELECT id, 'ASSIGNED', $1, $2, 'Unclaimed', $3
+         FROM public.shisha_production_work
+         WHERE order_item_id=ANY($4::int[])`,
+        [existingOrder.assigned_chef_id, req.actor.id, workStatus, insertedItemIds]
+      );
+    }
+    if (existingOrder) {
+      const historyNotes = [
+        `Added items: ${addedItemsSummary}`,
+        requestNotes ? `Notes: ${requestNotes}` : null,
+      ].filter(Boolean).join('\n');
+      await recordHistory(client, existingOrder, nextOrderStatus, 'ITEMS_ADDED', req.actor, historyNotes);
+    } else {
+      await recordHistory(client, order, 'PENDING', 'ORDER_CREATED', req.actor, order.notes);
+    }
     await client.query('COMMIT');
+    const reusedExistingOrder = Boolean(existingOrder);
+    const message = reusedExistingOrder
+      ? `New items added to Shisha order ${orderReference(order.id)} at table ${order.table_id}.`
+      : `New Shisha order ${orderReference(order.id)} sent to station.`;
     broadcastActivityEvent({
-      type: 'ORDER_CREATED',
+      type: reusedExistingOrder ? 'ORDER_UPDATED' : 'ORDER_CREATED',
       actor: req.actor.name,
       role: req.actor.role,
-      message: `New Shisha order ${orderReference(order.id)} sent to station.`,
-      meta: { order_id: order.id, stations: ['shisha', 'mixer'] },
+      message,
+      meta: { order_id: order.id, stations: ['shisha', 'mixer'], items_added: reusedExistingOrder },
     });
-    void notificationService.sendToRoles(['SHISHA_HOD', 'SHISHA_CHEF'], {
-      type: 'SHISHA_ORDER',
-      title: 'New Shisha Order',
-      body: `Shisha order ${orderReference(order.id)} requires attention.`,
+    const notification = {
+      type: reusedExistingOrder ? 'SHISHA_ORDER_UPDATED' : 'SHISHA_ORDER',
+      title: reusedExistingOrder ? 'Shisha Order Updated' : 'New Shisha Order',
+      body: reusedExistingOrder
+        ? `New items were added to ${orderReference(order.id)} at table ${order.table_id}.`
+        : `Shisha order ${orderReference(order.id)} requires attention.`,
       department: 'Shisha',
       referenceId: order.id,
       referenceType: 'SHISHA_ORDER',
       link: `/shisha/mixer?order=${order.id}`,
-    }, 'shisha');
-    return res.status(201).json({ ...(await loadOrder(order.id)), reference: orderReference(order.id) });
+    };
+    if (reusedExistingOrder && order.assigned_chef_id) {
+      void notificationService.sendToRoles(['SHISHA_HOD'], notification, 'shisha')
+        .catch(error => console.error('Shisha order update notification failed:', error.message));
+      void notificationService.sendToUser(order.assigned_chef_id, notification, 'shisha')
+        .catch(error => console.error('Shisha mixer update notification failed:', error.message));
+    } else {
+      void notificationService.sendToRoles(['SHISHA_HOD', 'SHISHA_CHEF'], notification, 'shisha')
+        .catch(error => console.error('Shisha order notification failed:', error.message));
+    }
+    return res.status(reusedExistingOrder ? 200 : 201).json({
+      ...(await loadOrder(order.id)),
+      reference: orderReference(order.id),
+      reused_existing_order: reusedExistingOrder,
+    });
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Create Shisha order error:', error.message);

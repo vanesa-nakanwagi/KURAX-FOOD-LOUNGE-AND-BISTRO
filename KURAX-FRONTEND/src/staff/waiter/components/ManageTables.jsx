@@ -582,7 +582,14 @@ function OrderCard({
   const hasPendingPayment = allNonVoidedItems.some(item => item.paymentRequested === true && !item._rowPaid);
 
   const handleAddMore = () => {
-    navigate('/waiter/take-order', { state: { tableName: order.tableName, isAppending: true, openSidebar: true } });
+    navigate('/waiter/take-order', {
+      state: {
+        tableName: order.tableName,
+        items: order.tableItems || order.items || [],
+        isAppending: true,
+        openSidebar: true,
+      },
+    });
   };
 
   const payableItems = nonVoidedItems.filter(item =>
@@ -1270,6 +1277,7 @@ export default function OrderHistory({ onAddItems }) {
         && getServiceTabItems(g.items || [], activeTab).length > 0;
     }).map(g => ({
       ...g,
+      tableItems: g.items,
       hasServedItems: getOrderServiceState(g.items || []).hasServedItems,
       items: getServiceTabItems(g.items || [], activeTab),
     })),

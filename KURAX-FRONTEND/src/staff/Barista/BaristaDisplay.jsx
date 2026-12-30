@@ -6,6 +6,7 @@ import ProductionPanel from "../components/ProductionPanel";
 import useClaimedProduction from "../components/useClaimedProduction";
 import { getDrinkStationLabel } from "../../utils/menuStation.js";
 import { notifyStationOrder, playSynthBang, unlockStationAudio } from "../../utils/stationAlert";
+import { groupIncompleteStationTickets } from "../../utils/stationTicketGrouping.js";
 import {
   Clock, CheckCircle, Coffee, Play,
   AlertCircle, Search, RotateCcw, Trophy, Bean,
@@ -94,7 +95,9 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
       {/* Header */}
       <div className={`p-4 shrink-0 ${headerBg} border-b border-zinc-100`}>
         <div className="flex justify-between items-start mb-2">
-          <div><p className="text-xs font-black uppercase tracking-widest text-amber-800">Order #{order.id} · Table {order.table_name || order.tableName}</p><h2 className="mt-1 text-xl font-black text-zinc-900">{formatMoney(orderTotal)}</h2></div>
+          <div><p className="text-xs font-black uppercase tracking-widest text-amber-800">
+            {order.orderIds?.length > 1 ? `Orders #${order.orderIds.join(", #")}` : `Order #${order.id}`} · Table {order.table_name || order.tableName}
+          </p><h2 className="mt-1 text-xl font-black text-zinc-900">{formatMoney(orderTotal)}</h2></div>
           {isCompleted ? (
             <span className="text-[9px] font-black px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 uppercase tracking-widest border border-emerald-500/20 flex items-center gap-1">
               <CheckCircle size={10} /> Collected
@@ -108,7 +111,7 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <p className="text-[10px] font-black uppercase text-zinc-500">
-            {order.staff_name || order.waiterName || "Staff"}
+            {order.groupTickets?.length > 1 ? "Multiple orders" : order.staff_name || order.waiterName || "Staff"}
           </p>
           <span className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase tracking-wider ${isCompleted ? 'bg-emerald-100 text-emerald-800' : isPreparing ? 'bg-amber-100 text-amber-900' : isReady ? 'bg-zinc-100 text-zinc-600' : 'bg-zinc-100 text-zinc-600'}`}>{order.status}</span>
           {isDelayed && (
@@ -163,17 +166,17 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
             <p className="text-[10px] font-black text-emerald-500 uppercase tracking-widest">Served &amp; Collected</p>
           </div>
         ) : !isProductionWorker && order.status === "Pending" ? (
-          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Preparing")}
+          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Preparing", order.groupTickets)}
             className="w-full py-3 bg-amber-400 text-zinc-950 font-black rounded-lg flex items-center justify-center gap-2 text-[11px] uppercase active:scale-95 transition-all shadow-sm">
             <Bean size={16}/> Start Brewing
           </button>
         ) : !isProductionWorker && isPreparing ? (
-          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Ready")}
+          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Ready", order.groupTickets)}
             className="w-full py-3 bg-emerald-600 text-white font-black rounded-lg flex items-center justify-center gap-2 text-[11px] uppercase active:scale-95 transition-all shadow-sm">
             <CheckCircle size={16}/> Order Ready — Notify Waiter
           </button>
         ) : !isProductionWorker && isReady ? (
-          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Preparing")}
+          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Preparing", order.groupTickets)}
             className="w-full py-3 bg-white text-zinc-600 border border-zinc-200 font-black rounded-lg flex items-center justify-center gap-2 text-[11px] uppercase active:scale-95 transition-all">
             <RotateCcw size={14}/> Return to Queue
           </button>
@@ -225,6 +228,7 @@ export default function BaristaDisplay() {
   const [searchQuery,   setSearchQuery]   = useState("");
   const [showSummary,   setShowSummary]   = useState(false);
   const [shiftStats,    setShiftStats]    = useState({ totalOrders: 0, totalBrewed: 0, baristas: [] });
+  const [ticketUpdateError, setTicketUpdateError] = useState("");
 
   // ── Ticket map: orderId → barista_tickets.id (ref — no render needed) ──────
   const ticketMapRef = useRef({});
@@ -301,7 +305,7 @@ export default function BaristaDisplay() {
     const completed = ["Ready", "Served", "Paid", "Closed", "Credit", "Mixed"];
     const seenSet   = new Set(seenOrderIds); // convert array → Set inside memo for O(1) lookup
 
-    return (orders || [])
+    return groupIncompleteStationTickets((orders || [])
       .filter(order => {
         if (isProductionWorker) return false;
         if (order.clearedByBarista) return false;
@@ -349,26 +353,51 @@ export default function BaristaDisplay() {
         const bP = p[b.status] ?? 10;
         if (aP !== bP) return aP - bP;
         return new Date(b.timestamp || b.created_at) - new Date(a.timestamp || a.created_at);
-      });
+      }), { orderIdField: "id", ticketIdField: "_ticketId" });
   }, [orders, searchQuery, seenOrderIds, isVisibleBaristaItem, isProductionWorker, claimedWorkByOrder]);
 
   // ── Update status ─────────────────────────────────────────────────────────
-  const updateStatus = useCallback(async (orderId, ticketId, newStatus) => {
-    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, barista_ticket_status: newStatus } : o));
+  const updateStatus = useCallback(async (orderId, ticketId, newStatus, groupTickets = []) => {
+    setTicketUpdateError("");
+    const members = groupTickets.length ? groupTickets : [{
+      id: orderId,
+      _ticketId: ticketId,
+      status: orders.find(order => Number(order.id) === Number(orderId))?.barista_ticket_status || "Pending",
+    }];
+    const targets = members.filter(member => (
+      newStatus === "Preparing"
+        ? ["Pending", "Ready"].includes(member.status)
+        : newStatus === "Ready"
+          ? member.status === "Preparing"
+          : true
+    ));
+    const targetIds = new Set(targets.map(member => Number(member.id)));
+    setOrders(prev => prev.map(order => targetIds.has(Number(order.id))
+      ? { ...order, barista_ticket_status: newStatus }
+      : order));
     try {
-      const tId = ticketId || ticketMapRef.current[orderId];
-      if (!tId) throw new Error("The Barista ticket is not available yet.");
-      const response = await fetch(`${API_URL}/api/barista/tickets/${tId}/status`, {
-        method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${savedUser.token || ""}` },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (!response.ok) throw new Error("Could not update Barista ticket status.");
+      const failures = await Promise.all(targets.map(async member => {
+        const tId = member._ticketId || ticketMapRef.current[member.id];
+        if (!tId) return `Order #${member.id}: ticket is not available`;
+        try {
+          const response = await fetch(`${API_URL}/api/barista/tickets/${tId}/status`, {
+            method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${savedUser.token || ""}` },
+            body: JSON.stringify({ status: newStatus }),
+          });
+          return response.ok ? null : `Order #${member.id}: ticket update failed`;
+        } catch (error) {
+          return `Order #${member.id}: ${error.message}`;
+        }
+      }));
+      const failedOrders = failures.filter(Boolean);
+      if (failedOrders.length) throw new Error(failedOrders.join("; "));
       refreshData?.();
     } catch (err) {
       console.error("Status update failed:", err);
+      setTicketUpdateError(err.message);
       refreshData?.();
     }
-  }, [setOrders, refreshData, savedUser.token]);
+  }, [orders, setOrders, refreshData, savedUser.token]);
 
   // ── End Shift ─────────────────────────────────────────────────────────────
   const handleShiftReset = async () => {
@@ -494,6 +523,7 @@ export default function BaristaDisplay() {
       </header>
 
       {/* ── ORDERS GRID ── */}
+      {ticketUpdateError && <p role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800">{ticketUpdateError}</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 overflow-y-auto pb-16 custom-scrollbar flex-1">
         {filteredOrders.length === 0 ? (
           <div className="col-span-full flex flex-col items-center justify-center py-32 opacity-20">

@@ -2,6 +2,7 @@ import {
   getOrderItemPaidAmount,
   getOrderItemPayableAmount,
   getOrderItemUnitPayableAmount,
+  isManualMeasuredPour,
 } from './complimentaryItems.js';
 
 function roundMoney(value) {
@@ -52,8 +53,7 @@ function isCreditItem(item = {}) {
 }
 
 export function isManualPourItem(item = {}) {
-  return !['shot', 'wine_glass'].includes(String(item.serving_type || '').trim().toLowerCase())
-    && Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0;
+  return isManualMeasuredPour(item);
 }
 
 function targetKey(orderId, itemIndex, unitIndex = null) {

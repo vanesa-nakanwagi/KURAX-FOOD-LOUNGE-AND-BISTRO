@@ -36,6 +36,7 @@ export default function ManagerLayout() {
   const [isShiftModalOpen, setIsShiftModalOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [openMenuRequest, setOpenMenuRequest] = useState(0);
+  const [selectedTableData, setSelectedTableData] = useState(null);
   const [isArchiving,      setIsArchiving]      = useState(false);
   const [voidRequests, setVoidRequests] = useState([]);
   const [voidRequestsLoading, setVoidRequestsLoading] = useState(false);
@@ -166,7 +167,13 @@ export default function ManagerLayout() {
       case "reconciliation": return <ReconciliationViewer userName={currentStaffName} dark={isDark} onlyReconciliation />;
       case "order": 
         if (!isGranted) return <LockedView name={currentStaffName} role={currentUser?.role} theme={theme} />;
-        return <NewOrder staffRole="MANAGER" />;
+        return (
+          <NewOrder
+            staffRole="MANAGER"
+            preSelectedTable={selectedTableData}
+            onClearSelection={() => setSelectedTableData(null)}
+          />
+        );
       case "status":  return <LiveOrderStatus />;
       case "live-audit": return (
         <div className="space-y-3">
@@ -192,12 +199,11 @@ export default function ManagerLayout() {
       case "target":  return <TargetSettings />;
       case "history": return <PerformanceDashboard />;
       case "manage": return <OrderHistory onAddItems={(order) => {
-        if (currentStaffId != null && order?.tableName) {
-          localStorage.setItem(`kurax_table_${currentStaffId}`, order.tableName);
-        }
+        setSelectedTableData({
+          name: order.tableName,
+          items: order.tableItems || order.items || [],
+        });
         navigate("/staff/manager/take-order");
-        setIsMobileMenuOpen(true);
-        setOpenMenuRequest(request => request + 1);
       }} />;
       case "reports": return <StaffSalesPerformance role="MANAGER" />;
       case "department-reports": return <DepartmentHod department="all" embedded />;

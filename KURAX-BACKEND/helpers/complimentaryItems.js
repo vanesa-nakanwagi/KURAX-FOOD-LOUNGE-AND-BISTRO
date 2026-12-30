@@ -2,34 +2,79 @@ function isConfiguredServing(item = {}) {
   return ['shot', 'wine_glass'].includes(String(item.serving_type || '').trim().toLowerCase());
 }
 
-export function isManualMeasuredPour(item = {}) {
+function isMeasuredPour(item = {}) {
   return !isConfiguredServing(item)
     && Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0;
+}
+
+function getConfiguredUnitPrice(item = {}) {
+  const candidates = [
+    item.drink_serving?.unit_selling_price,
+    item.cashierPricePerPour,
+    item.price,
+    item.unit_price,
+    item.originalUnitPrice,
+    item.original_unit_price,
+  ];
+  const configuredPrice = candidates
+    .map(Number)
+    .find(price => Number.isFinite(price) && price > 0);
+  if (configuredPrice !== undefined) return configuredPrice;
+
+  const quantity = Number(item.quantity || 1);
+  if (!Number.isFinite(quantity) || quantity <= 0) return 0;
+  const lineAmount = [item.originalLineAmount, item.line_total, item.lineTotal]
+    .map(Number)
+    .find(amount => Number.isFinite(amount) && amount > 0);
+  return lineAmount === undefined ? 0 : lineAmount / quantity;
+}
+
+export function isManualMeasuredPour(item = {}) {
+  return isMeasuredPour(item) && getConfiguredUnitPrice(item) <= 0;
 }
 
 export function getOrderItemUnitPrice(item = {}) {
   if (isConfiguredServing(item)) {
     return Number(item.price ?? item.unit_price ?? item.originalUnitPrice ?? item.original_unit_price ?? 0);
   }
-  const rawUnitPrice = item.drink_serving
-    ? item.drink_serving.unit_selling_price ?? item.price ?? item.unit_price
-    : item.originalUnitPrice ?? item.original_unit_price ?? item.price ?? item.unit_price;
-  return Number(rawUnitPrice ?? 0);
+  if (isMeasuredPour(item)) {
+    if (Array.isArray(item.unitStates) && item.unitStates.length > 0) {
+      return item.unitStates.reduce((total, state) => {
+        const cashierPrice = Number(state?.cashierPricePerPour);
+        return total + (
+          Number.isFinite(cashierPrice) && cashierPrice > 0
+            ? cashierPrice
+            : getConfiguredUnitPrice(item)
+        );
+      }, 0) / item.unitStates.length;
+    }
+    return getConfiguredUnitPrice(item);
+  }
+  const servingPrice = Number(item.drink_serving?.unit_selling_price);
+  if (Number.isFinite(servingPrice) && servingPrice > 0) return servingPrice;
+  return getConfiguredUnitPrice(item);
 }
 
 export function getOrderItemOriginalAmount(item = {}) {
-  if (item.drink_serving) {
-    if (isManualMeasuredPour(item)) {
-      if (Array.isArray(item.unitStates)) {
-        return roundMoney(item.unitStates.reduce((total, state) => {
-          const cashierPrice = Number(state?.cashierPricePerPour);
-          return Number.isFinite(cashierPrice) && cashierPrice > 0
-            ? total + cashierPrice
-            : total;
-        }, 0));
-      }
-      if (item.cashierPriceOverride !== true) return 0;
+  if (isMeasuredPour(item)) {
+    const quantity = Number(item.quantity || 1);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      throw new Error('Order item price and quantity must be valid non-negative values.');
     }
+    if (Array.isArray(item.unitStates) && item.unitStates.length > 0) {
+      return roundMoney(item.unitStates.reduce((total, state) => {
+        const cashierPrice = Number(state?.cashierPricePerPour);
+        return total + (
+          Number.isFinite(cashierPrice) && cashierPrice > 0
+            ? cashierPrice
+            : getConfiguredUnitPrice(item)
+        );
+      }, 0));
+    }
+    return roundMoney(getOrderItemUnitPrice(item) * quantity);
+  }
+
+  if (item.drink_serving) {
     const unitPrice = getOrderItemUnitPrice(item);
     const quantity = Number(item.quantity || 1);
     if (!Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(quantity) || quantity <= 0) {
@@ -59,18 +104,18 @@ export function getOrderItemWaivedAmount(item = {}) {
 
 export function getOrderItemPayableAmount(item = {}) {
   const originalAmount = getOrderItemOriginalAmount(item);
-  if (isManualMeasuredPour(item)
+  if (isMeasuredPour(item)
     && Array.isArray(item.unitStates)
+    && item.unitStates.length > 0
     && item.complimentary !== true
     && Number(item.complimentaryWaivedAmount || 0) <= 0) {
-    return roundMoney(item.unitStates.reduce((total, state) => {
-      const cashierPrice = Number(state?.cashierPricePerPour);
-      return Number.isFinite(cashierPrice) && cashierPrice > 0
-        ? total + cashierPrice
-        : total;
-    }, 0));
+    return originalAmount;
   }
   const storedPayable = Number(item.payableAmount);
+  if (isMeasuredPour(item) && item.complimentary !== true && originalAmount > 0
+      && Number.isFinite(storedPayable) && storedPayable === 0) {
+    return originalAmount;
+  }
   if (Number.isFinite(storedPayable) && storedPayable >= 0 && storedPayable <= originalAmount) {
     return roundMoney(storedPayable);
   }
@@ -101,12 +146,11 @@ export function getOrderItemUnitStates(item = {}) {
 export function getOrderItemUnitPayableAmount(item = {}, unitIndex = 0) {
   const count = getOrderItemUnitCount(item);
   if (!Number.isInteger(unitIndex) || unitIndex < 0 || unitIndex >= count) return 0;
-  if (isManualMeasuredPour(item)
-    && Array.isArray(item.unitStates)) {
+  if (isMeasuredPour(item) && Array.isArray(item.unitStates) && item.unitStates.length > 0) {
     const cashierPrice = Number(item.unitStates[unitIndex]?.cashierPricePerPour);
     return Number.isFinite(cashierPrice) && cashierPrice > 0
       ? roundMoney(cashierPrice)
-      : 0;
+      : roundMoney(getConfiguredUnitPrice(item));
   }
   const cashierPrice = Number(item.unitStates?.[unitIndex]?.cashierPricePerPour);
   if (Number.isFinite(cashierPrice) && cashierPrice > 0) return roundMoney(cashierPrice);

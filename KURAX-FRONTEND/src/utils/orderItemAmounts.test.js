@@ -31,7 +31,7 @@ test("drink serving totals use the selected serving price instead of the bottle 
   assert.equal(getOrderItemPayableAmount(item), 50000);
 });
 
-test("measured pours use cashier prices only and keep unpriced units at zero", () => {
+test("measured pours use the configured price unless a cashier overrides a unit", () => {
   const item = {
     price: 5000,
     line_total: 5000,
@@ -41,21 +41,42 @@ test("measured pours use cashier prices only and keep unpriced units at zero", (
     unitStates: [{ cashierPricePerPour: 8000 }, {}],
   };
 
-  assert.equal(getOrderItemUnitPrice(item), 4000);
-  assert.equal(getOrderItemPayableAmount(item), 8000);
+  assert.equal(getOrderItemUnitPrice(item), 6500);
+  assert.equal(getOrderItemPayableAmount(item), 13000);
 });
 
-test("legacy system estimates are ignored for measured pours without cashier pricing", () => {
+test("measured pours fall back to their menu price when the serving snapshot is zero", () => {
   const item = {
-    price: 5000,
-    line_total: 5000,
+    price: 90000,
+    line_total: 0,
+    originalLineAmount: 0,
+    payableAmount: 0,
     quantity: 1,
     serving_volume_ml: 50,
-    drink_serving: { volume_ml: 50, unit_selling_price: 5000 },
+    drink_serving: { volume_ml: 50, unit_selling_price: 0 },
   };
 
-  assert.equal(getOrderItemUnitPrice(item), 0);
-  assert.equal(getOrderItemPayableAmount(item), 0);
+  assert.equal(getOrderItemUnitPrice(item), 90000);
+  assert.equal(getOrderItemPayableAmount(item), 90000);
+});
+
+test("bill total includes the configured price of a measured pour", () => {
+  const items = [
+    { name: "Mushroom Soup", price: 15000, quantity: 1 },
+    { name: "Daiquiri", price: 30000, quantity: 1 },
+    {
+      name: "Martini",
+      price: 90000,
+      originalLineAmount: 0,
+      payableAmount: 0,
+      quantity: 1,
+      serving_volume_ml: 50,
+      drink_serving: { volume_ml: 50, unit_selling_price: 0 },
+    },
+  ];
+
+  const total = items.reduce((sum, item) => sum + getOrderItemPayableAmount(item), 0);
+  assert.equal(total, 135000);
 });
 
 test("configured wine glasses keep their saved price despite having a serving volume", () => {

@@ -9,6 +9,7 @@ import { downloadReportPdf } from './reportExport';
 import DepartmentInventory from './DepartmentInventory';
 import { useData } from '../customer/components/context/DataContext';
 import { isCompletedTicket, isCompletedTodayTicket } from '../utils/departmentTicketStatus.js';
+import { groupIncompleteStationTickets } from '../utils/stationTicketGrouping.js';
 import { notifyStationOrder } from '../utils/stationAlert';
 
 const DEPARTMENTS = {
@@ -275,16 +276,24 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
 
   async function claimAllProductionItems(event, ticket) {
     event.preventDefault();
-    const pin = claimAllPins[ticket.id] || '';
+    const ticketKey = ticket.groupKey || ticket.id;
+    const pin = claimAllPins[ticketKey] || '';
     if (!config || claimingBusy || !/^\d{4,8}$/.test(pin)) return;
     setClaimingBusy(true);
     setError('');
     try {
-      await request(`/api/production/tickets/${ticket.id}/claim-all`, session.token, {
-        method: 'POST',
-        body: { pin, station: config.productionStation },
-      });
-      setClaimAllPins(current => ({ ...current, [ticket.id]: '' }));
+      const ticketIds = [...new Set(
+        (ticket.items || [])
+          .filter(item => String(item.production_status || '').toLowerCase() === 'unclaimed')
+          .map(item => item._sourceTicketId || ticket.id)
+      )];
+      for (const ticketId of ticketIds) {
+        await request(`/api/production/tickets/${ticketId}/claim-all`, session.token, {
+          method: 'POST',
+          body: { pin, station: config.productionStation },
+        });
+      }
+      setClaimAllPins(current => ({ ...current, [ticketKey]: '' }));
       setRefreshCounter(value => value + 1);
     } catch (claimError) {
       setError(claimError.message);
@@ -317,9 +326,10 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
 
   async function notifyAllProductionSenders(ticket, items) {
     if (!session?.token || claimingBusy || !items.length) return;
+    const ticketKey = ticket.groupKey || ticket.id;
     setClaimingBusy(true);
     setError('');
-    setNotificationResults(current => ({ ...current, [ticket.id]: null }));
+    setNotificationResults(current => ({ ...current, [ticketKey]: null }));
     let notifiedCount = 0;
     const failures = [];
     try {
@@ -340,7 +350,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
       }
       setNotificationResults(current => ({
         ...current,
-        [ticket.id]: failures.length
+        [ticketKey]: failures.length
           ? { failed: true, message: `Notified ${notifiedCount} of ${items.length} items. ${failures.join('; ')}` }
           : { failed: false, message: `Waiter notified for all ${notifiedCount} items.` },
       }));
@@ -721,10 +731,11 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
   const summary = report?.summary || {};
   const currentDate = selectedBusinessDate;
   const activeTickets = tickets.filter(ticket => !isCompletedTicket(ticket));
+  const activeTicketGroups = groupIncompleteStationTickets(activeTickets);
   const completedTodayCount = tickets.filter(ticket => isCompletedTodayTicket(ticket, currentDate)).length;
   const visibleTickets = ticketView === 'completed'
     ? tickets.filter(isCompletedTicket)
-    : activeTickets;
+    : activeTicketGroups;
   const searchedTickets = visibleTickets.filter(ticket =>
     String(ticket.table_name || 'Walk-in').toLowerCase().includes(tableSearch.trim().toLowerCase())
   );
@@ -816,11 +827,13 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
         {tab === 'orders' && !isManagement && <section>
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3"><div className="flex w-full flex-wrap items-center gap-2"><label className="relative block w-full sm:w-48"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" /><input aria-label="Search tables" type="search" placeholder="Search tables..." value={tableSearch} onChange={event => setTableSearch(event.target.value)} className="w-full rounded-lg border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm" /></label><button onClick={() => setTicketView('active')} className={`rounded-lg px-3 py-2 text-xs font-bold ${ticketView === 'active' ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-600'}`}>Active</button><button onClick={() => setTicketView('completed')} className={`rounded-lg px-3 py-2 text-xs font-bold ${ticketView === 'completed' ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-600'}`}>Completed</button><button onClick={() => setShowStationQueue(true)} className="hidden items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-zinc-950 hover:bg-amber-300 sm:inline-flex">Open station <ArrowRight size={16} /></button></div></div>
           <div className="mb-4 hidden grid-cols-2 gap-3 sm:grid sm:grid-cols-3 xl:grid-cols-6">{[
-            ['Open', activeTickets.length], ['Pending', activeTickets.filter(ticket => String(ticket.status || '').toLowerCase() === 'pending').length], ['Preparing', activeTickets.filter(ticket => String(ticket.status || '').toLowerCase() === 'preparing').length], ['Completed today', completedTodayCount],
+            ['Open', activeTicketGroups.length], ['Pending', activeTicketGroups.filter(ticket => String(ticket.status || '').toLowerCase() === 'pending').length], ['Preparing', activeTicketGroups.filter(ticket => String(ticket.status || '').toLowerCase() === 'preparing').length], ['Completed today', completedTodayCount],
             ['Voided items', voidedProductionItems.length], ['Voided quantity / total', `${voidedProductionQuantity} · ${money(voidedProductionValue)}`],
           ].map(([label, value]) => <div key={label} className="rounded-xl border border-zinc-200 bg-white p-4"><p className="text-xs font-bold uppercase tracking-wider text-zinc-500">{label}</p><p className="mt-2 text-2xl font-black">{value}</p></div>)}</div>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {searchedTickets.map(ticket => {
+              const ticketKey = ticket.groupKey || ticket.id;
+              const orderIds = ticket.orderIds || [ticket.order_id];
               const workers = Array.isArray(ticket.workers) && ticket.workers.length
                 ? ticket.workers
                 : [...new Set((ticket.items || []).map(item => item.assignedTo || item.assigned_to).filter(Boolean))];
@@ -830,17 +843,19 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
               ));
               const itemsAwaitingNotification = (ticket.items || []).filter(needsWaiterNotification);
               return (
-                <article key={ticket.id} className="flex min-h-[360px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
+                <article key={ticketKey} className="flex min-h-[360px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
                   <header className="shrink-0 border-b border-zinc-100 bg-zinc-50 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="text-xs font-black uppercase tracking-widest text-amber-800">Order #{ticket.order_id} · Table {ticket.table_name || 'Walk-in'}</p>
+                        <p className="text-xs font-black uppercase tracking-widest text-amber-800">
+                          Order{orderIds.length === 1 ? '' : 's'} #{orderIds.join(', #')} · Table {ticket.table_name || 'Walk-in'}
+                        </p>
                         <p className="mt-1 text-xl font-black">{money(ticket.total)}</p>
                       </div>
                       <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-900">{ticket.status}</span>
                     </div>
                     <p className="mt-2 text-[10px] font-bold uppercase tracking-wide text-zinc-500">
-                      Sent by {ticket.staff_role || 'Waiter'}: {stationSenderName(ticket)}
+                      Sent by {ticket.groupTickets?.length > 1 ? 'multiple staff members' : `${ticket.staff_role || 'Waiter'}: ${stationSenderName(ticket)}`}
                     </p>
                   </header>
                   <div className="flex-1 space-y-3 overflow-y-auto p-4">
@@ -851,18 +866,18 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                         </p>
                         <form onSubmit={event => claimAllProductionItems(event, ticket)}
                           className="flex flex-wrap items-center gap-2">
-                          <input aria-label={`Staff PIN to claim all items for order ${ticket.order_id}`}
+                          <input aria-label={`Staff PIN to claim all items for order ${orderIds.join(', ')}`}
                             type="password" inputMode="numeric" autoComplete="one-time-code"
                             pattern="[0-9]{4,8}" minLength={4} maxLength={8} required
-                            value={claimAllPins[ticket.id] || ''}
+                            value={claimAllPins[ticketKey] || ''}
                             onChange={event => setClaimAllPins(current => ({
                               ...current,
-                              [ticket.id]: event.target.value.replace(/\D/g, ''),
+                              [ticketKey]: event.target.value.replace(/\D/g, ''),
                             }))}
                             placeholder="Enter staff PIN" disabled={claimingBusy}
                             className="w-36 rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs tracking-widest disabled:opacity-50" />
                           <button type="submit"
-                            disabled={claimingBusy || !/^\d{4,8}$/.test(claimAllPins[ticket.id] || '')}
+                            disabled={claimingBusy || !/^\d{4,8}$/.test(claimAllPins[ticketKey] || '')}
                             className="rounded-md bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-zinc-950 disabled:opacity-50">
                             {claimingBusy ? 'Claiming…' : 'Claim all'}
                           </button>
@@ -884,9 +899,9 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                             <BellRing size={13} />{claimingBusy ? 'Notifying…' : 'Notify all'}
                           </button>
                         </div>
-                        {notificationResults[ticket.id]?.message && (
-                          <p role={notificationResults[ticket.id].failed ? 'alert' : 'status'} className={`mt-2 text-xs ${notificationResults[ticket.id].failed ? 'text-rose-800' : 'text-emerald-800'}`}>
-                            {notificationResults[ticket.id].message}
+                        {notificationResults[ticketKey]?.message && (
+                          <p role={notificationResults[ticketKey].failed ? 'alert' : 'status'} className={`mt-2 text-xs ${notificationResults[ticketKey].failed ? 'text-rose-800' : 'text-emerald-800'}`}>
+                            {notificationResults[ticketKey].message}
                           </p>
                         )}
                       </div>
@@ -913,6 +928,9 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                           {isVoidedProductionItem(item) ? 'Voided' : item.production_status === 'Completed' ? 'Ready' : item.production_status || 'Unclaimed'}
                           {' · Claimed by '}{item.claimed_by || (isAssignedItem(item) ? item.production_staff_name || item.assignedTo || item.assigned_to : 'Unclaimed')}
                         </span>
+                        {item._sourceOrderId && (
+                          <small className="mt-1 block text-[10px] font-semibold text-zinc-500">Order #{item._sourceOrderId}</small>
+                        )}
                         {isVoidedProductionItem(item) && <small className="mt-1 block font-bold text-rose-700">Voided sales value: {money(productionItemValue(item))}</small>}
                         {item.note && <small className="mt-1 block rounded bg-amber-50 p-2 text-zinc-600">{item.note}</small>}
                         {item.production_work_id && (
@@ -924,7 +942,7 @@ export default function DepartmentHod({ department: departmentKey = 'all', embed
                                 <BellRing size={13} />{notificationSending ? 'Sending…' : 'Notify waiter'}
                               </button>
                             )}
-                            {senderNotified && <span className="text-xs font-semibold text-emerald-700">Sent to {stationSenderName(ticket)} to serve</span>}
+                            {senderNotified && <span className="text-xs font-semibold text-emerald-700">Sent to {item._sourceSenderName || stationSenderName(ticket)} to serve</span>}
                           </div>
                         )}
                         {claimingWorkId === item.production_work_id && (

@@ -27,7 +27,10 @@ export default function WaiterLayout() {
     if (!savedUser) return;
     if (!location.state?.tableName) return;
 
-    setSelectedTableData({ name: location.state.tableName, items: [] });
+    setSelectedTableData({
+      name: location.state.tableName,
+      items: Array.isArray(location.state.items) ? location.state.items : [],
+    });
     navigate(`${location.pathname}${location.search}`, {
       replace: true,
       state: { ...location.state, tableName: undefined, openSidebar: false },

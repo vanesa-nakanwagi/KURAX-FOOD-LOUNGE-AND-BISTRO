@@ -49,6 +49,23 @@ test("measured pour unit expansion preserves cashier prices and leaves unpriced 
   assert.equal(rows[1].payableAmount, 0);
 });
 
+test("measured pours with a menu price show that price on every unit", () => {
+  const rows = expandOrderItemUnits({
+    name: "Martini",
+    quantity: 2,
+    price: 90000,
+    originalLineAmount: 0,
+    payableAmount: 0,
+    serving_volume_ml: 50,
+    drink_serving: { volume_ml: 50, unit_selling_price: 0 },
+    unitStates: [{}, {}],
+  });
+
+  assert.deepEqual(rows.map(row => row.price), [90000, 90000]);
+  assert.deepEqual(rows.map(row => row.payableAmount), [90000, 90000]);
+  assert.deepEqual(rows.map(row => row.cashierPriceOverride), [false, false]);
+});
+
 test("configured wine glass unit expansion retains the saved serving price", () => {
   const rows = expandOrderItemUnits({
     name: "Four Cousins Sweet White 1.5L (Wine Glass)",

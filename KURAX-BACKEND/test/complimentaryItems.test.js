@@ -8,6 +8,7 @@ import {
   getOrderItemUnitPayableAmount,
   getOrderItemWaivedAmount,
   getOrderPayableTotal,
+  isManualMeasuredPour,
   markOrderItemPaidAfterComplimentaryConfirmation,
 } from '../helpers/complimentaryItems.js';
 
@@ -132,6 +133,22 @@ test('drink serving price overrides stale bottle-level order amounts', () => {
   assert.equal(getOrderItemOriginalAmount(serving), 5000);
   assert.equal(getOrderItemPayableAmount(serving), 5000);
   assert.equal(getOrderPayableTotal([serving]), 5000);
+});
+
+test('measured pour uses its saved menu price when its serving snapshot is zero', () => {
+  const serving = {
+    name: 'Martini',
+    quantity: 1,
+    price: 90000,
+    originalLineAmount: 0,
+    payableAmount: 0,
+    serving_volume_ml: 50,
+    drink_serving: { volume_ml: 50, unit_selling_price: 0 },
+  };
+
+  assert.equal(isManualMeasuredPour(serving), false);
+  assert.equal(getOrderItemOriginalAmount(serving), 90000);
+  assert.equal(getOrderItemPayableAmount(serving), 90000);
 });
 
 test('configured serving units keep their saved prices instead of requiring cashier pour prices', () => {

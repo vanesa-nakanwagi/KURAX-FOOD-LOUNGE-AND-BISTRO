@@ -249,6 +249,7 @@ export default function AccountantLayout() {
   const [profitLoad, setProfitLoad] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState(() => (systemBusinessDate || kampalaDate()).slice(0, 7));
   const previousBusinessMonthRef = useRef((systemBusinessDate || kampalaDate()).slice(0, 7));
+  const liveSummaryRequestRef = useRef(null);
   useEffect(() => {
     const nextMonth = (systemBusinessDate || kampalaDate()).slice(0, 7);
     const previousMonth = previousBusinessMonthRef.current;
@@ -263,18 +264,31 @@ export default function AccountantLayout() {
 
   // ── FETCH LIVE SUMMARY ──────────────────────────────────────────────────────
   const fetchLiveSummary = useCallback(async () => {
+    if (liveSummaryRequestRef.current) return liveSummaryRequestRef.current;
+
+    const request = (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/accountant/today?date=${encodeURIComponent(businessDate)}&t=${Date.now()}`);
+        if (res.ok) {
+          const data = await res.json();
+          setLiveSummary(data);
+        }
+      } catch (e) { console.error("live summary error:", e); }
+    })();
+    liveSummaryRequestRef.current = request;
+
     try {
-      const res = await fetch(`${API_URL}/api/accountant/today?date=${encodeURIComponent(businessDate)}&t=${Date.now()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setLiveSummary(data);
+      await request;
+    } finally {
+      if (liveSummaryRequestRef.current === request) {
+        liveSummaryRequestRef.current = null;
       }
-    } catch (e) { console.error("live summary error:", e); }
+    }
   }, [businessDate]);
 
   useEffect(() => {
     fetchLiveSummary();
-    const id = setInterval(fetchLiveSummary, 15000);
+    const id = setInterval(fetchLiveSummary, 30000);
     return () => clearInterval(id);
   }, [fetchLiveSummary]);
 

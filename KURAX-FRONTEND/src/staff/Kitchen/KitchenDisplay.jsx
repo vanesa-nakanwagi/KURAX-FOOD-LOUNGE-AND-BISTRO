@@ -12,6 +12,7 @@ import {
 import API_URL from "../../config/api";
 import { notifyStationOrder, playSynthBang, unlockStationAudio } from "../../utils/stationAlert";
 import { formatKampalaDateTime } from "../../utils/kampalaDateTime";
+import { groupIncompleteStationTickets } from "../../utils/stationTicketGrouping.js";
 
 function formatMoney(value) {
   return `UGX ${Number(value || 0).toLocaleString()}`;
@@ -93,7 +94,9 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
 
       <div className={`p-4 shrink-0 ${headerBg} border-b border-zinc-100`}>
         <div className="flex justify-between items-start mb-2">
-          <div><p className="text-xs font-black uppercase tracking-widest text-amber-800">Order #{order.id} · Table {order.table_name || order.tableName}</p><h2 className="mt-1 text-xl font-black text-zinc-900">{formatMoney(orderTotal)}</h2></div>
+          <div><p className="text-xs font-black uppercase tracking-widest text-amber-800">
+            {order.orderIds?.length > 1 ? `Orders #${order.orderIds.join(", #")}` : `Order #${order.id}`} · Table {order.table_name || order.tableName}
+          </p><h2 className="mt-1 text-xl font-black text-zinc-900">{formatMoney(orderTotal)}</h2></div>
           <span className={`text-sm font-black italic flex items-center gap-1.5 px-3 py-1 rounded-full
             ${isDelayed ? "bg-rose-100 text-rose-800" : "bg-white border border-zinc-200 text-zinc-600"}`}>
             <Clock size={12}/> {minutesAgo}m
@@ -107,7 +110,7 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
             {order.staff_role || "WAITER"}
           </span>
           <p className="text-[10px] font-black uppercase text-zinc-500">
-            {order.staff_name || order.waiterName || "Staff"}
+            {order.groupTickets?.length > 1 ? "Multiple orders" : order.staff_name || order.waiterName || "Staff"}
           </p>
           <span className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase tracking-wider ${isReady ? 'bg-emerald-100 text-emerald-800' : isPreparing ? 'bg-amber-100 text-amber-900' : 'bg-zinc-100 text-zinc-600'}`}>{order.status}</span>
           {isDelayed && (
@@ -148,19 +151,19 @@ function OrderCard({ order, onUpdateStatus, isProductionWorker, onProductionStat
 
       {!isProductionWorker && <div className="p-4 bg-zinc-50 border-t border-zinc-100 shrink-0">
         {!isProductionWorker && order.status === "Pending" && (
-          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Preparing")}
+          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Preparing", order.groupTickets)}
             className="w-full py-3 bg-amber-400 text-zinc-950 font-black rounded-lg flex items-center justify-center gap-2 text-[11px] uppercase active:scale-95 transition-all shadow-sm">
             <Flame size={16}/> Start Fire
           </button>
         )}
         {!isProductionWorker && isPreparing && (
-          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Ready")}
+          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Ready", order.groupTickets)}
             className="w-full py-3 bg-emerald-600 text-white font-black rounded-lg flex items-center justify-center gap-2 text-[11px] uppercase active:scale-95 transition-all shadow-sm">
             <CheckCircle size={16}/> Dish Ready — Notify Waiter
           </button>
         )}
         {!isProductionWorker && isReady && (
-          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Preparing")}
+          <button onClick={() => onUpdateStatus(order.id, order._ticketId, "Preparing", order.groupTickets)}
             className="w-full py-3 bg-white text-zinc-600 border border-zinc-200 font-black rounded-lg flex items-center justify-center gap-2 text-[11px] uppercase active:scale-95 transition-all">
             <RotateCcw size={14}/> Return to Preparing
           </button>
@@ -213,6 +216,7 @@ export default function KitchenDisplay() {
   const [showSummary,   setShowSummary]   = useState(false);
   const [shiftStats,    setShiftStats]    = useState({ totalOrders: 0, totalItems: 0, chefs: [] });
   const [ticketOrderIds, setTicketOrderIds] = useState([]);
+  const [ticketUpdateError, setTicketUpdateError] = useState("");
 
   const ticketMapRef = useRef({});
   const seenTicketOrderIdsRef = useRef(new Set());
@@ -280,6 +284,7 @@ export default function KitchenDisplay() {
   // FIX: added day_cleared and shift_cleared checks so accountant close-day
   //      immediately empties the kitchen board without needing a manual refresh.
   const filteredOrders = useMemo(() =>
+    groupIncompleteStationTickets(
     (orders || [])
       .filter(order => {
         if (isProductionWorker) return false;
@@ -337,26 +342,52 @@ export default function KitchenDisplay() {
         const p = { Pending: 0, Preparing: 1, Ready: 2 };
         return (p[a.status] ?? 3) - (p[b.status] ?? 3);
       }),
+      { orderIdField: "id", ticketIdField: "_ticketId" },
+    ),
   [orders, searchQuery, ticketOrderIds, isVisibleKitchenItem, isProductionWorker, claimedWorkByOrder]);
 
   // ── Update status ─────────────────────────────────────────────────────────
-  const updateStatus = useCallback(async (orderId, ticketId, newStatus) => {
-    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, kitchen_ticket_status: newStatus } : o));
+  const updateStatus = useCallback(async (orderId, ticketId, newStatus, groupTickets = []) => {
+    setTicketUpdateError("");
+    const members = groupTickets.length ? groupTickets : [{
+      id: orderId,
+      _ticketId: ticketId,
+      status: orders.find(order => Number(order.id) === Number(orderId))?.kitchen_ticket_status || "Pending",
+    }];
+    const targets = members.filter(member => (
+      newStatus === "Preparing"
+        ? ["Pending", "Ready"].includes(member.status)
+        : newStatus === "Ready"
+          ? member.status === "Preparing"
+          : true
+    ));
+    const targetIds = new Set(targets.map(member => Number(member.id)));
+    setOrders(prev => prev.map(order => targetIds.has(Number(order.id))
+      ? { ...order, kitchen_ticket_status: newStatus }
+      : order));
     try {
-      const tId = ticketId || ticketMapRef.current[orderId];
-      if (tId) {
-        const response = await fetch(`${API_URL}/api/kitchen/tickets/${tId}/status`, {
-          method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${savedUser.token || ""}` },
-          body: JSON.stringify({ status: newStatus }),
-        });
-        if (!response.ok) throw new Error("Could not update Kitchen ticket status.");
-      }
+      const failures = await Promise.all(targets.map(async member => {
+        const tId = member._ticketId || ticketMapRef.current[member.id];
+        if (!tId) return `Order #${member.id}: ticket is not available`;
+        try {
+          const response = await fetch(`${API_URL}/api/kitchen/tickets/${tId}/status`, {
+            method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${savedUser.token || ""}` },
+            body: JSON.stringify({ status: newStatus }),
+          });
+          return response.ok ? null : `Order #${member.id}: ticket update failed`;
+        } catch (error) {
+          return `Order #${member.id}: ${error.message}`;
+        }
+      }));
+      const failedOrders = failures.filter(Boolean);
+      if (failedOrders.length) throw new Error(failedOrders.join("; "));
       refreshData?.();
     } catch (err) {
       console.error("Status update failed:", err);
+      setTicketUpdateError(err.message);
       refreshData?.();
     }
-  }, [setOrders, refreshData, savedUser.token]);
+  }, [orders, setOrders, refreshData, savedUser.token]);
 
   // ── End Shift ─────────────────────────────────────────────────────────────
   const handleShiftReset = async () => {
@@ -481,6 +512,7 @@ export default function KitchenDisplay() {
       </header>
 
       {/* ── ORDERS GRID ── */}
+      {ticketUpdateError && <p role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800">{ticketUpdateError}</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 overflow-y-auto pb-16 custom-scrollbar flex-1">
         {filteredOrders.length === 0 ? (
           <div className="col-span-full flex flex-col items-center justify-center py-32 opacity-20">

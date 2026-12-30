@@ -63,7 +63,7 @@ test('production unit-price SQL uses cashier pour overrides and falls back for o
   assert.match(expression, /source_item\.value->'drink_serving'->>'unit_selling_price'/);
 });
 
-test('unpriced measured pours have no production value until a cashier override exists', () => {
+test('unpriced measured pours stay at zero while configured prices remain eligible', () => {
   const expression = orderItemCashierAdjustedUnitPriceSql('source_item.value');
 
   assert.match(expression, /serving_volume_ml/);
@@ -71,7 +71,8 @@ test('unpriced measured pours have no production value until a cashier override 
   assert.match(expression, /wine_glass/);
   assert.match(expression, /cashierPriceOverride/);
   assert.match(expression, /cashierPricePerPour/);
-  assert.match(expression, /ELSE 0 END/);
+  assert.match(expression, /<= 0\s+THEN 0/);
+  assert.match(expression, /NULLIF\(NULLIF\(source_item\.value->'drink_serving'->>'unit_selling_price', ''\)::numeric, 0\)/);
 });
 
 test('serving totals use cashier-set per-pour prices and exclude voided units', () => {

@@ -472,7 +472,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
     event.preventDefault();
     if (!cart.length) return setError('Add a package before submitting the order.');
     const submitted = await runAction(async () => {
-      await request('/orders', session.token, {
+      const result = await request('/orders', session.token, {
         method: 'POST', body: {
           table_id: table,
           notes: orderNotes,
@@ -483,7 +483,10 @@ export default function ShishaDepartment({ requiredRole = null }) {
       setTable('');
       setOrderNotes('');
       navigateToTab('my-orders');
-    }, 'Shisha order sent to the station.');
+      return result;
+    }, result => result?.reused_existing_order
+      ? `Items added to open Shisha order ${result.reference} and sent to the station.`
+      : `New Shisha order ${result.reference} sent to the station.`);
     if (submitted) setIsCartOpen(false);
   }
 
@@ -1146,6 +1149,9 @@ export default function ShishaDepartment({ requiredRole = null }) {
             </div>
             <div className="grid gap-4 overflow-y-auto p-4 sm:p-5">
               <Field label="Table number" value={table} onChange={event => setTable(event.target.value)} placeholder="e.g. 5" required />
+              <p className="-mt-2 text-xs text-zinc-500">
+                Items join your open, unpaid Shisha order for this table today. Served or payment-requested orders start a new ticket.
+              </p>
               <label className="grid gap-1.5 text-xs font-semibold text-zinc-600">
                 Order notes
                 <textarea

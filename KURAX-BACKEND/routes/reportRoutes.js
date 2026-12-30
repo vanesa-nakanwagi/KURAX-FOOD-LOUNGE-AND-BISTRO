@@ -470,6 +470,32 @@ router.get('/discount-audit', async (req, res) => {
     return res.status(400).json({ error: 'Provide valid startDate and endDate values in YYYY-MM-DD format.' });
   }
 
+  const isUnitVoidRequest = `vr.item_name ~* (' ' || CHR(183) || ' Unit [0-9]+$')`;
+  const voidItemQuantity = `GREATEST(COALESCE(NULLIF(void_item.item->>'quantity', '')::numeric, 1), 1)`;
+  const voidItemOriginalLineAmount = `NULLIF(NULLIF(void_item.item->>'originalLineAmount', '')::numeric, 0)`;
+  const voidItemUnitPrice = `COALESCE(
+    NULLIF(NULLIF(void_item.item->'drink_serving'->>'unit_selling_price', '')::numeric, 0),
+    NULLIF(NULLIF(void_item.item->>'originalUnitPrice', '')::numeric, 0),
+    NULLIF(NULLIF(void_item.item->>'original_unit_price', '')::numeric, 0),
+    NULLIF(NULLIF(void_item.item->>'price', '')::numeric, 0),
+    NULLIF(NULLIF(void_item.item->>'unit_price', '')::numeric, 0),
+    0
+  )`;
+  const fallbackVoidAmount = `CASE
+    WHEN ${voidItemOriginalLineAmount} IS NOT NULL THEN
+      CASE WHEN ${isUnitVoidRequest}
+        THEN ${voidItemOriginalLineAmount} / ${voidItemQuantity}
+        ELSE ${voidItemOriginalLineAmount}
+      END
+    ELSE ${voidItemUnitPrice} * COALESCE(
+      NULLIF(vr.original_quantity, 0),
+      CASE WHEN ${isUnitVoidRequest} THEN 1
+        ELSE NULLIF(void_item.item->>'quantity', '')::numeric
+      END,
+      1
+    )
+  END`;
+
   try {
     const [salesResult, specialResult, menuResult, voidResult] = await Promise.all([
       pool.query(
@@ -532,19 +558,50 @@ router.get('/discount-audit', async (req, res) => {
       pool.query(
         `SELECT vr.id, vr.order_id, vr.item_name, vr.reason, vr.table_name,
                 vr.waiter_name, vr.approved_by, vr.resolved_at,
-                COALESCE((
-                  SELECT SUM(COALESCE(NULLIF(line.item->>'originalLineAmount', '')::numeric,
-                    COALESCE(NULLIF(line.item->>'originalUnitPrice', '')::numeric,
-                      NULLIF(line.item->>'price', '')::numeric,
-                      NULLIF(line.item->>'unit_price', '')::numeric, 0)
-                    * COALESCE(NULLIF(line.item->>'quantity', '')::numeric, 1)))
-                  FROM jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS line(item)
-                  WHERE LOWER(COALESCE(line.item->>'name', '')) = LOWER(vr.item_name)
-                    AND (COALESCE(line.item->>'voidProcessed', 'false') = 'true'
-                      OR UPPER(COALESCE(line.item->>'status', '')) = 'VOIDED')
+                GREATEST(COALESCE(
+                  NULLIF(vr.original_price, 0) * COALESCE(
+                    NULLIF(vr.original_quantity, 0),
+                    CASE WHEN ${isUnitVoidRequest} THEN 1
+                      ELSE NULLIF(void_item.item->>'quantity', '')::numeric
+                    END,
+                    1
+                  ),
+                  ${fallbackVoidAmount},
+                  0
                 ), 0) AS void_amount
          FROM public.void_requests vr
          LEFT JOIN public.orders o ON o.id = vr.order_id
+         LEFT JOIN LATERAL (
+           SELECT order_items.item
+           FROM jsonb_array_elements(
+             CASE WHEN jsonb_typeof(o.items) = 'array' THEN o.items ELSE '[]'::jsonb END
+           ) AS order_items(item)
+           WHERE order_items.item->>'voidRequestId' = vr.id::text
+             OR EXISTS (
+               SELECT 1
+               FROM jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(order_items.item->'unitStates') = 'array'
+                   THEN order_items.item->'unitStates' ELSE '[]'::jsonb END
+               ) AS unit_states(state)
+               WHERE unit_states.state->>'voidRequestId' = vr.id::text
+             )
+             OR LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(
+               REGEXP_REPLACE(vr.item_name, ' ' || CHR(183) || ' Unit [0-9]+$', '', 'i')
+             ))
+           ORDER BY CASE
+             WHEN order_items.item->>'voidRequestId' = vr.id::text THEN 0
+             WHEN EXISTS (
+               SELECT 1
+               FROM jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(order_items.item->'unitStates') = 'array'
+                   THEN order_items.item->'unitStates' ELSE '[]'::jsonb END
+               ) AS unit_states(state)
+               WHERE unit_states.state->>'voidRequestId' = vr.id::text
+             ) THEN 0
+             ELSE 1
+           END
+           LIMIT 1
+         ) void_item ON true
          WHERE vr.status = 'Approved'
            AND COALESCE(
              o.business_date,

@@ -1060,15 +1060,41 @@ export default function CashierDashboard({ onCashCounterChange }) {
           setRequestingApproval(false);
           return;
         }
+        const paidNow = Number(
+          result.paid_now
+          ?? paidNowLines.reduce((sum, payment) => sum + Number(payment.amount), 0)
+        );
+        const creditAmount = Number(result.credit_amount ?? creditLine.amount);
+        setConfirmedReceipt({
+          title: "PAYMENT RECEIPT",
+          reference: `POS-${order.id}-PARTIAL`,
+          date: new Date().toISOString(),
+          table: order.table_name || "",
+          customer: creditName.trim(),
+          staff: order.requested_by,
+          items: [{
+            name: order.label || "Order payment",
+            quantity: 1,
+            total: cashierAmountDue,
+          }],
+          total: cashierAmountDue,
+          amountReceived: paidNow,
+          amountPaid: paidNow,
+          balance: creditAmount,
+          paymentMethod: paidNowLines
+            .map(payment => `${payment.method} ${formatFullAmount(payment.amount)}`)
+            .join(" + "),
+          transactionId: paidNowLines
+            .map(payment => payment.transaction_id)
+            .filter(Boolean)
+            .join(", "),
+          confirmedBy: cashierName,
+          efrisStatus: "Not Fiscalized",
+        });
         await fetchAll();
         refreshData();
         setProcessingOrder(null);
         setRequestingApproval(false);
-        alert(
-          `Partial payment recorded and credit balance forwarded to manager!\n\n`
-          + `Paid now: ${formatFullAmount(result.paid_now ?? paidNowLines.reduce((sum, payment) => sum + Number(payment.amount), 0))}\n`
-          + `Credit requested: ${formatFullAmount(result.credit_amount ?? creditLine.amount)}`
-        );
         return;
       }
 

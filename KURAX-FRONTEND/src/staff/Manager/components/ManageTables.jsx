@@ -560,6 +560,7 @@ function OrderCard({
   theme, 
   onServeItem,
   onServeAllItems,
+  onAddItems,
   onPayTable,
   onPayItem,
   onVoidItem,
@@ -1303,6 +1304,7 @@ export default function OrderHistory({ onAddItems }) {
         && getServiceTabItems(g.items || [], activeTab).length > 0;
     }).map(g => ({
       ...g,
+      tableItems: g.items,
       hasServedItems: getOrderServiceState(g.items || []).hasServedItems,
       items: getServiceTabItems(g.items || [], activeTab),
     })),
@@ -1400,6 +1402,7 @@ export default function OrderHistory({ onAddItems }) {
                   key={order.tableName}
                   order={order}
                   theme={theme}
+                  onAddItems={onAddItems}
                   tablePaymentPending={order.tablePaymentPending}
                   isPaying={isPaying}
                   isServing={isServing}
