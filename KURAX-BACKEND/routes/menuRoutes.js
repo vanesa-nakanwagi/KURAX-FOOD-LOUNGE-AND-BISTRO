@@ -8,8 +8,8 @@ import { readSessionToken } from '../middleware/sessionTokens.js';
 import { getEffectiveMenuPrice, parsePromotionSettings } from '../helpers/menuPromotions.js';
 import { getMenuOrderStation } from '../helpers/menuOrderRouting.js';
 import { getMenuInventoryMatchFields } from '../helpers/menuInventoryMatch.js';
-import { parseBottleVolumeMl } from '../helpers/drinkServing.js';
-import { normalizeInventoryUnit } from '../helpers/inventoryUnits.js';
+import { normalizeInventoryUnit, normalizeInventoryStation } from '../helpers/inventoryUnits.js';
+import { resolveBottleVolumeMl, resolveMenuInventoryMapping } from '../helpers/menuInventoryMapping.js';
 import { removeStoredMenuImage, uploadMenuImage } from '../helpers/menuImageStorage.js';
 import logActivity from '../utils/logsActivity.js';
 import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
@@ -125,50 +125,71 @@ async function parseAndValidateServingConfigurations(body = {}) {
     ['shot', shot.config],
     ['wine glass', wine.config],
   ].filter(([, config]) => config);
-  if (!configurations.length) {
-    return {
-      values: {
-        shot_inventory_item_id: null,
-        shot_volume_ml: null,
-        shot_price: null,
-        wine_inventory_item_id: null,
-        wine_glass_volume_ml: null,
-        wine_glass_price: null,
-      },
-    };
+  const mapping = resolveMenuInventoryMapping(body);
+  if (mapping.error) return mapping;
+  const inventoryItemId = mapping.inventoryItemId;
+  const bottleCapacityInput = String(body.bottle_volume_ml ?? '').trim();
+  if (!inventoryItemId && bottleCapacityInput) {
+    return { error: 'Select an inventory item before entering its bottle capacity.' };
   }
-  if (!['bar', 'barman'].includes(String(body.station || '').trim().toLowerCase())) {
+  if (!inventoryItemId && configurations.length) {
+    return { error: 'Select an inventory item before configuring shots or glasses.' };
+  }
+  if (configurations.length && !['bar', 'barman'].includes(String(body.station || '').trim().toLowerCase())) {
     return { error: 'Set Order Routing to Bar before configuring shots or wine glasses.' };
   }
-  const ids = [...new Set(configurations.map(([, config]) => config.inventoryItemId))];
-  const inventory = await pool.query(
-    `SELECT id, item_name, unit, station, category, is_active
-     FROM public.inventory_items
-     WHERE id = ANY($1::int[])`,
-    [ids]
-  );
-  const inventoryById = new Map(inventory.rows.map(item => [Number(item.id), item]));
+  let item = null;
+  if (inventoryItemId) {
+    const inventoryResult = await pool.query(
+      `SELECT id, item_name, unit, station, category, is_active
+       FROM public.inventory_items
+       WHERE id = $1 AND is_active IS TRUE`,
+      [inventoryItemId]
+    );
+    item = inventoryResult.rows[0] || null;
+    if (!item) return { error: 'Select an active inventory item.' };
+    const menuStation = normalizeInventoryStation(body.station);
+    const inventoryStation = normalizeInventoryStation(item.station);
+    const isDrinkMenu = String(body.category || '').trim().toLowerCase() === 'drinks & cocktails';
+    if (isDrinkMenu && menuStation && inventoryStation !== menuStation) {
+      return { error: `Select an inventory item assigned to ${menuStation}.` };
+    }
+  }
+  const capacityResult = resolveBottleVolumeMl(bottleCapacityInput, item || {});
+  if (capacityResult.error) return capacityResult;
+  const bottleVolumeMl = capacityResult.bottleVolumeMl;
+  if (inventoryItemId && configurations.length && !bottleVolumeMl) {
+    return { error: 'Enter the bottle capacity in millilitres before configuring shots or glasses.' };
+  }
+  const stockUnit = normalizeInventoryUnit(item?.unit);
+  if (inventoryItemId && String(body.category || '').trim().toLowerCase() === 'drinks & cocktails'
+    && ['btl', 'ml', 'L'].includes(stockUnit) && !bottleVolumeMl) {
+    return { error: 'Enter the bottle capacity in millilitres for this inventory item.' };
+  }
   for (const [label, config] of configurations) {
-    const item = inventoryById.get(config.inventoryItemId);
-    const station = String(item?.station || '').trim().toLowerCase();
-    const category = String(item?.category || '').trim().toLowerCase();
-    if (!item || item.is_active !== true
+    if (config.inventoryItemId !== inventoryItemId) {
+      return { error: `The selected ${label} must use the menu item's linked inventory ID.` };
+    }
+    const selectedItem = item;
+    const station = String(selectedItem?.station || '').trim().toLowerCase();
+    const category = String(selectedItem?.category || '').trim().toLowerCase();
+    if (!selectedItem || selectedItem.is_active !== true
       || !['bar', 'barman'].includes(station) && !['bar', 'barman'].includes(category)) {
       return { error: `The selected ${label} must be an active Bar inventory item.` };
     }
-    const stockUnit = normalizeInventoryUnit(item.unit);
-    const bottleVolumeMl = parseBottleVolumeMl(item);
     if (!['ml', 'L', 'btl'].includes(stockUnit)
-      || stockUnit === 'btl' && (bottleVolumeMl <= 0 || config.volumeMl > bottleVolumeMl)) {
-      return { error: `The selected ${label} inventory unit must be ML, L, or a bottle with its size in the item name.` };
+      || config.volumeMl > bottleVolumeMl) {
+      return { error: `The selected ${label} inventory unit must be ML, L, or a bottle with a configured capacity.` };
     }
   }
   return {
     values: {
-      shot_inventory_item_id: shot.config?.inventoryItemId ?? null,
+      inventory_item_id: inventoryItemId,
+      bottle_volume_ml: bottleVolumeMl,
+      shot_inventory_item_id: shot.config ? inventoryItemId : null,
       shot_volume_ml: shot.config?.volumeMl ?? null,
       shot_price: shot.config?.price ?? null,
-      wine_inventory_item_id: wine.config?.inventoryItemId ?? null,
+      wine_inventory_item_id: wine.config ? inventoryItemId : null,
       wine_glass_volume_ml: wine.config?.volumeMl ?? null,
       wine_glass_price: wine.config?.price ?? null,
     },
@@ -255,7 +276,7 @@ function serializeMenu(menu) {
 async function addInventoryMatchFields(menus) {
   if (!menus.length) return [];
   const inventoryResult = await pool.query(
-    `SELECT id, item_name, current_quantity, is_active
+    `SELECT id, item_name, unit, current_quantity, is_active
      FROM public.inventory_items
      WHERE is_active IS TRUE`
   );
@@ -337,17 +358,8 @@ router.post('/', upload.single('image'), async (req, res) => {
     }
     const { name, description, price, category, station, published, website_published, website_extra_fee } = req.body;
     const orderStation = getMenuOrderStation(category, station);
-    const bottleVolumeMl = req.body.bottle_volume_ml === '' || req.body.bottle_volume_ml == null
-      ? null
-      : Number(req.body.bottle_volume_ml);
-    const inventoryItemId = req.body.inventory_item_id === '' || req.body.inventory_item_id == null
-      ? null
-      : Number(req.body.inventory_item_id);
-    if (String(category).trim().toLowerCase() === 'drinks & cocktails'
-      && (inventoryItemId !== null && (!Number.isInteger(inventoryItemId) || inventoryItemId <= 0)
-        || bottleVolumeMl !== null && (!Number.isFinite(bottleVolumeMl) || bottleVolumeMl <= 0))) {
-      return res.status(400).json({ error: 'Bottle volume and inventory item must be valid when provided.' });
-    }
+    const bottleVolumeMl = servingConfigurations.values.bottle_volume_ml;
+    const inventoryItemId = servingConfigurations.values.inventory_item_id;
     const basePrice = Number(price);
     if (!Number.isFinite(basePrice) || basePrice < 0) {
       await removeMenuImage(uploadedImageUrl);
@@ -458,12 +470,6 @@ router.put('/:id', upload.single('image'), async (req, res) => {
   const { id } = req.params;
   const { name, description, price, category, station, published, website_published, website_extra_fee } = req.body;
   const orderStation = getMenuOrderStation(category, station);
-  const bottleVolumeMl = req.body.bottle_volume_ml === '' || req.body.bottle_volume_ml == null
-    ? null
-    : Number(req.body.bottle_volume_ml);
-  const inventoryItemId = req.body.inventory_item_id === '' || req.body.inventory_item_id == null
-    ? null
-    : Number(req.body.inventory_item_id);
   let uploadedImageUrl = req.file ? `/uploads/${req.file.filename}` : null;
   try {
     if (!await authorizePromotionEditor(req, res)) {
@@ -475,6 +481,8 @@ router.put('/:id', upload.single('image'), async (req, res) => {
       await removeMenuImage(uploadedImageUrl);
       return res.status(400).json({ error: servingConfigurations.error });
     }
+    const bottleVolumeMl = servingConfigurations.values.bottle_volume_ml;
+    const inventoryItemId = servingConfigurations.values.inventory_item_id;
     const existingResult = await pool.query(
       `SELECT price, promotion_enabled, promotion_discount_type, promotion_discount_value,
               promotion_discount_percent, promotion_starts_at, promotion_ends_at,
@@ -493,12 +501,6 @@ router.put('/:id', upload.single('image'), async (req, res) => {
     if (efrisMapping.error) {
       await removeMenuImage(uploadedImageUrl);
       return res.status(400).json({ error: efrisMapping.error });
-    }
-    if (String(category).trim().toLowerCase() === 'drinks & cocktails'
-      && (inventoryItemId !== null && (!Number.isInteger(inventoryItemId) || inventoryItemId <= 0)
-        || bottleVolumeMl !== null && (!Number.isFinite(bottleVolumeMl) || bottleVolumeMl <= 0))) {
-      await removeMenuImage(uploadedImageUrl);
-      return res.status(400).json({ error: 'Bottle volume and inventory item must be valid when provided.' });
     }
     const basePrice = Number(price);
     if (!Number.isFinite(basePrice) || basePrice < 0) {

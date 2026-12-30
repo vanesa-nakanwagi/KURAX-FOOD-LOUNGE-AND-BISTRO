@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   convertRecipeQuantity,
+  consumeSoldOrderItems,
   directStockQuantity,
   getOrderItemInventoryDisposition,
   getPreparedVoidInventoryTreatment,
@@ -10,6 +11,7 @@ import {
   getUnpreparedQuantityRatio,
   isSoldOrderItem,
 } from '../helpers/recipeConsumption.js';
+import { resolveDirectInventoryItemId } from '../helpers/menuInventoryMapping.js';
 
 test('recipe quantities convert within compatible mass and volume units', () => {
   assert.equal(convertRecipeQuantity(150, 'g', 'kg'), 0.15);
@@ -57,6 +59,107 @@ test('a measured bar pour is deducted in its entered volume only after cashier p
   assert.equal(directStockQuantity(1, pouredItem, { unit: 'L' }), 0.05);
   assert.equal(directStockQuantity(1, pouredItem, { unit: 'btl' }), 0.05);
   assert.equal(isSoldOrderItem({ ...pouredItem, _rowPaid: true }), true);
+});
+
+test('bottle, glass, and shot portions convert to the same linked bottle inventory ID', () => {
+  const inventoryId = resolveDirectInventoryItemId({
+    inventory_item_id: 21,
+    name: 'Renamed Bottle (Shot)',
+  });
+  assert.equal(inventoryId, 21);
+  assert.equal(directStockQuantity(1, {
+    inventory_item_id: inventoryId,
+    serving_volume_ml: 1000,
+    bottle_volume_ml: 1000,
+  }, { unit: 'btl' }), 1);
+  assert.equal(directStockQuantity(1, {
+    inventory_item_id: inventoryId,
+    serving_volume_ml: 150,
+    bottle_volume_ml: 1000,
+  }, { unit: 'btl' }), 0.15);
+  assert.equal(directStockQuantity(1, {
+    inventory_item_id: inventoryId,
+    serving_volume_ml: 25,
+    bottle_volume_ml: 1000,
+  }, { unit: 'btl' }), 0.025);
+  assert.equal(directStockQuantity(2, {
+    inventory_item_id: inventoryId,
+    serving_volume_ml: 150,
+    bottle_volume_ml: 1000,
+  }, { unit: 'ml' }), 300);
+  assert.equal(directStockQuantity(1, {
+    inventory_item_id: inventoryId,
+    serving_volume_ml: 150,
+    bottle_volume_ml: 1000,
+  }, { unit: 'L' }), 0.15);
+});
+
+test('direct sale mapping never falls back to matching the menu name', () => {
+  assert.equal(resolveDirectInventoryItemId({ name: 'Triple Sec' }), null);
+  assert.equal(resolveDirectInventoryItemId({ inventory_item_id: 'invalid', name: 'Triple Sec' }), null);
+  assert.equal(resolveDirectInventoryItemId({ drink_serving: { inventory_item_id: '21' } }), 21);
+});
+
+test('reprocessing a paid direct sale does not deduct stock twice', async () => {
+  let currentQuantity = 100;
+  const consumptions = [];
+  const queryable = {
+    async query(sql, params = []) {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT id FROM public.inventory_consumptions')) {
+        return {
+          rows: consumptions.some(row => row.orderId === params[0] && row.itemKey === params[1])
+            ? [{ id: 1 }]
+            : [],
+        };
+      }
+      if (sql.includes('FROM public.inventory_items') && sql.includes('FOR UPDATE')) {
+        return {
+          rows: [{
+            id: 21,
+            item_name: 'Triple Sec',
+            unit: 'ml',
+            current_quantity: currentQuantity,
+            unit_cost: 0,
+            location_id: null,
+            station: 'BAR',
+          }],
+        };
+      }
+      if (sql.includes('AS quantity')) {
+        return { rows: [{ quantity: Number(params[0]).toFixed(3) }] };
+      }
+      if (sql.includes('AS is_short')) return { rows: [{ is_short: false, shortage: '0' }] };
+      if (sql.includes('AS cost')) return { rows: [{ cost: '0' }] };
+      if (sql.includes('UPDATE public.inventory_items')) {
+        currentQuantity -= Number(params[0]);
+        return { rows: [] };
+      }
+      if (sql.includes('INSERT INTO public.inventory_consumptions')) {
+        consumptions.push({ orderId: params[0], itemKey: params[1] });
+        return { rows: [] };
+      }
+      if (sql.includes('INSERT INTO public.inventory_transactions')) return { rows: [] };
+      throw new Error(`Unexpected inventory query: ${sql}`);
+    },
+  };
+  const items = [{
+    name: 'Triple Sec (Shot)',
+    station: 'BAR',
+    quantity: 1,
+    _rowPaid: true,
+    serving_volume_ml: 25,
+    bottle_volume_ml: 1000,
+    inventory_item_id: 21,
+  }];
+
+  const first = await consumeSoldOrderItems({ orderId: 7, items, queryable });
+  const second = await consumeSoldOrderItems({ orderId: 7, items, queryable });
+
+  assert.equal(first[0].status, 'CONSUMED_COST_REVIEW');
+  assert.equal(second[0].status, 'ALREADY_CONSUMED');
+  assert.equal(currentQuantity, 75);
+  assert.equal(consumptions.length, 1);
 });
 
 test('served complimentary items consume recipes, while unserved or voided items do not', () => {

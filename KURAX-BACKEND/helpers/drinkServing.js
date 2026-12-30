@@ -40,7 +40,12 @@ export function snapshotConfiguredDrinkServing(item, menu, inventoryItems = []) 
     return { ...item, _invalidDrinkServing: 'Serving configurations are only available for Bar menu items.' };
   }
 
-  const inventoryItemId = Number(menu[config.inventoryField]);
+  const configuredInventoryItemId = Number(menu[config.inventoryField]);
+  const menuInventoryItemId = menu.inventory_item_id == null ? null : Number(menu.inventory_item_id);
+  if (menuInventoryItemId !== null && menuInventoryItemId !== configuredInventoryItemId) {
+    return { ...item, _invalidDrinkServing: "The serving option does not use the menu item's linked inventory product." };
+  }
+  const inventoryItemId = menuInventoryItemId ?? configuredInventoryItemId;
   const volumeMl = Number(menu[config.volumeField]);
   const price = Number(menu[config.priceField]);
   const menuName = String(menu.name || '').trim();
@@ -60,9 +65,8 @@ export function snapshotConfiguredDrinkServing(item, menu, inventoryItems = []) 
   if (!Number.isFinite(quantity) || quantity <= 0) {
     return { ...item, _invalidDrinkServing: 'Enter a valid serving quantity.' };
   }
-  const bottleVolumeMl = parseBottleVolumeMl(stock);
-  if (normalizeInventoryUnit(stock.unit) === 'btl'
-    && (bottleVolumeMl <= 0 || volumeMl > bottleVolumeMl)) {
+  const bottleVolumeMl = Number(menu.bottle_volume_ml) || parseBottleVolumeMl(stock);
+  if (bottleVolumeMl <= 0 || volumeMl > bottleVolumeMl) {
     return {
       ...item,
       _invalidDrinkServing: 'The configured serving volume cannot exceed the selected bottle size.',

@@ -6,6 +6,7 @@ import {
   normalizeInventoryUnit,
   UnitConversionError,
 } from './inventoryUnits.js';
+import { resolveDirectInventoryItemId } from './menuInventoryMapping.js';
 
 function normalizeUnit(unit = '') {
   return normalizeInventoryUnit(unit);
@@ -206,29 +207,13 @@ export async function consumeSoldOrderItems({
   }
 
   async function consumeDirectItem({ client, orderItemIndex, item, menuName, itemQuantity, station, itemKey }) {
-    const inventoryItemId = Number(item.inventory_item_id ?? item.drink_serving?.inventory_item_id);
-    const matches = Number.isInteger(inventoryItemId) && inventoryItemId > 0
-      ? await client.query(
-        `SELECT id FROM public.inventory_items
-         WHERE id = $1 AND is_active = true
-         LIMIT 2`,
-        [inventoryItemId]
-      )
-      : await client.query(
-        `SELECT id
-         FROM public.inventory_items
-         WHERE is_active = true
-           AND LOWER(REGEXP_REPLACE(BTRIM(item_name), '[[:space:]]+', ' ', 'g'))
-               = LOWER(REGEXP_REPLACE(BTRIM($1), '[[:space:]]+', ' ', 'g'))
-         ORDER BY id
-         LIMIT 2`,
-        [menuName]
-      );
-    if (!matches.rows.length) {
-      return { order_item: menuName, status: 'MISSING_INVENTORY_ITEM', message: 'No matching active inventory item; no stock was deducted.' };
-    }
-    if (matches.rows.length > 1) {
-      return { order_item: menuName, status: 'AMBIGUOUS_INVENTORY_ITEM', message: 'Multiple inventory items match this menu item; no stock was deducted.' };
+    const inventoryItemId = resolveDirectInventoryItemId(item);
+    if (!inventoryItemId) {
+      return {
+        order_item: menuName,
+        status: 'MISSING_INVENTORY_MAPPING',
+        message: 'This menu item has no inventory ID mapping; no stock was deducted.',
+      };
     }
 
     const stockResult = await client.query(
@@ -237,7 +222,7 @@ export async function consumeSoldOrderItems({
        FROM public.inventory_items
        WHERE id = $1 AND is_active = true
        FOR UPDATE`,
-      [matches.rows[0].id]
+      [inventoryItemId]
     );
     const stock = stockResult.rows[0];
     if (!stock) {
@@ -349,8 +334,9 @@ export async function consumeSoldOrderItems({
       `SELECT * FROM public.inventory_recipes
        WHERE status = 'ACTIVE'
          AND (($2::int IS NOT NULL AND menu_item_id = $2)
-           OR LOWER(REGEXP_REPLACE(BTRIM(menu_name), '[[:space:]]+', ' ', 'g'))
-              = LOWER(REGEXP_REPLACE(BTRIM($3), '[[:space:]]+', ' ', 'g')))
+           OR ($2::int IS NULL
+             AND LOWER(REGEXP_REPLACE(BTRIM(menu_name), '[[:space:]]+', ' ', 'g'))
+                 = LOWER(REGEXP_REPLACE(BTRIM($3), '[[:space:]]+', ' ', 'g'))))
        ORDER BY CASE WHEN menu_item_id = $2 THEN 0 ELSE 1 END,
                 CASE WHEN UPPER(station) IN ($1, CASE WHEN $1 = 'BAR' THEN 'BARMAN' ELSE $1 END) THEN 0 ELSE 1 END,
                 version_number DESC
@@ -370,8 +356,9 @@ export async function consumeSoldOrderItems({
         `SELECT status
          FROM public.inventory_recipes
          WHERE (($1::int IS NOT NULL AND menu_item_id = $1)
-           OR LOWER(REGEXP_REPLACE(BTRIM(menu_name), '[[:space:]]+', ' ', 'g'))
-              = LOWER(REGEXP_REPLACE(BTRIM($2), '[[:space:]]+', ' ', 'g')))
+          OR ($1::int IS NULL
+            AND LOWER(REGEXP_REPLACE(BTRIM(menu_name), '[[:space:]]+', ' ', 'g'))
+                = LOWER(REGEXP_REPLACE(BTRIM($2), '[[:space:]]+', ' ', 'g'))))
          ORDER BY version_number DESC
          LIMIT 1
          FOR SHARE`,

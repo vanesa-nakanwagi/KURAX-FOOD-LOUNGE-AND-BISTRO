@@ -52,6 +52,20 @@ test('configured wine glasses deduct their configured millilitres from the same 
   assert.equal(serving.serving_volume_ml, 150);
 });
 
+test('a configured serving cannot override the menu item inventory mapping', () => {
+  const serving = snapshotConfiguredDrinkServing({
+    id: '4:shot',
+    menu_item_id: 4,
+    serving_type: 'shot',
+    quantity: 1,
+  }, {
+    ...menu,
+    inventory_item_id: 22,
+  }, inventory(1000));
+
+  assert.match(serving._invalidDrinkServing, /does not use the menu item's linked inventory product/i);
+});
+
 test('bottle-based stock is converted from serving millilitres using the selected bottle size', () => {
   const serving = snapshotConfiguredDrinkServing({
     id: '4:shot',

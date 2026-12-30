@@ -5,6 +5,7 @@ import { Plus, Utensils, Edit2, Trash2, X, CheckCircle2, AlertCircle, ImageIcon,
 import { getImageSrc } from "../../../utils/imageHelper";
 import API_URL from "../../../config/api";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
+import { parseBottleVolumeMl } from "../../drinkServing.js";
 
 const formatUGX = (amount) =>
   `UGX ${Number(amount || 0).toLocaleString('en-UG')}`
@@ -13,14 +14,11 @@ function getInventoryReviewMessage(item) {
   const isDrink = String(item.category || '').trim().toLowerCase() === 'drinks & cocktails'
     || ['bar', 'barman', 'barista'].includes(String(item.station || '').trim().toLowerCase());
   if (!isDrink) return '';
-  if (item.inventory_match_status === 'AMBIGUOUS') {
-    return `${item.inventory_match_count} inventory items match; review the product names and bottle sizes.`;
-  }
-  if (item.inventory_match_status === 'VOLUME_MISMATCH') {
-    return 'The inventory bottle size differs from the menu item name.';
+  if (item.inventory_match_status === 'INVALID_MAPPING') {
+    return 'This menu item has conflicting inventory IDs. Select one inventory item for the bottle, shot, and glass.';
   }
   if (item.inventory_match_status === 'MISSING') {
-    return 'No matching active inventory item was found.';
+    return 'No active inventory item is linked by ID. Edit this menu item and select its inventory product.';
   }
   return '';
 }
@@ -56,7 +54,7 @@ function menuAuthHeaders() {
   }
 }
 
-function InventoryBottleAutocomplete({ label, items, value, onChange, disabled }) {
+function InventoryItemAutocomplete({ label, items, value, onChange, disabled }) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const selected = items.find(item => String(item.id) === String(value));
@@ -100,7 +98,8 @@ function InventoryBottleAutocomplete({ label, items, value, onChange, disabled }
               }}
               className="block w-full px-3 py-2 text-left text-sm text-gray-800 hover:bg-yellow-50"
             >
-              {item.item_name}
+              {item.item_name} · {item.unit || 'unit'} · {Number(item.current_quantity || 0)} on hand
+              {parseBottleVolumeMl(item) > 0 ? ` · ${parseBottleVolumeMl(item)} ml bottle` : ''}
             </button>
           )) : (
             <p className="px-3 py-2 text-sm text-gray-500">No matching bottles found</p>
@@ -109,12 +108,6 @@ function InventoryBottleAutocomplete({ label, items, value, onChange, disabled }
       )}
     </div>
   );
-}
-
-function isBarInventoryItem(item) {
-  const category = String(item.category || '').trim().toLowerCase();
-  const station = String(item.station || '').trim().toLowerCase();
-  return ['bar', 'barman'].includes(category) || ['bar', 'barman'].includes(station);
 }
 
 const CATEGORIES = ["Fast Foods", "Local Foods", "Drinks & Cocktails", "Pastries"];
@@ -150,7 +143,7 @@ export default function Menus() {
   const [stockInForm, setStockInForm] = useState({ quantity: '', unitPrice: '', stockInDate: currentKampalaDate(), remarks: '' })
   const [isStockingIn, setIsStockingIn] = useState(false)
   const [statusMessage, setStatusMessage] = useState({ text: '', type: '' }) // type: 'success' | 'error'
-  const [barInventoryItems, setBarInventoryItems] = useState([]);
+  const [inventoryItems, setInventoryItems] = useState([]);
   const [inventoryLoading, setInventoryLoading] = useState(false);
   const [inventoryError, setInventoryError] = useState('');
 
@@ -166,6 +159,8 @@ export default function Menus() {
     website_extra_fee: '0',
     category: 'Fast Foods',
     station: 'Kitchen',
+    inventory_item_id: '',
+    bottle_volume_ml: '',
     shot_inventory_item_id: '',
     shot_volume_ml: '',
     shot_price: '',
@@ -197,12 +192,12 @@ export default function Menus() {
       })
       .then(items => {
         const uniqueItems = new Map();
-        (Array.isArray(items) ? items : []).filter(isBarInventoryItem).forEach(item => {
+        (Array.isArray(items) ? items : []).forEach(item => {
           if (item?.id != null && !uniqueItems.has(String(item.id))) {
             uniqueItems.set(String(item.id), item);
           }
         });
-        setBarInventoryItems([...uniqueItems.values()]);
+        setInventoryItems([...uniqueItems.values()]);
       })
       .catch(error => {
         if (error.name !== 'AbortError') setInventoryError(error.message);
@@ -212,6 +207,17 @@ export default function Menus() {
       });
     return () => controller.abort();
   }, [formVisible]);
+
+  useEffect(() => {
+    if (!formVisible || !formData.inventory_item_id || formData.bottle_volume_ml) return;
+    const inventoryItem = inventoryItems.find(item => String(item.id) === String(formData.inventory_item_id));
+    const bottleVolumeMl = inventoryItem ? parseBottleVolumeMl(inventoryItem) : 0;
+    if (bottleVolumeMl > 0) {
+      setFormData(previous => previous.bottle_volume_ml
+        ? previous
+        : { ...previous, bottle_volume_ml: String(bottleVolumeMl) });
+    }
+  }, [formVisible, formData.inventory_item_id, formData.bottle_volume_ml, inventoryItems]);
 
   const handleChange = (e) => {
     const { name, value, type, checked, files } = e.target
@@ -233,6 +239,23 @@ export default function Menus() {
       }))
     }
   }
+
+  const handleInventoryMappingChange = (inventoryItemId) => {
+    const inventoryItem = inventoryItems.find(item => String(item.id) === String(inventoryItemId));
+    setFormData(previous => ({
+      ...previous,
+      inventory_item_id: inventoryItemId,
+      bottle_volume_ml: inventoryItem
+        ? String(
+          parseBottleVolumeMl(inventoryItem)
+          || (String(previous.inventory_item_id) === String(inventoryItemId) ? previous.bottle_volume_ml : '')
+          || ''
+        )
+        : '',
+      shot_inventory_item_id: inventoryItemId,
+      wine_inventory_item_id: inventoryItemId,
+    }));
+  };
 
   useEffect(() => {
     if (!formData.image_file) {
@@ -260,6 +283,8 @@ export default function Menus() {
       website_extra_fee: '0',
       category: 'Fast Foods',
       station: 'Kitchen',
+      inventory_item_id: '',
+      bottle_volume_ml: '',
       shot_inventory_item_id: '',
       shot_volume_ml: '',
       shot_price: '',
@@ -300,10 +325,12 @@ export default function Menus() {
     data.append('website_extra_fee', Number(formData.website_extra_fee || 0));
     data.append('category', formData.category);
     data.append('station', formData.station);
-    data.append('shot_inventory_item_id', formData.shot_inventory_item_id);
+    data.append('inventory_item_id', formData.inventory_item_id);
+    data.append('bottle_volume_ml', formData.bottle_volume_ml);
+    data.append('shot_inventory_item_id', formData.shot_volume_ml || formData.shot_price ? formData.inventory_item_id : '');
     data.append('shot_volume_ml', formData.shot_volume_ml);
     data.append('shot_price', formData.shot_price);
-    data.append('wine_inventory_item_id', formData.wine_inventory_item_id);
+    data.append('wine_inventory_item_id', formData.wine_glass_volume_ml || formData.wine_glass_price ? formData.inventory_item_id : '');
     data.append('wine_glass_volume_ml', formData.wine_glass_volume_ml);
     data.append('wine_glass_price', formData.wine_glass_price);
     data.append('efris_goods_code', formData.efris_goods_code);
@@ -354,6 +381,11 @@ export default function Menus() {
   };
 
   const handleEdit = (menu) => {
+    const mappedInventoryItemId = menu.inventory_item_id
+      || menu.shot_inventory_item_id
+      || menu.wine_inventory_item_id
+      || '';
+    const selectedInventoryItem = inventoryItems.find(item => String(item.id) === String(mappedInventoryItemId));
     setEditingMenu(menu);
     setFormData({
       name: menu.name,
@@ -369,10 +401,12 @@ export default function Menus() {
       website_extra_fee: String(menu.website_extra_fee || 0),
       category: isPastryCategory(menu.category) ? 'Pastries' : menu.category,
       station: isPastryCategory(menu.category) ? 'Kitchen' : menu.station,
-      shot_inventory_item_id: menu.shot_inventory_item_id || '',
+      inventory_item_id: mappedInventoryItemId,
+      bottle_volume_ml: String(menu.bottle_volume_ml || parseBottleVolumeMl(selectedInventoryItem) || ''),
+      shot_inventory_item_id: mappedInventoryItemId,
       shot_volume_ml: menu.shot_volume_ml || '',
       shot_price: menu.shot_price || '',
-      wine_inventory_item_id: menu.wine_inventory_item_id || '',
+      wine_inventory_item_id: mappedInventoryItemId,
       wine_glass_volume_ml: menu.wine_glass_volume_ml || '',
       wine_glass_price: menu.wine_glass_price || '',
       efris_goods_code: menu.efris_goods_code || '',
@@ -662,7 +696,7 @@ export default function Menus() {
                     />
                     {formData.category === 'Drinks & Cocktails' && (
                       <p className="text-xs text-gray-500">
-                        Use the same product name as inventory. Include the bottle size when it distinguishes stock variants.
+                        Link the sellable menu item to its inventory product by selecting that product below. The names do not need to match.
                       </p>
                     )}
                   </div>
@@ -720,6 +754,51 @@ export default function Menus() {
                     />
                   </div>
                 </div>
+
+                {formData.category === 'Drinks & Cocktails' && (
+                  <section className="space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4">
+                    <div>
+                      <h3 className="text-xs font-black uppercase tracking-widest text-indigo-900">Inventory Mapping</h3>
+                      <p className="mt-1 text-[11px] text-indigo-800">
+                        Select the physical stock item by its inventory record. Bottle, shot, and glass sales use this same ID. Multiple menu items may share it.
+                      </p>
+                    </div>
+                    {inventoryError && <p role="alert" className="text-xs text-red-700">{inventoryError}</p>}
+                    {inventoryLoading && <p className="text-xs text-gray-500">Loading active inventory items...</p>}
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <InventoryItemAutocomplete
+                        label="Select inventory item"
+                        items={inventoryItems}
+                        value={formData.inventory_item_id}
+                        disabled={inventoryLoading}
+                        onChange={handleInventoryMappingChange}
+                      />
+                      <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
+                        Bottle capacity (ML)
+                        <input
+                          type="number"
+                          name="bottle_volume_ml"
+                          min="0.001"
+                          step="0.001"
+                          value={formData.bottle_volume_ml}
+                          onChange={handleChange}
+                          placeholder="e.g. 1000"
+                          className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900"
+                        />
+                      </label>
+                    </div>
+                    <p className="text-[11px] text-indigo-800">
+                      {formData.inventory_item_id
+                        ? (() => {
+                          const selected = inventoryItems.find(item => String(item.id) === String(formData.inventory_item_id));
+                          return selected
+                            ? `Linked to ${selected.item_name} (ID ${selected.id}) · stock unit ${selected.unit} · ${Number(selected.current_quantity || 0)} on hand.`
+                            : `Inventory ID ${formData.inventory_item_id} is not available; select an active item.`;
+                        })()
+                        : 'Select a product here to track bottle stock or configure pour variations. Cocktail recipes can continue using their recipe ingredient mappings.'}
+                    </p>
+                  </section>
+                )}
 
                 <section className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
                   <div>
@@ -800,18 +879,9 @@ export default function Menus() {
                 <section className="space-y-4 rounded-2xl border border-blue-200 bg-blue-50/60 p-4">
                   <div>
                     <h3 className="text-xs font-black uppercase tracking-widest text-blue-900">Shot Configuration</h3>
-                    <p className="mt-1 text-[11px] text-blue-800">Configure the bottle, serving volume, and shot price.</p>
+                    <p className="mt-1 text-[11px] text-blue-800">Configure the shot volume and selling price. It uses the inventory item selected above.</p>
                   </div>
-                  {inventoryError && <p role="alert" className="text-xs text-red-700">{inventoryError}</p>}
-                  {inventoryLoading && <p className="text-xs text-gray-500">Loading Bar bottles...</p>}
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                    <InventoryBottleAutocomplete
-                      label="Select Bottle"
-                      items={barInventoryItems}
-                      value={formData.shot_inventory_item_id}
-                      disabled={inventoryLoading}
-                      onChange={value => setFormData(prev => ({ ...prev, shot_inventory_item_id: value }))}
-                    />
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
                       Shot Volume (ML)
                       <input
@@ -842,17 +912,9 @@ export default function Menus() {
                 <section className="space-y-4 rounded-2xl border border-purple-200 bg-purple-50/60 p-4">
                   <div>
                     <h3 className="text-xs font-black uppercase tracking-widest text-purple-900">Wine-by-the-Glass Configuration</h3>
-                    <p className="mt-1 text-[11px] text-purple-800">Configure the wine bottle, glass volume, and glass price.</p>
+                    <p className="mt-1 text-[11px] text-purple-800">Configure the glass volume and selling price. It uses the inventory item selected above.</p>
                   </div>
-                  {inventoryError && <p role="alert" className="text-xs text-red-700">{inventoryError}</p>}
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                    <InventoryBottleAutocomplete
-                      label="Select Wine Bottle"
-                      items={barInventoryItems}
-                      value={formData.wine_inventory_item_id}
-                      disabled={inventoryLoading}
-                      onChange={value => setFormData(prev => ({ ...prev, wine_inventory_item_id: value }))}
-                    />
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     <label className="space-y-1.5 text-[10px] font-bold uppercase tracking-widest text-gray-600">
                       Glass Volume (ML)
                       <input

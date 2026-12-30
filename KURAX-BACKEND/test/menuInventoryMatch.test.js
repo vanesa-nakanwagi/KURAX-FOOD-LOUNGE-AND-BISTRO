@@ -3,77 +3,76 @@ import assert from 'node:assert/strict';
 import {
   extractVolumeMl,
   getMenuInventoryMatchFields,
-  matchMenuInventory,
-  normalizeInventoryProductName,
+  resolveMenuInventoryItemId,
 } from '../helpers/menuInventoryMatch.js';
+import {
+  resolveBottleVolumeMl,
+  resolveMenuInventoryMapping,
+} from '../helpers/menuInventoryMapping.js';
 
-const inventoryItem = (id, item_name, current_quantity = 1) => ({
+const inventoryItem = (id, item_name, current_quantity = 1, unit = 'btl') => ({
   id,
   item_name,
   current_quantity,
+  unit,
   is_active: true,
 });
 
-test('volume parsing and product normalization support litre and millilitre labels', () => {
-  assert.equal(extractVolumeMl('Four Cousins White 1 Litre'), 1000);
-  assert.equal(extractVolumeMl('Four Cousins White 750ml'), 750);
-  assert.equal(extractVolumeMl('Four Cousins White 500 ml'), 500);
-  assert.equal(
-    normalizeInventoryProductName('Four Cousins Sweet White (1.5L)'),
-    normalizeInventoryProductName('four cousins sweet white')
-  );
+test('bottle capacity parsing supports litre and millilitre labels', () => {
+  assert.equal(extractVolumeMl('Triple Sec 1 Litre'), 1000);
+  assert.equal(extractVolumeMl('Triple Sec 750ml'), 750);
+  assert.equal(extractVolumeMl('Triple Sec 500 ml'), 500);
 });
 
-test('menu volume disambiguates inventory records for the same product', () => {
-  const match = matchMenuInventory(
-    { name: 'Four Cousins Sweet White 750ml' },
-    [
-      inventoryItem(1, 'Four Cousins Sweet White 1 Litre'),
-      inventoryItem(2, 'Four Cousins Sweet White 750 ml'),
-    ]
-  );
-
-  assert.equal(match.status, 'MATCHED');
-  assert.equal(match.inventoryItem.id, 2);
-  assert.equal(match.inventoryVolumeMl, 750);
-});
-
-test('a menu without volume matches a unique product and inherits inventory volume', () => {
+test('menu mapping uses the saved inventory ID regardless of display names', () => {
   const fields = getMenuInventoryMatchFields(
-    { name: 'Four Cousins Sweet White' },
-    [inventoryItem(1, 'Four Cousins Sweet White 1.5L', 2)]
+    { name: 'House Triple Sec Bottle', inventory_item_id: 21, bottle_volume_ml: 1000 },
+    [inventoryItem(21, 'Triple Sec')],
   );
 
   assert.equal(fields.inventory_match_status, 'MATCHED');
-  assert.equal(fields.linked_inventory_item_id, 1);
+  assert.equal(fields.linked_inventory_item_id, 21);
+  assert.equal(fields.linked_inventory_item_name, 'Triple Sec');
+  assert.equal(fields.linked_inventory_bottle_volume_ml, 1000);
+});
+
+test('renaming a menu or inventory item does not affect its ID mapping', () => {
+  const menu = { name: 'Renamed House Bottle', inventory_item_id: 21 };
+  const fields = getMenuInventoryMatchFields(menu, [inventoryItem(21, 'New Inventory Label 1.5L')]);
+
+  assert.equal(fields.inventory_match_status, 'MATCHED');
+  assert.equal(fields.linked_inventory_item_id, 21);
   assert.equal(fields.linked_inventory_bottle_volume_ml, 1500);
-  assert.equal(fields.stock_available, true);
 });
 
-test('a menu without volume flags multiple sizes for review instead of choosing one', () => {
-  const match = matchMenuInventory(
-    { name: 'Four Cousins Sweet White' },
-    [
-      inventoryItem(1, 'Four Cousins Sweet White 1 Litre'),
-      inventoryItem(2, 'Four Cousins Sweet White 750ml'),
-    ]
-  );
-
-  assert.equal(match.status, 'AMBIGUOUS');
-  assert.equal(match.matchCount, 2);
-  assert.equal(match.inventoryItem, null);
+test('unmapped and invalid menu mappings are surfaced instead of guessed by name', () => {
+  const inventory = [inventoryItem(21, 'House Bottle')];
+  assert.equal(getMenuInventoryMatchFields({ name: 'House Bottle' }, inventory).inventory_match_status, 'MISSING');
+  assert.equal(getMenuInventoryMatchFields({ inventory_item_id: 22 }, inventory).inventory_match_status, 'MISSING');
+  assert.equal(resolveMenuInventoryItemId({
+    inventory_item_id: 21,
+    shot_inventory_item_id: 22,
+  }).status, 'INVALID_MAPPING');
 });
 
-test('similar product names do not match and conflicting sizes are flagged', () => {
-  const similarName = matchMenuInventory(
-    { name: 'Four Cousins Sweet Red 750ml' },
-    [inventoryItem(1, 'Four Cousins Sweet White 750ml')]
-  );
-  const wrongVolume = matchMenuInventory(
-    { name: 'Four Cousins Sweet White 750ml' },
-    [inventoryItem(2, 'Four Cousins Sweet White 1 Litre')]
-  );
+test('one inventory item can be shared by bottle, shot, and glass menu options', () => {
+  assert.deepEqual(resolveMenuInventoryMapping({
+    inventory_item_id: '21',
+    shot_inventory_item_id: '21',
+    wine_inventory_item_id: '21',
+  }), { inventoryItemId: 21 });
+});
 
-  assert.equal(similarName.status, 'MISSING');
-  assert.equal(wrongVolume.status, 'VOLUME_MISMATCH');
+test('different IDs or invalid values cannot be saved as one product mapping', () => {
+  assert.match(resolveMenuInventoryMapping({
+    inventory_item_id: '21',
+    shot_inventory_item_id: '22',
+  }).error, /same inventory item/i);
+  assert.match(resolveMenuInventoryMapping({ inventory_item_id: 'nope' }).error, /valid inventory item/i);
+});
+
+test('bottle capacity can be entered explicitly or inherited from a legacy item label', () => {
+  assert.deepEqual(resolveBottleVolumeMl('1000', inventoryItem(21, 'Triple Sec')), { bottleVolumeMl: 1000 });
+  assert.deepEqual(resolveBottleVolumeMl('', inventoryItem(21, 'Triple Sec 750ml')), { bottleVolumeMl: 750 });
+  assert.match(resolveBottleVolumeMl('0', inventoryItem(21, 'Triple Sec')).error, /positive number/i);
 });

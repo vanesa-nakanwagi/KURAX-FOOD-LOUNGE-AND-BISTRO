@@ -15,12 +15,30 @@ const SERVING_CONFIGURATIONS = [
   },
 ];
 
+export function parseBottleVolumeMl(item = {}) {
+  const configuredVolume = Number(item.bottle_volume_ml);
+  if (Number.isFinite(configuredVolume) && configuredVolume > 0) return configuredVolume;
+  const text = String(item.item_name || item.name || '');
+  const match = text.match(/(\d+(?:[.,]\d+)?)\s*(millilit(?:er|re)s?|ml|lit(?:er|re)s?|l)\b/i);
+  if (!match) return 0;
+  const amount = Number(match[1].replace(',', '.'));
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return Math.round(amount * (/^(?:ml|millilit)/i.test(match[2]) ? 1 : 1000));
+}
+
 export function expandMenuServingOptions(items = []) {
   return items.flatMap((menu) => {
     if (!menu || typeof menu !== 'object') return [];
-    const options = [menu];
+    const sharedInventoryItemId = menu.inventory_item_id
+      ?? menu.shot_inventory_item_id
+      ?? menu.wine_inventory_item_id
+      ?? null;
+    const options = [{
+      ...menu,
+      inventory_item_id: sharedInventoryItemId,
+    }];
     SERVING_CONFIGURATIONS.forEach((config) => {
-      const inventoryItemId = Number(menu[config.inventoryField]);
+      const inventoryItemId = Number(sharedInventoryItemId ?? menu[config.inventoryField]);
       const volumeMl = Number(menu[config.volumeField]);
       const price = Number(menu[config.priceField]);
       if (!Number.isInteger(inventoryItemId) || inventoryItemId <= 0

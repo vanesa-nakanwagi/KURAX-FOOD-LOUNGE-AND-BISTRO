@@ -41,6 +41,7 @@ import logActivity, { broadcastActivityEvent } from '../utils/logsActivity.js';
 import { getOrderItemsTotal, snapshotMenuPromotions } from '../helpers/menuPromotions.js';
 import { snapshotConfiguredDrinkServing } from '../helpers/drinkServing.js';
 import { getMenuInventoryMatchFields } from '../helpers/menuInventoryMatch.js';
+import { normalizeInventoryUnit } from '../helpers/inventoryUnits.js';
 import { getLiveBusinessDate } from '../helpers/businessDateFormat.js';
 import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
 import requireCashier from '../middleware/cashierAuth.js';
@@ -690,10 +691,7 @@ router.post('/', async (req, res) => {
     const itemIds = Array.isArray(submittedItems)
       ? submittedItems.map((item) => Number(item?.menu_item_id ?? item?.id)).filter((value) => Number.isInteger(value) && value > 0)
       : [];
-    const catalogNames = Array.isArray(submittedItems)
-      ? submittedItems.map((item) => String(item?.menu_name || item?.name || '').trim().toLowerCase()).filter(Boolean)
-      : [];
-    const catalogResult = catalogNames.length || itemIds.length
+    const catalogResult = itemIds.length
       ? await pool.query(
         `SELECT menus.id, menus.name, menus.price, menus.category, menus.station,
                 menus.efris_goods_category_id, menus.efris_goods_category_name,
@@ -706,8 +704,8 @@ router.post('/', async (req, res) => {
                 menus.shot_inventory_item_id, menus.shot_volume_ml, menus.shot_price,
                 menus.wine_inventory_item_id, menus.wine_glass_volume_ml, menus.wine_glass_price
          FROM public.menus AS menus
-         WHERE menus.id = ANY($1::int[]) OR LOWER(TRIM(menus.name)) = ANY($2::text[])`,
-        [itemIds, catalogNames]
+         WHERE menus.id = ANY($1::int[])`,
+        [itemIds]
       )
       : { rows: [] };
     const inventoryResult = catalogResult.rows.length
@@ -725,12 +723,37 @@ router.post('/', async (req, res) => {
     const orderItems = promotedItems.map((item) => {
       const sourceMenuId = Number(item?.menu_item_id ?? item?.id);
       const catalogItem = catalogItems.find((menu) => (
-        (Number.isInteger(sourceMenuId) && Number(menu.id) === sourceMenuId)
-        || (item?.menu_name && String(menu.name).trim().toLowerCase() === String(item.menu_name).trim().toLowerCase())
-        || (item?.name && String(menu.name).trim().toLowerCase() === String(item.name).trim().toLowerCase())
+        Number.isInteger(sourceMenuId) && Number(menu.id) === sourceMenuId
       ));
+      if (catalogItem?.inventory_match_status === 'INVALID_MAPPING'
+        || catalogItem?.linked_inventory_item_id != null && catalogItem.inventory_match_status !== 'MATCHED') {
+        return {
+          ...item,
+          _invalidDrinkServing: `The inventory mapping for ${catalogItem.name} is invalid or inactive. Update it before selling this item.`,
+        };
+      }
+      const snappedItem = snapshotConfiguredDrinkServing(item, catalogItem, inventoryResult.rows);
+      const mappedInventoryItemId = Number(catalogItem?.linked_inventory_item_id);
+      const serverInventoryItemId = catalogItem?.inventory_match_status === 'MATCHED'
+        ? mappedInventoryItemId
+        : null;
+      const linkedInventory = inventoryResult.rows.find((stock) => Number(stock.id) === mappedInventoryItemId);
+      const bottleVolumeMl = Number(catalogItem?.linked_inventory_bottle_volume_ml || 0);
+      const stockUnit = normalizeInventoryUnit(catalogItem?.linked_inventory_unit);
       return {
-        ...snapshotConfiguredDrinkServing(item, catalogItem, inventoryResult.rows),
+        ...snappedItem,
+        inventory_item_id: serverInventoryItemId,
+        ...(snappedItem.drink_serving && {
+          drink_serving: {
+            ...snappedItem.drink_serving,
+            inventory_item_id: serverInventoryItemId,
+          },
+        }),
+        inventory_unit: stockUnit || undefined,
+        bottle_volume_ml: bottleVolumeMl || undefined,
+        ...(linkedInventory && bottleVolumeMl > 0 && ['btl', 'ml', 'L'].includes(stockUnit) && !item.serving_type
+          ? { serving_volume_ml: bottleVolumeMl }
+          : {}),
         efris_goods_category_id: catalogItem?.efris_goods_category_id || null,
         efris_goods_category_name: catalogItem?.efris_goods_category_name || null,
         efris_unit_of_measure: catalogItem?.efris_unit_of_measure || null,
