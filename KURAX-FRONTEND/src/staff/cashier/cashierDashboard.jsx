@@ -754,7 +754,12 @@ export default function CashierDashboard({ onCashCounterChange }) {
       const message = "No paid order ID is available for fiscalization.";
       setEfrisMessage(message);
       if (updateReceipt) {
-        setConfirmedReceipt((receipt) => receipt ? { ...receipt, efrisStatus: "Failed", efrisLoading: false } : receipt);
+        setConfirmedReceipt((receipt) => receipt ? {
+          ...receipt,
+          efrisStatus: "Failed",
+          efrisError: message,
+          efrisLoading: false,
+        } : receipt);
       }
       return null;
     }
@@ -778,6 +783,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
             setConfirmedReceipt((receipt) => receipt ? {
               ...receipt,
               efrisStatus: pending ? "Pending" : "Failed",
+              efrisError: message,
               efrisLoading: false,
             } : receipt);
           }
@@ -795,7 +801,12 @@ export default function CashierDashboard({ onCashCounterChange }) {
         const message = "Could not reach EFRIS. The standard receipt is still available.";
         setEfrisMessage(message);
         if (updateReceipt) {
-          setConfirmedReceipt((receipt) => receipt ? { ...receipt, efrisStatus: "Failed", efrisLoading: false } : receipt);
+          setConfirmedReceipt((receipt) => receipt ? {
+            ...receipt,
+            efrisStatus: "Failed",
+            efrisError: message,
+            efrisLoading: false,
+          } : receipt);
         }
       }
     }
@@ -813,6 +824,8 @@ export default function CashierDashboard({ onCashCounterChange }) {
           businessAddress: fiscal.businessAddress || receipt.businessAddress,
           taxDetails: fiscal.taxDetails || receipt.taxDetails,
           efrisStatus: "Fiscalized",
+          efrisError: null,
+          title: "TAX E-RECEIPT",
           efrisLoading: false,
         } : receipt);
       }
@@ -1065,6 +1078,8 @@ export default function CashierDashboard({ onCashCounterChange }) {
           ?? paidNowLines.reduce((sum, payment) => sum + Number(payment.amount), 0)
         );
         const creditAmount = Number(result.credit_amount ?? creditLine.amount);
+        const fiscalIds = [result.new_order_id || result.new_order_ids?.[0]]
+          .filter((id) => Number.isInteger(Number(id)) && Number(id) > 0);
         setConfirmedReceipt({
           title: "PAYMENT RECEIPT",
           reference: `POS-${order.id}-PARTIAL`,
@@ -1089,8 +1104,13 @@ export default function CashierDashboard({ onCashCounterChange }) {
             .filter(Boolean)
             .join(", "),
           confirmedBy: cashierName,
-          efrisStatus: "Not Fiscalized",
+          efrisStatus: fiscalIds.length ? "Pending" : "Failed",
+          efrisError: fiscalIds.length ? null : "No paid order ID was returned for EFRIS fiscalization.",
+          efrisLoading: fiscalIds.length > 0,
         });
+        if (fiscalIds.length > 0) {
+          void fiscalizeOrderIds(fiscalIds, true);
+        }
         await fetchAll();
         refreshData();
         setProcessingOrder(null);

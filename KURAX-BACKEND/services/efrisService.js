@@ -204,6 +204,7 @@ function assertSuccessfulStockIn(content) {
 
 function paymentMode(method) {
   const normalized = String(method || '').toLowerCase();
+  if (/credit|on account/.test(normalized)) return '101';
   if (/cash/.test(normalized)) return '102';
   if (/bank|transfer/.test(normalized)) return '103';
   if (/cheque|check/.test(normalized)) return '104';

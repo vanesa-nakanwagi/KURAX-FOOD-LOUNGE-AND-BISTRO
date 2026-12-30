@@ -1,4 +1,5 @@
 import {
+  getOrderItemOriginalAmount,
   getOrderItemPaidAmount,
   getOrderItemPayableAmount,
   getOrderItemUnitPayableAmount,
@@ -70,6 +71,41 @@ export function applyProportionalPartialPayment(orders, amount, {
   if (amountCents >= totalBalanceCents) {
     throw new Error('The payment made now must be less than the unpaid bill balance.');
   }
+
+  const fiscalItems = balances.map(({ orderIndex, itemIndex, unitIndex, balanceCents }) => {
+    const item = updatedOrders[orderIndex].items[itemIndex];
+    const payableAmount = roundMoney(balanceCents / 100);
+    if (unitIndex == null) {
+      return {
+        ...item,
+        payableAmount,
+        paidAmount: payableAmount,
+        line_total: payableAmount,
+        _orderId: Number(updatedOrders[orderIndex].id),
+        _orderItemIndex: itemIndex,
+      };
+    }
+
+    const unitStates = getOrderItemUnitStates(item);
+    const unitGrossAmount = getOrderItemOriginalAmount(item) / unitStates.length;
+    return {
+      ...item,
+      quantity: 1,
+      price: unitGrossAmount,
+      originalUnitPrice: unitGrossAmount,
+      originalLineAmount: unitGrossAmount,
+      payableAmount,
+      paidAmount: payableAmount,
+      line_total: payableAmount,
+      _rowPaid: true,
+      unitStates: undefined,
+      _orderId: Number(updatedOrders[orderIndex].id),
+      _orderItemIndex: itemIndex,
+      _unitIndex: unitIndex,
+      _unitCount: unitStates.length,
+      _approvedUnitSale: true,
+    };
+  });
 
   const allocations = balances.map((entry) => {
     const proportionalCents = amountCents * entry.balanceCents / totalBalanceCents;
@@ -189,6 +225,7 @@ export function applyProportionalPartialPayment(orders, amount, {
 
   return {
     orders: updatedOrders,
+    fiscalItems,
     appliedAmount: amountCents / 100,
     remainingAmount: (totalBalanceCents - amountCents) / 100,
   };

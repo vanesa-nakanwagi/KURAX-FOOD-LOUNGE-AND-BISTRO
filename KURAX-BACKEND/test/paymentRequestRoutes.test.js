@@ -721,7 +721,18 @@ test('cashier records the paid portion and forwards only the credit balance', as
     assert.equal(order.items[0].unitStates[0].paymentRequested, false);
     assert.equal(order.items[0].unitStates[0].creditRequested, true);
     assert.equal(order.items[0].unitStates[0].cashierQueueId, 55);
-    assert.equal(calls.filter(call => call.sql.includes('INSERT INTO public.orders')).length, 1);
+    const paidOrderInsert = calls.find(call => call.sql.includes('INSERT INTO public.orders'));
+    assert.ok(paidOrderInsert);
+    assert.equal(paidOrderInsert.sql.includes('efris_payment_group_id'), true);
+    assert.deepEqual(
+      JSON.parse(paidOrderInsert.params[9]).map(item => item.payableAmount),
+      [15000]
+    );
+    assert.deepEqual(
+      JSON.parse(paidOrderInsert.params[10]).map(payment => [payment.method, payment.amount]),
+      [['Cash', 10000], ['Credit', 5000]]
+    );
+    assert.deepEqual(result.new_order_ids, [calls.indexOf(paidOrderInsert) + 1]);
     assert.equal(calls.some(call => call.sql.includes('INSERT INTO public.credits')), true);
   });
 });

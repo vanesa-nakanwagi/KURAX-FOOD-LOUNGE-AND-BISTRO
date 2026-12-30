@@ -119,6 +119,7 @@ export async function ensureDatabaseSchema() {
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_payment_group_id UUID;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_fiscal_items JSONB;`,
+    `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS efris_payment_lines JSONB;`,
     `ALTER TABLE IF EXISTS public.orders ADD COLUMN IF NOT EXISTS special_bill_discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0;`,
     `CREATE TABLE IF NOT EXISTS public.void_requests (
       id SERIAL PRIMARY KEY,

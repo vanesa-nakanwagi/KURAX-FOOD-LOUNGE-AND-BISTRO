@@ -382,6 +382,37 @@ test('T109 groups cashier split tenders into one payment breakdown matching the 
   );
 });
 
+test('T109 includes credit as a payment mode for the full sale value', () => {
+  const payload = buildT109Payload({
+    id: 49,
+    payment_method: 'Momo-MTN',
+    efris_payment_lines: [
+      { method: 'Momo-MTN', amount: 10000 },
+      { method: 'Credit', amount: 5000 },
+    ],
+    items: [{
+      name: 'Paid dish',
+      quantity: 1,
+      price: 15000,
+      payableAmount: 15000,
+      efris_goods_code: 'KURAX-ITEM-49',
+      efris_commodity_category_code: '90101501',
+      efris_measure_unit: '101',
+      efris_tax_category: '01',
+      efris_tax_rate: 0.18,
+    }],
+  }, {});
+
+  assert.equal(payload.summary.grossAmount, '15000.00');
+  assert.deepEqual(payload.payWay.map((payment) => ({
+    paymentMode: payment.paymentMode,
+    paymentAmount: payment.paymentAmount,
+  })), [
+    { paymentMode: '105', paymentAmount: '10000.00' },
+    { paymentMode: '101', paymentAmount: '5000.00' },
+  ]);
+});
+
 test('EFRIS service refuses production endpoints and disabled mode', async () => {
   const disabled = createEfrisService({
     env: {

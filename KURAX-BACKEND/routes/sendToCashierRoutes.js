@@ -1552,6 +1552,7 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
   let notificationDetails;
   let summaryPayments = [];
   let createdOrderIds = [];
+  const efrisPaymentGroupId = randomUUID();
   try {
     await client.query('BEGIN');
     const queueResult = await client.query(
@@ -1591,11 +1592,21 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
       const paidNow = existingPayments
         .filter((payment) => payment.method !== 'Credit')
         .reduce((total, payment) => total + Number(payment.amount || 0), 0);
+      const priorSales = await client.query(
+        `SELECT DISTINCT o.id
+         FROM public.orders o
+         JOIN public.journal_entries je
+           ON je.source_transaction = 'cashier_queue:' || $1::text || ':payment:' || o.id::text
+         ORDER BY o.id`,
+        [queueId]
+      );
       return res.json({
         success: true,
         alreadyForwarded: true,
         paid_now: paidNow,
         credit_amount: Number(queue.amount),
+        new_order_ids: priorSales.rows.map((row) => Number(row.id)),
+        new_order_id: priorSales.rows[0]?.id || null,
       });
     }
     if (queue.status !== 'Pending' || queue.public_order_ref) {
@@ -1671,6 +1682,16 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
       await client.query('ROLLBACK');
       return res.status(409).json({ error: error.message });
     }
+    const fiscalTotal = partialPayment.fiscalItems.reduce(
+      (total, item) => total + Number(item.payableAmount || 0),
+      0
+    );
+    if (!partialPayment.fiscalItems.length || Math.abs(fiscalTotal - amountDue) > 0.01) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'The full sale could not be matched to fiscal receipt items. No payment or credit was recorded.',
+      });
+    }
 
     const sourceOrdersById = new Map(sourceOrders.map((order) => [order.id, order.items]));
     const createdBy = queue.requested_by || cashier.name || 'Staff';
@@ -1686,9 +1707,10 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
         `INSERT INTO public.orders
            (original_order_ids, table_name, payment_method, total, status,
             staff_name, staff_id, payment_confirmed, paid_at, transaction_id,
-            is_archived, created_at, date, business_date)
+            is_archived, created_at, date, business_date, efris_payment_group_id,
+            items, efris_fiscal_items, efris_payment_lines)
          VALUES ($1::jsonb, $2, $3, $4, 'Paid', $5, $6, true, NOW(), $7,
-                 false, NOW(), $8::date, $8::date)
+                 false, NOW(), $8::date, $8::date, $9, $10::jsonb, $10::jsonb, $11::jsonb)
          RETURNING id`,
         [
           JSON.stringify(orderIds),
@@ -1699,6 +1721,9 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
           queue.staff_id || null,
           payment.transaction_id,
           req.businessDate,
+          efrisPaymentGroupId,
+          JSON.stringify(partialPayment.fiscalItems),
+          JSON.stringify(payments),
         ]
       );
       const createdOrderId = Number(orderResult.rows[0].id);
@@ -1857,6 +1882,8 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
     success: true,
     paid_now: notificationDetails.paidNow,
     credit_amount: notificationDetails.creditAmount,
+    new_order_ids: createdOrderIds,
+    new_order_id: createdOrderIds[0] || null,
   });
 });
 

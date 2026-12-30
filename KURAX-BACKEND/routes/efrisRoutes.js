@@ -524,7 +524,8 @@ export async function fiscalizePaidOrder(orderId) {
     ? await pool.query(
       `SELECT id, payment_method, total, efris_status, efris_fdn,
               efris_verification_code, efris_qr_code, efris_business_tin,
-              efris_business_address, efris_tax_details, efris_fiscal_items
+              efris_business_address, efris_tax_details, efris_fiscal_items,
+              efris_payment_lines
        FROM public.orders
        WHERE efris_payment_group_id = $1
        ORDER BY id`,
@@ -651,8 +652,11 @@ export async function fiscalizePaidOrder(orderId) {
     }
     const orderItems = parseOrderItems(resolveFiscalizationItems(order, storedFiscalItems));
     const items = await prepareOrderMenuItems(orderItems);
+    const storedPaymentLines = paymentGroupResult.rows.find((row) => (
+      Array.isArray(row.efris_payment_lines) && row.efris_payment_lines.length > 0
+    ))?.efris_payment_lines;
     let efrisPaymentLines = paymentGroupId
-      ? paymentGroupResult.rows.map((row) => ({
+      ? storedPaymentLines || paymentGroupResult.rows.map((row) => ({
         method: row.payment_method,
         amount: Number(row.total),
       }))

@@ -24,6 +24,8 @@ test('allocates a partial bill payment proportionally and preserves the unpaid b
   assert.equal(getOrderItemPaidAmount(items[0]), 58536.59);
   assert.equal(getOrderItemPaidAmount(items[1]), 41463.41);
   assert.equal(items.reduce((total, item) => total + getOrderItemPaidAmount(item), 0), 100000);
+  assert.equal(result.fiscalItems.reduce((total, item) => total + item.payableAmount, 0), 205000);
+  assert.deepEqual(result.fiscalItems.map((item) => item.name), ['Meal A', 'Meal B']);
   assert.ok(items.every((item) => item.is_partially_paid === true && item._rowPaid !== true));
 
   const rejectedItems = items;
