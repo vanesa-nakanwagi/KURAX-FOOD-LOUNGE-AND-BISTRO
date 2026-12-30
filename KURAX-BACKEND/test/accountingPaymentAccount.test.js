@@ -15,6 +15,7 @@ import {
   DEFAULT_ACCOUNTS,
   getAccountTransactionOptions,
   getAuditTrail,
+  getBalanceSheet,
   getIncomeStatement,
   resolveAccountTransferTargets,
   resolveIncomeStatementRevenueCode,
@@ -221,6 +222,7 @@ test('income statement reconciles departmental sales and posted inventory roll-f
         })),
         { code: '5010', name: 'Cost of Goods Sold', category: 'Expense', credit_total: '0', debit_total: '35' },
         { code: '5001', name: 'Rent', category: 'Expense', credit_total: '0', debit_total: '10' },
+        { code: '5011', name: 'Sundry', category: 'Expense', credit_total: '0', debit_total: '20' },
       ] };
     }
     if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
@@ -261,9 +263,10 @@ test('income statement reconciles departmental sales and posted inventory roll-f
   assert.equal(report.costOfGoodsSold, 40);
   assert.equal(report.cogsLedgerAmount, 35);
   assert.equal(report.cogsReconciliationVariance, 5);
-  assert.equal(report.totalOperatingExpenses, 10);
+  assert.equal(report.totalOperatingExpenses, 30);
   assert.equal(report.grossProfit, 140);
-  assert.equal(report.netProfit, 130);
+  assert.equal(report.netProfit, 110);
+  assert.equal(report.expenses.find(({ account_code }) => account_code === '5011')?.amount, 20);
   assert.equal(report.profitCalculationStatus, 'REVIEW_REQUIRED');
   assert.match(queries.find((sql) => sql.includes('AS opening_inventory')), /je\.status IN \('Posted', 'Reversed'\)/);
   assert.match(queries.find((sql) => sql.includes('AS opening_inventory')), /gl\.source_transaction LIKE 'OPENING-INVENTORY:%'/);
@@ -276,6 +279,67 @@ test('income statement reconciles departmental sales and posted inventory roll-f
     account_code === '4004' || /shisha/i.test(account_name)
   )), false);
   assert.doesNotMatch(report.inventoryCostCoverageNote, /shisha/i);
+});
+
+test('balance sheet includes unclosed earnings so petty cash expenses reduce equity', async (t) => {
+  let balanceSheetQuery = '';
+  t.mock.method(pool, 'query', async (sql) => {
+    balanceSheetQuery = sql;
+    return {
+      rows: [
+        {
+          code: '1001',
+          name: 'Cash on Hand',
+          category: 'Asset',
+          account_type: 'Current Asset',
+          current_debit: '800',
+          current_credit: '0',
+          prior_debit: '1000',
+          prior_credit: '0',
+        },
+        {
+          code: '3001',
+          name: 'Opening Equity',
+          category: 'Equity',
+          account_type: 'Equity',
+          current_debit: '0',
+          current_credit: '1000',
+          prior_debit: '0',
+          prior_credit: '800',
+        },
+        {
+          code: '4001',
+          name: 'Food Sales',
+          category: 'Revenue',
+          account_type: 'Sales',
+          current_debit: '0',
+          current_credit: '500',
+          prior_debit: '0',
+          prior_credit: '500',
+        },
+        {
+          code: '5011',
+          name: 'Sundry',
+          category: 'Expense',
+          account_type: 'Operating Expense',
+          current_debit: '700',
+          current_credit: '0',
+          prior_debit: '300',
+          prior_credit: '0',
+        },
+      ],
+    };
+  });
+
+  const report = await getBalanceSheet('2026-12-30');
+
+  assert.match(balanceSheetQuery, /coa\.category IN \('Asset', 'Liability', 'Equity', 'Revenue', 'Expense'\)/);
+  assert.equal(report.assets.total_assets, 800);
+  assert.equal(report.equity.accounts.find(({ account_code }) => account_code === 'UNCL')?.balance, -200);
+  assert.equal(report.equity.total_equity, 800);
+  assert.equal(report.total_liabilities_and_equity, 800);
+  assert.equal(report.difference, 0);
+  assert.equal(report.prior_year_difference, 0);
 });
 
 test('income statement rejects invalid reporting date ranges before querying', async (t) => {

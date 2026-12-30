@@ -1954,14 +1954,14 @@ export async function getBalanceSheet(asOfDate, startTime = null, endTime = null
       COALESCE(SUM(CASE WHEN (gl.entry_date < $2 OR (gl.entry_date = $2 AND ($3::time IS NULL OR gl.business_time >= $3::time) AND ($4::time IS NULL OR gl.business_time <= $4::time))) AND gl.credit > 0 THEN gl.credit ELSE 0 END), 0) AS prior_credit
      FROM public.chart_of_accounts coa
      LEFT JOIN public.general_ledger gl
-       ON gl.account_code = coa.code AND gl.entry_date <= $1 AND gl.account_code <> '4004'
+       ON gl.account_code = coa.code AND gl.entry_date <= $1
          AND EXISTS (
            SELECT 1 FROM public.journal_entries je
            WHERE je.id = gl.journal_entry_id
              AND je.system_type = 'MAIN'
              AND je.status IN ('Posted', 'Reversed')
          )
-     WHERE coa.category IN ('Asset', 'Liability', 'Equity')
+     WHERE coa.category IN ('Asset', 'Liability', 'Equity', 'Revenue', 'Expense')
      GROUP BY coa.code, coa.name, coa.category, coa.account_type
      ORDER BY coa.code`,
     [asOfDate, priorAsOfDate, startTime, endTime]
@@ -1989,6 +1989,26 @@ export async function getBalanceSheet(asOfDate, startTime = null, endTime = null
       accountRows.filter((account, index) => result.rows[index].category === category && (Math.abs(account.balance) > 0.005 || Math.abs(account.prior_balance) > 0.005)),
     ])
   );
+  const profitAndLossRows = result.rows.filter((row) =>
+    row.category === 'Revenue' || row.category === 'Expense'
+  );
+  const unclosedEarnings = (debitField, creditField) => profitAndLossRows.reduce((total, row) => {
+    const debit = Number(row[debitField] || 0);
+    const credit = Number(row[creditField] || 0);
+    return total + credit - debit;
+  }, 0);
+  const currentUnclosedEarnings = unclosedEarnings('current_debit', 'current_credit');
+  const priorUnclosedEarnings = unclosedEarnings('prior_debit', 'prior_credit');
+  const equityAccounts = [...accounts.Equity];
+  if (Math.abs(currentUnclosedEarnings) > 0.005 || Math.abs(priorUnclosedEarnings) > 0.005) {
+    equityAccounts.push({
+      account_code: 'UNCL',
+      account_name: 'Unclosed net income',
+      group: 'current',
+      balance: currentUnclosedEarnings,
+      prior_balance: priorUnclosedEarnings,
+    });
+  }
   const sumBalance = (rows, property) => rows.reduce((sum, account) => sum + account[property], 0);
   const currentAssets = accounts.Asset.filter((account) => account.group === 'current');
   const nonCurrentAssets = accounts.Asset.filter((account) => account.group === 'non_current');
@@ -1998,8 +2018,8 @@ export async function getBalanceSheet(asOfDate, startTime = null, endTime = null
   const priorAssets = sumBalance(accounts.Asset, 'prior_balance');
   const liabilities = sumBalance(accounts.Liability, 'balance');
   const priorLiabilities = sumBalance(accounts.Liability, 'prior_balance');
-  const equity = sumBalance(accounts.Equity, 'balance');
-  const priorEquity = sumBalance(accounts.Equity, 'prior_balance');
+  const equity = sumBalance(equityAccounts, 'balance');
+  const priorEquity = sumBalance(equityAccounts, 'prior_balance');
 
   return {
     asOfDate,
@@ -2025,7 +2045,7 @@ export async function getBalanceSheet(asOfDate, startTime = null, endTime = null
       prior_year_total_liabilities: priorLiabilities,
     },
     equity: {
-      accounts: accounts.Equity,
+      accounts: equityAccounts,
       total_equity: equity,
       prior_year_total_equity: priorEquity,
     },
