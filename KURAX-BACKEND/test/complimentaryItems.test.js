@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applyComplimentaryTerms,
   getOrderItemOriginalAmount,
+  getOrderItemMaxComplimentaryWaiver,
   getOrderItemPaidAmount,
   getOrderItemPayableAmount,
   getOrderItemUnitPayableAmount,
@@ -36,6 +37,12 @@ test('partial waiver records payable and preserves actual paid amount', () => {
   assert.equal(getOrderItemWaivedAmount(item), 2500);
   assert.equal(getOrderItemPayableAmount(item), 7500);
   assert.equal(getOrderItemPaidAmount(item), 3000);
+});
+
+test('maximum complimentary waiver is limited to the unpaid balance', () => {
+  const item = { name: 'Meal', price: 15000, quantity: 1, paidAmount: 10000 };
+
+  assert.equal(getOrderItemMaxComplimentaryWaiver(item), 5000);
 });
 
 test('partially waived item adds only its payable amount to daily gross revenue', () => {

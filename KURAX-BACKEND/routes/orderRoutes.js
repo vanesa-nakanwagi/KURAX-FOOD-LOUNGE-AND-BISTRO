@@ -24,6 +24,7 @@ import {
 import { syncRoutableStationTickets } from '../helpers/stationOrderTickets.js';
 import {
   applyComplimentaryTerms,
+  getOrderItemMaxComplimentaryWaiver,
   getOrderItemOriginalAmount,
   getOrderItemPaidAmount,
   getOrderItemPayableAmount,
@@ -1539,6 +1540,12 @@ router.patch('/complimentary-corrections/:requestId', authenticateComplimentaryS
     const complimentary = requestedComplimentary === undefined
       ? correction.requested_complimentary
       : requestedComplimentary;
+    if (complimentary && Number(requestedWaivedAmount) > getOrderItemMaxComplimentaryWaiver(item)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: 'The waived amount cannot exceed the item balance that remains unpaid.',
+      });
+    }
     delete item.complimentaryRequestPending;
     let updatedItem;
     try {

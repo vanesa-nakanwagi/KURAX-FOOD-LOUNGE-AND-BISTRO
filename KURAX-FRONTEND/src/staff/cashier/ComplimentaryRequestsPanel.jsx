@@ -24,6 +24,16 @@ function getRemainingPayment(item, waivedAmount) {
   );
 }
 
+function getMaxWaiver(item) {
+  return Math.max(0, originalAmount(item) - getOrderItemPaidAmount(item));
+}
+
+function getDefaultWaiver(item) {
+  const maxWaiver = getMaxWaiver(item);
+  const existingWaiver = Number(item?.complimentaryWaivedAmount || 0);
+  return existingWaiver > 0 ? Math.min(existingWaiver, maxWaiver) : maxWaiver;
+}
+
 export default function ComplimentaryRequestsPanel() {
   const { refreshData } = useData();
   const [requests, setRequests] = useState([]);
@@ -53,7 +63,7 @@ export default function ComplimentaryRequestsPanel() {
           if (!next[request.id]) {
             next[request.id] = {
               complimentary: false,
-              waivedAmount: String(request.item?.complimentaryWaivedAmount || originalAmount(request.item)),
+              waivedAmount: String(getDefaultWaiver(request.item)),
               paymentMethod: "",
               transactionId: "",
             };
@@ -78,7 +88,7 @@ export default function ComplimentaryRequestsPanel() {
   const updateDecision = async (request, decision) => {
     if (busyId !== null) return;
     const draft = drafts[request.id] || {};
-    const maxAmount = originalAmount(request.item);
+    const maxAmount = getMaxWaiver(request.item);
     const waivedAmount = Number(draft.waivedAmount);
     const payableAmount = getRemainingPayment(request.item, waivedAmount);
     if (decision === "approve" && (!draft.complimentary
@@ -224,10 +234,13 @@ export default function ComplimentaryRequestsPanel() {
           {requests.map((request) => {
             const item = request.item || {};
             const draft = drafts[request.id] || { complimentary: false, waivedAmount: "", paymentMethod: "" };
-            const maxAmount = originalAmount(item);
+            const originalValue = originalAmount(item);
+            const maxAmount = getMaxWaiver(item);
             const paidAmount = getOrderItemPaidAmount(item);
             const waivedAmount = Number(draft.waivedAmount || 0);
             const payableAmount = getRemainingPayment(item, waivedAmount);
+            const currentWaiver = Number(item.complimentaryWaivedAmount || 0);
+            const currentBalance = getRemainingPayment(item, currentWaiver);
             return (
               <article key={request.id} className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -239,9 +252,13 @@ export default function ComplimentaryRequestsPanel() {
                       {item.name || "Order item"} × {Number(item.quantity || 1)}
                     </p>
                     <p className="mt-1 text-xs text-zinc-500">
-                      Original value {formatMoney(maxAmount)}
+                      Original value {formatMoney(originalValue)}
                       {paidAmount > 0 && <> · Already recorded paid {formatMoney(paidAmount)}</>}
                       {" · "}Requested by {request.requester_name || "Staff"}
+                    </p>
+                    <p className="mt-1 text-xs font-semibold text-amber-800">
+                      Current balance before comp: {formatMoney(currentBalance)}.
+                      {currentBalance > 0 && " Reject this request if the customer must pay this balance."}
                     </p>
                     {request.reason && <p className="mt-1 text-xs text-zinc-500">Reason: {request.reason}</p>}
                   </div>
@@ -263,7 +280,7 @@ export default function ComplimentaryRequestsPanel() {
                     Comp
                   </label>
                   <label className="grid gap-1 text-[9px] font-black uppercase text-zinc-500">
-                    Waived amount (UGX)
+                    Waived amount (UGX · max {formatMoney(maxAmount)})
                     <input
                       type="number"
                       min="1"

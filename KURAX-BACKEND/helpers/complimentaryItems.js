@@ -102,6 +102,10 @@ export function getOrderItemWaivedAmount(item = {}) {
   return roundMoney(storedWaiver);
 }
 
+export function getOrderItemMaxComplimentaryWaiver(item = {}) {
+  return roundMoney(Math.max(0, getOrderItemOriginalAmount(item) - getOrderItemPaidAmount(item)));
+}
+
 export function getOrderItemPayableAmount(item = {}) {
   const originalAmount = getOrderItemOriginalAmount(item);
   if (isMeasuredPour(item)
