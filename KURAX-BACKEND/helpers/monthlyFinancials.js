@@ -263,7 +263,7 @@ export async function getMonthlyFinancials(pool, month) {
       END) AS payment(value)
       WHERE (
           (cq.status = 'Confirmed' AND UPPER(COALESCE(cq.method,'')) = 'SPLIT')
-          OR (cq.status IN ('PendingManagerApproval', 'Approved') AND UPPER(COALESCE(cq.method,'')) = 'CREDIT')
+          OR (cq.status IN ('PendingManagerApproval', 'Approved', 'Rejected') AND UPPER(COALESCE(cq.method,'')) = 'CREDIT')
         )
         AND COALESCE(cq.business_date, (cq.confirmed_at AT TIME ZONE 'Africa/Kampala')::date)
           >= ($1 || '-01')::date
@@ -477,7 +477,7 @@ export async function getDailyFinancials(pool, date) {
       END) AS payment(value)
       WHERE (
           (cq.status = 'Confirmed' AND UPPER(COALESCE(cq.method,'')) = 'SPLIT')
-          OR (cq.status IN ('PendingManagerApproval', 'Approved') AND UPPER(COALESCE(cq.method,'')) = 'CREDIT')
+          OR (cq.status IN ('PendingManagerApproval', 'Approved', 'Rejected') AND UPPER(COALESCE(cq.method,'')) = 'CREDIT')
         )
         AND COALESCE(cq.business_date, (cq.confirmed_at AT TIME ZONE 'Africa/Kampala')::date) = $1::date
     `, [date]),

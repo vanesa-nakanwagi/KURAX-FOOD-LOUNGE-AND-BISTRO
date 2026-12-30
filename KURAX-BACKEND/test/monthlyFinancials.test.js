@@ -96,6 +96,9 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.equal(financials.cashBalance, 10000);
   assert.equal(financials.bankBalance, 15000);
   assert.equal(financials.balanceSheetAssets.totalCurrentAssets, 25000);
+  const splitTenderQuery = queries.find(({ sql }) => sql.includes('FROM public.cashier_queue cq'));
+  assert.ok(splitTenderQuery);
+  assert.match(splitTenderQuery.sql, /cq\.status IN \('PendingManagerApproval', 'Approved', 'Rejected'\)/);
   const cashAndBankQuery = queries.find(({ sql }) => sql.includes('FROM public.chart_of_accounts coa'));
   assert.match(cashAndBankQuery.sql, /gl\.entry_date <= \$1::date/);
   assert.match(cashAndBankQuery.sql, /main_entry\.system_type = 'MAIN'/);
@@ -109,6 +112,65 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   const salesQuery = queries.find(({ sql }) => sql.includes('AS gross_sales')).sql;
   assert.match(salesQuery, /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
   assert.doesNotMatch(salesQuery, /mirror\.original_order_ids/);
+});
+
+test('daily sales breakdown includes paid cash tenders after the remaining credit is rejected', async () => {
+  const queries = [];
+  const fakePool = {
+    async query(sql) {
+      queries.push(sql);
+      if (sql.includes('AS gross_sales')) {
+        return { rows: [{
+          gross_sales: '70000',
+          net_sales: '55000',
+          collected_sales: '45000',
+          payable_sales: '55000',
+          cash: '0',
+          card: '0',
+          mtn: '0',
+          airtel: '0',
+          order_count: '1',
+        }] };
+      }
+      if (sql.includes('FROM public.cashier_queue cq')) {
+        return { rows: [{ cash: '45000', card: '0', mtn: '0', airtel: '0' }] };
+      }
+      if (sql.includes('AS complimentary_paid')) {
+        return { rows: [{ complimentary_paid: '0', complimentary_waived: '0' }] };
+      }
+      if (sql.includes('AS credit_settlements')) {
+        return { rows: [{ credit_settlements: '0', cash: '0', card: '0', mtn: '0', airtel: '0', settlement_count: '0' }] };
+      }
+      if (sql.includes("entry.source_transaction ~ '^PUR-[0-9]+$'")) {
+        return { rows: [{ total: '0', cash: '0', card: '0', mtn: '0', airtel: '0', bought_on_credit: '0' }] };
+      }
+      if (sql.includes('FROM petty_cash')) return { rows: [{ total: '0' }] };
+      if (sql.includes('cashier_expense:%')) return { rows: [{ total: '0' }] };
+      if (sql.includes('AS credit_balance')) return { rows: [{ credit_balance: '10000' }] };
+      if (sql.includes('AS voided_sales')) return { rows: [{ voided_sales: '0', voided_cogs: '0' }] };
+      if (sql.includes('FROM public.chart_of_accounts coa')) {
+        return { rows: [{
+          cash_balance: '45000',
+          bank_balance: '0',
+          mtn_balance: '0',
+          airtel_balance: '0',
+          receivables_balance: '10000',
+          inventory_balance: '0',
+          total_current_assets: '55000',
+        }] };
+      }
+      throw new Error('Unexpected daily financial query.');
+    },
+  };
+
+  const financials = await getDailyFinancials(fakePool, '2026-12-30');
+
+  const splitTenderQuery = queries.find(sql => sql.includes('FROM public.cashier_queue cq'));
+  assert.match(splitTenderQuery, /cq\.status IN \('PendingManagerApproval', 'Approved', 'Rejected'\)/);
+  assert.equal(financials.salesBreakdown.cash, 45000);
+  assert.equal(financials.collectedSales, 45000);
+  assert.equal(financials.outstandingBalance, 10000);
+  assert.equal(financials.netSales, 55000);
 });
 
 test('monthly sales include paid public orders and approved void audit values', async () => {
@@ -216,7 +278,9 @@ test('monthly sales include paid public orders and approved void audit values', 
   assert.match(voidAuditQuery, /NULLIF\(vr\.original_price, 0\)/);
   assert.match(voidAuditQuery, /originalLineAmount/);
   assert.match(voidAuditQuery, /unit_selling_price/);
-  assert.match(queries.find(query => query.includes('FROM public.cashier_queue cq')), /UPPER\(COALESCE\(cq\.method,''\)\) = 'SPLIT'/);
+  const splitTenderQuery = queries.find(query => query.includes('FROM public.cashier_queue cq'));
+  assert.match(splitTenderQuery, /UPPER\(COALESCE\(cq\.method,''\)\) = 'SPLIT'/);
+  assert.match(splitTenderQuery, /cq\.status IN \('PendingManagerApproval', 'Approved', 'Rejected'\)/);
 });
 
 test('a UGX 150000 item with a UGX 50000 waiver reports gross sales of UGX 150000 and collections of UGX 100000', async () => {
