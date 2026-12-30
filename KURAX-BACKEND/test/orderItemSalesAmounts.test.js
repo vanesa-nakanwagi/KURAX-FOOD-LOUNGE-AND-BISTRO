@@ -30,6 +30,16 @@ test('gross sales SQL includes fully complimentary items while net sales SQL exc
   assert.match(net, /order_items\.item->>'complimentaryWaivedAmount'/);
 });
 
+test('a complimentary payment label does not erase previously collected item value', () => {
+  const net = orderItemNetSalesAmountSql('order_items.item');
+
+  assert.match(net, /order_items\.item->>'paidAmount'/);
+  assert.match(net, /order_items\.item->>'partial_amount_paid'/);
+  assert.match(net, /order_items\.item->>'amount_paid'/);
+  assert.match(net, /complimentary_unit\.value->>'paidAmount'/);
+  assert.match(net, /AND NOT/);
+});
+
 test('serving prices take precedence over stale bottle amounts in gross and payable SQL', () => {
   const gross = orderItemGrossAmountSql('order_items.item');
   const payable = orderItemPayableAmountSql('order_items.item');

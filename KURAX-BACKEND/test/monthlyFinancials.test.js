@@ -20,6 +20,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
             card: '0',
             mtn: '30000',
             airtel: '0',
+            total_discounts: '2000',
             order_count: '2',
           }],
         };
@@ -78,6 +79,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.doesNotMatch(purchaseQuery.sql, /AS bank|AS other/);
   assert.equal(financials.grossSales, 100000);
   assert.equal(financials.netSales, 95000);
+  assert.equal(financials.totalDiscounts, 2000);
   assert.equal(financials.totalCollected, 95000);
   assert.equal(financials.salesBreakdown.cash, 60000);
   assert.equal(financials.salesBreakdown.mtn, 30000);
@@ -111,6 +113,7 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.equal(financials.creditBalance, 4000);
   const salesQuery = queries.find(({ sql }) => sql.includes('AS gross_sales')).sql;
   assert.match(salesQuery, /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
+  assert.match(salesQuery, /AS total_discounts/);
   assert.doesNotMatch(salesQuery, /mirror\.original_order_ids/);
 });
 

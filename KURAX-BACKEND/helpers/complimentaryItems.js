@@ -185,11 +185,18 @@ export function markOrderItemPaidAfterComplimentaryConfirmation(item, {
   paidAt,
 }) {
   const paymentAmount = roundMoney(amount);
+  const priorPaidAmount = getOrderItemPaidAmount(item);
+  const zeroPaymentMethod = priorPaidAmount > 0
+    ? item.partial_payment_method
+      || (String(item.payment_method || '').toUpperCase() !== 'COMPLIMENTARY'
+        ? item.payment_method
+        : 'Split')
+    : 'Complimentary';
   const updatedItem = {
     ...item,
     paymentRequested: false,
     payment_confirmed: true,
-    payment_method: paymentAmount > 0 ? paymentMethod : 'Complimentary',
+    payment_method: paymentAmount > 0 ? paymentMethod : zeroPaymentMethod,
     transaction_id: paymentAmount > 0 ? transactionId || null : null,
     paid_at: paidAt,
   };

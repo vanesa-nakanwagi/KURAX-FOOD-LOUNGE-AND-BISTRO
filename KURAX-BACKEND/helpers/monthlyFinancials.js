@@ -438,6 +438,7 @@ export async function getDailyFinancials(pool, date) {
         COALESCE(SUM(main_items.card), 0) AS card,
         COALESCE(SUM(main_items.mtn), 0) AS mtn,
         COALESCE(SUM(main_items.airtel), 0) AS airtel,
+        COALESCE(SUM(main_items.discounts), 0) AS total_discounts,
         COUNT(*) FILTER (WHERE main_items.gross_total > 0) AS order_count
       FROM orders o
       CROSS JOIN LATERAL (
@@ -446,6 +447,10 @@ export async function getDailyFinancials(pool, date) {
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}), 0) AS collected_total,
           COALESCE(SUM(${orderItemGrossAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS gross_total,
           COALESCE(SUM(${orderItemNetSalesAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS net_total,
+          COALESCE(SUM(
+            COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0)
+              + COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0)
+          ) FILTER (WHERE ${recognizedItem}), 0) AS discounts,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}
             AND LOWER(COALESCE(item->>'payment_method', o.payment_method, '')) = 'cash'), 0) AS cash,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}
@@ -585,6 +590,7 @@ export async function getDailyFinancials(pool, date) {
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
     netSales: Number(sales.net_sales) || 0,
+    totalDiscounts: Number(sales.total_discounts) || 0,
     payableSales: Number(sales.payable_sales) || 0,
     outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,

@@ -166,16 +166,36 @@ export function orderItemGrossAmountSql(item = 'item') {
 }
 
 export function orderItemFullComplimentarySql(item = 'item') {
-  return `(
-    UPPER(COALESCE(${item}->>'payment_method', '')) = 'COMPLIMENTARY'
-    OR (
-      COALESCE(${item}->>'complimentary', 'false') = 'true'
-      AND GREATEST(
-        0,
-        ${originalAmountSql(item)}
-          - COALESCE(NULLIF(${item}->>'complimentaryWaivedAmount', '')::numeric, 0)
-      ) <= 0
+  const hasPriorPayment = `(
+    GREATEST(
+      COALESCE(NULLIF(${item}->>'paidAmount', '')::numeric, 0),
+      COALESCE(NULLIF(${item}->>'partial_amount_paid', '')::numeric, 0),
+      COALESCE(NULLIF(${item}->>'amount_paid', '')::numeric, 0)
+    ) > 0
+    OR EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(
+        CASE
+          WHEN jsonb_typeof(${item}->'unitStates') = 'array' THEN ${item}->'unitStates'
+          ELSE '[]'::jsonb
+        END
+      ) AS complimentary_unit(value)
+      WHERE COALESCE(NULLIF(complimentary_unit.value->>'paidAmount', '')::numeric, 0) > 0
     )
+  )`;
+  return `(
+    (
+      UPPER(COALESCE(${item}->>'payment_method', '')) = 'COMPLIMENTARY'
+      OR (
+        COALESCE(${item}->>'complimentary', 'false') = 'true'
+        AND GREATEST(
+          0,
+          ${originalAmountSql(item)}
+            - COALESCE(NULLIF(${item}->>'complimentaryWaivedAmount', '')::numeric, 0)
+        ) <= 0
+      )
+    )
+    AND NOT ${hasPriorPayment}
   )`;
 }
 

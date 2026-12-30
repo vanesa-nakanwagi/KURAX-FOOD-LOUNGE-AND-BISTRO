@@ -196,9 +196,16 @@ function StatCard({ icon, label, value, color, note, trend, dateLabel }) {
 // ─── SALES AND COLLECTIONS CARD ──────────────────────────────────────────────
 function GrossRevenueCard({
   grossSales,
+  discounts,
+  complimentaryWaived,
   netSalesBeforeComplimentary,
   netSalesAfterComplimentary,
   salesReceipts,
+  cashReceipts,
+  cardReceipts,
+  mtnReceipts,
+  airtelReceipts,
+  outstandingSales,
   creditSettledToday,
   dateLabel,
 }) {
@@ -224,16 +231,44 @@ function GrossRevenueCard({
             <p className="text-[11px] font-black text-emerald-600">{formatFullAmount(grossSales)}</p>
           </div>
           <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Discounts</p>
+            <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(discounts)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
             <p className="text-[9px] text-zinc-500 font-bold">Net sales after discounts</p>
             <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(netSalesBeforeComplimentary)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Complimentary waived</p>
+            <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(complimentaryWaived)}</p>
           </div>
           <div className="flex items-center justify-between gap-2">
             <p className="text-[9px] text-zinc-500 font-bold">Net sales after complimentary waived</p>
             <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(netSalesAfterComplimentary)}</p>
           </div>
           <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Cash received</p>
+            <p className="text-[11px] font-black text-blue-700">{formatFullAmount(cashReceipts)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">MTN mobile money received</p>
+            <p className="text-[11px] font-black text-blue-700">{formatFullAmount(mtnReceipts)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Card received</p>
+            <p className="text-[11px] font-black text-blue-700">{formatFullAmount(cardReceipts)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Airtel mobile money received</p>
+            <p className="text-[11px] font-black text-blue-700">{formatFullAmount(airtelReceipts)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-2">
             <p className="text-[9px] text-zinc-500 font-bold">Receipts from new sales</p>
             <p className="text-[11px] font-black text-blue-700">{formatFullAmount(salesReceipts)}</p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[9px] text-zinc-500 font-bold">Outstanding on today&apos;s sales</p>
+            <p className="text-[11px] font-black text-amber-700">{formatFullAmount(outstandingSales)}</p>
           </div>
           <div className="flex items-center justify-between gap-2">
             <p className="text-[9px] text-zinc-500 font-bold">Repayments of previous credit</p>
@@ -1561,6 +1596,8 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 />
                 <GrossRevenueCard
                   grossSales={Number(summaryForBusinessDate?.gross_sales) || 0}
+                  discounts={Number(summaryForBusinessDate?.total_discounts) || 0}
+                  complimentaryWaived={Number(summaryForBusinessDate?.complimentary_waived) || 0}
                   netSalesBeforeComplimentary={
                     Number(summaryForBusinessDate?.net_sales_before_complimentary ?? summaryForBusinessDate?.net_sales) || 0
                   }
@@ -1568,6 +1605,11 @@ export default function CashierDashboard({ onCashCounterChange }) {
                     Number(summaryForBusinessDate?.net_sales_after_complimentary ?? summaryForBusinessDate?.net_sales) || 0
                   }
                   salesReceipts={displayedSalesReceipts}
+                  cashReceipts={displayedCashRevenue}
+                  cardReceipts={displayedCardRevenue}
+                  mtnReceipts={displayedMtnRevenue}
+                  airtelReceipts={displayedAirtelRevenue}
+                  outstandingSales={Number(summaryForBusinessDate?.outstanding_sales_today) || 0}
                   creditSettledToday={creditSettledToday}
                   dateLabel={businessDateLabel}
                 />

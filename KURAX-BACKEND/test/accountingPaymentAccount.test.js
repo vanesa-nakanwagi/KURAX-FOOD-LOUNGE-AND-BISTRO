@@ -381,6 +381,12 @@ test('income statement excludes fully waived items and reports voids separately'
   const partialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
   assert.equal(partialComp.totalRevenue, 4000);
 
+  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '10000', gross_amount: '15000' }];
+  const partlyPaidAndWaived = await getIncomeStatement('2026-12-26', '2026-12-26');
+  assert.equal(partlyPaidAndWaived.totalRevenue, 10000);
+  assert.equal(partlyPaidAndWaived.grossSales, 15000);
+  assert.equal(partlyPaidAndWaived.totalDiscounts, 5000);
+
   salesRows = [{ station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' }];
   refundRows = [{ station: 'Kitchen', category: 'Food', amount: '4000', gross_amount: '4000' }];
   const voidedPartialComp = await getIncomeStatement('2026-12-26', '2026-12-26');

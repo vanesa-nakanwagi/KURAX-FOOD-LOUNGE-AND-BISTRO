@@ -101,6 +101,29 @@ test('fully waived complimentary confirmation is settled without recording a pay
   assert.equal(getOrderItemPaidAmount(confirmed), 0);
 });
 
+test('zero-payment complimentary confirmation preserves the tender for a previously paid balance', () => {
+  const item = applyComplimentaryTerms(
+    {
+      name: 'Meal',
+      price: 15000,
+      quantity: 1,
+      paidAmount: 10000,
+      partial_payment_method: 'Cash',
+    },
+    { complimentary: true, waivedAmount: 5000, actorId: 4, actorName: 'Manager' }
+  );
+  const confirmed = markOrderItemPaidAfterComplimentaryConfirmation(item, {
+    amount: 0,
+    paymentMethod: '',
+    transactionId: null,
+    paidAt: '2026-11-29T14:00:00.000Z',
+  });
+
+  assert.equal(confirmed.payment_method, 'Cash');
+  assert.equal(getOrderItemPaidAmount(confirmed), 10000);
+  assert.equal(getOrderItemPayableAmount(confirmed), 10000);
+});
+
 test('complimentary confirmation settles unpaid units and preserves the payment reference', () => {
   const item = applyComplimentaryTerms(
     {
