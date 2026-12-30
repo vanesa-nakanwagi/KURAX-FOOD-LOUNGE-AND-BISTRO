@@ -8,11 +8,16 @@ const [{ default: pool }, { default: summaryRoutes }] = await Promise.all([
   import('../routes/summaryRoutes.js'),
 ]);
 
-test('staff monthly income includes confirmed cashier queue payments', async () => {
+test('staff monthly income includes payments matched by staff ID or requester name for all dashboards', async () => {
   const calls = [];
   const originalQuery = pool.query;
-  pool.query = async (sql) => {
-    calls.push(sql);
+  const staffMembers = new Map([
+    ['17', { name: 'Test Waiter', role: 'WAITER' }],
+    ['18', { name: 'Test Manager', role: 'MANAGER' }],
+    ['19', { name: 'Test Supervisor', role: 'SUPERVISOR' }],
+  ]);
+  pool.query = async (sql, values) => {
+    calls.push({ sql, values });
     if (sql.includes('FROM cashier_queue cq')) {
       return {
         rows: [{
@@ -26,13 +31,13 @@ test('staff monthly income includes confirmed cashier queue payments', async () 
       };
     }
     if (sql.includes('FROM staff WHERE id = $1')) {
+      const member = staffMembers.get(String(values[0]));
       return {
-        rows: [{
-          name: 'Test Waiter',
-          role: 'WAITER',
+        rows: member ? [{
+          ...member,
           daily_order_target: 30,
           monthly_income_target: 1000000,
-        }],
+        }] : [],
       };
     }
     if (sql.includes('FROM credit_settlements cs')) {
@@ -56,21 +61,29 @@ test('staff monthly income includes confirmed cashier queue payments', async () 
   await new Promise(resolve => server.once('listening', resolve));
 
   try {
-    const response = await fetch(
-      `http://127.0.0.1:${server.address().port}/api/summaries/staff-monthly-income?staffId=17&month=2026-12`
-    );
-    const result = await response.json();
+    for (const [staffId, staff] of staffMembers) {
+      const response = await fetch(
+        `http://127.0.0.1:${server.address().port}/api/summaries/staff-monthly-income?staffId=${staffId}&month=2026-12`
+      );
+      const result = await response.json();
 
-    assert.equal(response.status, 200);
-    assert.equal(result.monthly_income, 42000);
-    assert.equal(result.breakdown.from_cashier_queue.amount, 42000);
+      assert.equal(response.status, 200);
+      assert.equal(result.role, staff.role);
+      assert.equal(result.monthly_income, 42000);
+      assert.equal(result.breakdown.from_cashier_queue.amount, 42000);
+    }
   } finally {
     pool.query = originalQuery;
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 
-  const queueQuery = calls.find(sql => sql.includes('FROM cashier_queue cq'));
-  assert.match(queueQuery, /cq\.status = 'Confirmed'/);
-  assert.match(queueQuery, /cq\.staff_id = \$1/);
-  assert.match(queueQuery, /cq\.business_date/);
+  const queueCalls = calls.filter(call => call.sql.includes('FROM cashier_queue cq'));
+  assert.equal(queueCalls.length, 3);
+  queueCalls.forEach((call, index) => {
+    assert.match(call.sql, /cq\.status = 'Confirmed'/);
+    assert.match(call.sql, /cq\.staff_id = \$1/);
+    assert.match(call.sql, /cq\.requested_by/);
+    assert.match(call.sql, /cq\.business_date/);
+    assert.equal(call.values[2], [...staffMembers.values()][index].name);
+  });
 });

@@ -753,6 +753,13 @@ router.get('/staff-monthly-income', async (req, res) => {
     let staffDetails = null;
 
     if (staffId) {
+      const staffInfo = await pool.query(
+        `SELECT name, role, daily_order_target, monthly_income_target FROM staff WHERE id = $1`,
+        [staffId]
+      );
+      if (staffInfo.rows.length) staffDetails = staffInfo.rows[0];
+      const staffMemberName = staffDetails?.name || '';
+
       const queuePayments = await pool.query(`
         SELECT
           COALESCE(SUM(cq.amount), 0) AS total,
@@ -763,9 +770,15 @@ router.get('/staff-monthly-income', async (req, res) => {
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('airtel', 'momo-airtel') THEN cq.amount ELSE 0 END), 0) AS airtel_amount
         FROM cashier_queue cq
         WHERE cq.status = 'Confirmed'
-          AND cq.staff_id = $1
+          AND (
+            cq.staff_id = $1
+            OR (
+              $3 <> ''
+              AND UPPER(TRIM(COALESCE(cq.requested_by, ''))) = UPPER(TRIM($3))
+            )
+          )
           AND TO_CHAR(COALESCE(cq.business_date, (COALESCE(cq.confirmed_at, cq.created_at) AT TIME ZONE 'Africa/Nairobi')::date)::timestamp, 'YYYY-MM') = $2
-      `, [staffId, targetMonth]);
+      `, [staffId, targetMonth, staffMemberName]);
 
       queueTotal     = Number(queuePayments.rows[0].total);
       queueBreakdown = {
@@ -775,14 +788,6 @@ router.get('/staff-monthly-income', async (req, res) => {
         airtel:            Number(queuePayments.rows[0].airtel_amount),
         transaction_count: Number(queuePayments.rows[0].transaction_count),
       };
-
-      const staffInfo = await pool.query(
-        `SELECT name, role, daily_order_target, monthly_income_target FROM staff WHERE id = $1`,
-        [staffId]
-      );
-      if (staffInfo.rows.length) staffDetails = staffInfo.rows[0];
-
-      const staffMemberName = staffDetails?.name || '';
 
       const creditSettlements = await pool.query(`
         SELECT
