@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import {
-  ArrowLeft, ArrowRight, Ban, BellRing, Check, ChefHat, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, Menu, ShoppingCart, Trash2, X,
+  ArrowLeft, ArrowRight, Ban, BellRing, Check, ChefHat, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, Menu, ShoppingCart, Trash2, X,
   Download, Package, Plus, RefreshCw, Search, TrendingUp, Users, Wallet,
 } from 'lucide-react';
 import API_URL from '../../config/api';
@@ -1054,7 +1054,11 @@ export default function ShishaDepartment({ requiredRole = null }) {
                 ) : <span className="rounded-full bg-zinc-200 px-3 py-1 text-xs font-bold">{visibleOrders.length} orders</span>}
               </div>
             </div>
-            {visibleOrders.length ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{visibleOrders.map(order => <OrderCard key={order.id} order={order} role={role} staffId={session.id} token={session.token} runAction={runAction} refreshData={loadData} busy={busy} />)}</div> : <Empty text={emptyOrdersMessage} />}
+            {visibleOrders.length ? <div className={isWaiter
+              ? 'grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
+              : 'grid gap-4 sm:grid-cols-2 xl:grid-cols-4'}>{visibleOrders.map(order => isWaiter
+              ? <ShishaWaiterOrderCard key={order.id} order={order} token={session.token} runAction={runAction} busy={busy} />
+              : <OrderCard key={order.id} order={order} role={role} staffId={session.id} token={session.token} runAction={runAction} refreshData={loadData} busy={busy} />)}</div> : <Empty text={emptyOrdersMessage} />}
           </section>
         )}
 
@@ -1315,17 +1319,10 @@ function Empty({ text }) {
 
 function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }) {
   const [history, setHistory] = useState(null);
-  const [voidReasons, setVoidReasons] = useState({});
-  const [voidQuantities, setVoidQuantities] = useState({});
   const [claimPin, setClaimPin] = useState('');
   const [claimingItemId, setClaimingItemId] = useState(null);
   const [orderClaimPin, setOrderClaimPin] = useState('');
   const doPost = (endpoint, body, message) => runAction(() => request(endpoint, token, { method: 'POST', body }), message);
-  const requestPayment = () => doPost(`/orders/${order.id}/payment-request`, {}, result => result.notification_sent
-    ? 'Payment request sent to the Shisha HOD.'
-    : result.notification_no_recipients
-      ? 'Payment request saved, but no Shisha HOD device is registered with notifications enabled.'
-      : 'Payment request saved, but the Shisha HOD push could not be delivered.');
   const claimOrder = async event => {
     event.preventDefault();
     const claimed = await doPost(`/orders/${order.id}/claim`, { pin: orderClaimPin }, 'PIN verified. Order claimed.');
@@ -1405,9 +1402,6 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
         {displayedItems.map((item, index) => {
         const approvedQuantity = Number(item.approved_void_quantity || 0);
         const pendingQuantity = Number(item.pending_void_quantity || 0);
-        const availableQuantity = Number(item.quantity) - approvedQuantity - pendingQuantity;
-        const reason = voidReasons[item.id] || '';
-        const voidQuantity = voidQuantities[item.id] ?? '1';
         return <div key={item.id || index} className="border-b border-zinc-100 pb-3 last:border-0 last:pb-0">
           <div className="flex justify-between gap-3 text-sm"><span>{item.quantity} × {item.name}</span><span className="font-semibold">{money(item.line_total)}</span></div>
           {item.production_status && <p className="mt-1 text-xs text-zinc-500">
@@ -1443,36 +1437,6 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
           )}
           {role === 'SHISHA_HOD' && item.notified_at && <p className="mt-1 text-xs font-semibold text-emerald-700">Waiter notified</p>}
           {(approvedQuantity > 0 || pendingQuantity > 0) && <p className="mt-1 text-xs text-zinc-500">{approvedQuantity > 0 && `${approvedQuantity} approved void`}{approvedQuantity > 0 && pendingQuantity > 0 ? ' · ' : ''}{pendingQuantity > 0 && `${pendingQuantity} pending approval`}</p>}
-          {role === 'SHISHA_WAITER' && availableQuantity > 0 && Number(order.outstanding_amount) > 0 && <form onSubmit={event => {
-            event.preventDefault();
-            doPost(`/orders/${order.id}/void-requests`, {
-              item_id: item.id,
-              quantity: Number(voidQuantity),
-              reason,
-            }, result => result.notification_sent
-              ? 'Void request sent to the Shisha HOD.'
-              : result.notification_no_recipients
-                ? 'Void request saved, but no Shisha HOD device is registered with notifications enabled.'
-                : 'Void request saved, but the Shisha HOD push could not be delivered.');
-          }} className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_6rem_auto]">
-            <input aria-label={`Void reason for ${item.name}`} required maxLength="500" value={reason} onChange={event => setVoidReasons(current => ({ ...current, [item.id]: event.target.value }))} placeholder="Reason for void" className="min-w-0 rounded-md border border-zinc-200 px-2 py-1.5 text-xs" />
-            <label className="grid gap-1 text-[10px] font-semibold text-zinc-500">
-              Units to void
-              <input
-                aria-label={`Units to void for ${item.name}`}
-                type="number"
-                min="1"
-                max={availableQuantity}
-                step="1"
-                required
-                value={voidQuantity}
-                onChange={event => setVoidQuantities(current => ({ ...current, [item.id]: event.target.value }))}
-                className="min-w-0 rounded-md border border-zinc-200 px-2 py-1.5 text-xs text-zinc-900"
-              />
-            </label>
-            <Button type="submit" disabled={busy}><Ban size={14} /> Request void</Button>
-            <p className="text-[10px] text-zinc-500 sm:col-span-3">Choose up to {availableQuantity} remaining {availableQuantity === 1 ? 'unit' : 'units'} for this item.</p>
-          </form>}
         </div>;
       })}
       </div>
@@ -1480,13 +1444,235 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
       <div className="mt-4 flex flex-wrap gap-2">
         {role === 'SHISHA_CHEF' && ((order.order_status === 'PENDING' && !order.assigned_chef_id && !hasAnyClaimedWork) || (order.order_status === 'ASSIGNED' && Number(order.assigned_chef_id) === Number(staffId))) && <form onSubmit={claimOrder} className="flex flex-wrap items-center gap-2"><input aria-label={`Mixer PIN to claim order ${order.reference || order.id}`} type="password" inputMode="numeric" pattern="[0-9]{4,8}" minLength={4} maxLength={8} required value={orderClaimPin} onChange={event => setOrderClaimPin(event.target.value.replace(/\D/g, ''))} placeholder="Mixer PIN" disabled={busy} className="w-32 rounded-lg border border-zinc-200 px-3 py-2 text-sm tracking-widest disabled:opacity-50" /><Button type="submit" tone="accent" disabled={busy}>Verify PIN</Button></form>}
         {role === 'SHISHA_CHEF' && ['ASSIGNED', 'PREPARING'].includes(order.order_status) && Number(order.assigned_chef_id) === Number(staffId) && <Button tone="accent" disabled={busy} onClick={() => doPost(`/orders/${order.id}/ready`, {}, result => result.notification_sent ? 'Shisha waiter notified; order marked ready.' : 'Order marked ready, but the waiter push was not delivered. Check that their device notifications are enabled.')}>Notify Shisha waiter</Button>}
-        {role === 'SHISHA_WAITER' && order.order_status === 'READY' && <Button tone="accent" disabled={busy} onClick={() => doPost(`/orders/${order.id}/serve`, {}, 'Order marked served.')}>Serve <Check size={15} /></Button>}
-        {role === 'SHISHA_WAITER' && order.has_credit_request && Number(order.outstanding_amount) > 0 && <span className="self-center text-xs font-semibold text-amber-800">Credit details are with the Shisha HOD for settlement.</span>}
-        {role === 'SHISHA_WAITER' && order.has_pending_payment_request && <span className="self-center text-xs font-semibold text-amber-800">Payment request sent to the Shisha HOD.</span>}
-        {role === 'SHISHA_WAITER' && !order.has_credit_request && !order.has_pending_payment_request && ['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING'].includes(order.order_status) && Number(order.outstanding_amount) > 0 && <Button disabled={busy} onClick={requestPayment}>Send {money(order.outstanding_amount)} payment request to HOD</Button>}
         <button onClick={async () => { try { setHistory(await request(`/orders/${order.id}/history`, token)); } catch { setHistory([]); } }} className="px-2 text-xs font-bold text-zinc-500 underline">History</button>
       </div>
       {history && <div className="mt-4 border-t border-zinc-100 pt-3">{history.map(item => <p key={item.id} className="py-1 text-xs text-zinc-500"><strong className="text-zinc-800">{item.to_status.replaceAll('_', ' ')}</strong> · {item.actor_name} · {new Date(item.created_at).toLocaleString()}{item.notes ? ` · ${item.notes}` : ''}</p>)}</div>}
+    </article>
+  );
+}
+
+function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
+  const [expanded, setExpanded] = useState(false);
+  const [history, setHistory] = useState(null);
+  const [voidReasons, setVoidReasons] = useState({});
+  const [voidQuantities, setVoidQuantities] = useState({});
+  const items = order.items || [];
+  const itemCount = items.reduce((total, item) => (
+    total + Math.max(0, Number(item.quantity) - Number(item.approved_void_quantity || 0))
+  ), 0);
+  const status = order.payment_status === 'FULLY_PAID'
+    ? 'PAID'
+    : String(order.order_status || 'PENDING').replaceAll('_', ' ');
+  const statusClass = order.payment_status === 'FULLY_PAID'
+    ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600'
+    : order.has_credit_request
+      ? 'bg-purple-500/10 border-purple-500/20 text-purple-600'
+      : order.has_pending_payment_request
+        ? 'bg-yellow-500/10 border-yellow-500/20 text-yellow-600'
+        : order.order_status === 'READY'
+          ? 'bg-yellow-400/10 border-yellow-400/30 text-yellow-900'
+          : order.order_status === 'SERVED'
+            ? 'bg-blue-500/10 border-blue-500/20 text-blue-500'
+            : 'bg-zinc-500/10 border-zinc-500/20 text-zinc-600';
+  const cardStateClass = items.some(item => Number(item.pending_void_quantity) > 0)
+    ? 'border-orange-500/30 shadow-lg shadow-orange-500/5'
+    : order.has_pending_payment_request
+      ? 'border-yellow-500/30 shadow-lg shadow-yellow-500/5'
+      : 'border-black/5 shadow-sm';
+  const doPost = (endpoint, body, message) => runAction(
+    () => request(endpoint, token, { method: 'POST', body }),
+    message
+  );
+  const requestPayment = () => doPost(`/orders/${order.id}/payment-request`, {}, result => result.notification_sent
+    ? 'Payment request sent to the Shisha HOD.'
+    : result.notification_no_recipients
+      ? 'Payment request saved, but no Shisha HOD device is registered with notifications enabled.'
+      : 'Payment request saved, but the Shisha HOD push could not be delivered.');
+
+  return (
+    <article className={`mb-4 overflow-hidden rounded-xl border bg-white transition-all duration-300 sm:rounded-2xl ${cardStateClass}`}>
+      <div className="px-3 pb-2 pt-3 sm:px-4 sm:pb-3 sm:pt-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="font-medium text-sm uppercase text-yellow-900 sm:text-base">
+              {order.reference || `SH-${String(order.id).padStart(4, '0')}`} · Table {order.table_id}
+            </p>
+            <p className="text-[9px] font-bold text-zinc-900 sm:text-[10px]">
+              {itemCount} items · {money(order.outstanding_amount)} due
+            </p>
+          </div>
+          <span className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[7px] font-black uppercase sm:rounded-xl sm:px-2.5 sm:py-1.5 sm:text-[8px] ${statusClass}`}>
+            <span className="hidden h-1 w-1 rounded-full bg-current sm:inline-block" />
+            {status}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(current => !current)}
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-50 py-1.5 text-[8px] font-black uppercase tracking-widest text-yellow-900 transition-all sm:rounded-xl sm:py-2 sm:text-[9px]"
+        >
+          <ClipboardList size={10} /> {expanded ? 'Hide Items' : 'View Items'}
+          {expanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+        </button>
+      </div>
+
+      {expanded && (
+        <div className="space-y-2 border-t border-black/5 px-3 pb-3 pt-3 sm:px-4">
+          {items.map(item => {
+            const quantity = Number(item.quantity) || 0;
+            const approvedQuantity = Number(item.approved_void_quantity || 0);
+            const pendingQuantity = Number(item.pending_void_quantity || 0);
+            const availableQuantity = Math.max(0, quantity - approvedQuantity - pendingQuantity);
+            const reason = voidReasons[item.id] || '';
+            const voidQuantity = voidQuantities[item.id] ?? '1';
+
+            return (
+              <div key={item.id} className="rounded-lg bg-zinc-50 p-2 sm:rounded-xl sm:p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="break-words text-[10px] font-semibold text-yellow-900 sm:text-xs">
+                      {item.name}
+                    </p>
+                    <p className="text-[8px] font-bold text-zinc-600 sm:text-[9px]">
+                      ×{quantity} · {money(item.unit_price)}
+                    </p>
+                    {item.production_status && (
+                      <p className="mt-0.5 text-[7px] font-bold uppercase tracking-wide text-zinc-500 sm:text-[8px]">
+                        {item.production_status === 'Completed' ? 'Ready' : item.production_status}
+                        {item.production_staff_name ? ` · ${item.production_staff_name}` : ''}
+                        {item.claimed_at ? ` · Claimed ${new Date(item.claimed_at).toLocaleString()}` : ''}
+                      </p>
+                    )}
+                    {(approvedQuantity > 0 || pendingQuantity > 0) && (
+                      <p className="mt-1 text-[8px] text-zinc-500">
+                        {approvedQuantity > 0 && `${approvedQuantity} approved void`}
+                        {approvedQuantity > 0 && pendingQuantity > 0 ? ' · ' : ''}
+                        {pendingQuantity > 0 && `${pendingQuantity} pending approval`}
+                      </p>
+                    )}
+                  </div>
+                  <span className="shrink-0 text-[9px] font-bold text-zinc-700 sm:text-[10px]">
+                    {money(item.line_total)}
+                  </span>
+                </div>
+                {availableQuantity > 0 && Number(order.outstanding_amount) > 0 && (
+                  <form
+                    onSubmit={event => {
+                      event.preventDefault();
+                      doPost(`/orders/${order.id}/void-requests`, {
+                        item_id: item.id,
+                        quantity: Number(voidQuantity),
+                        reason,
+                      }, result => result.notification_sent
+                        ? 'Void request sent to the Shisha HOD.'
+                        : result.notification_no_recipients
+                          ? 'Void request saved, but no Shisha HOD device is registered with notifications enabled.'
+                          : 'Void request saved, but the Shisha HOD push could not be delivered.');
+                    }}
+                    className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_6rem_auto]"
+                  >
+                    <input
+                      aria-label={`Void reason for ${item.name}`}
+                      required
+                      maxLength="500"
+                      value={reason}
+                      onChange={event => setVoidReasons(current => ({ ...current, [item.id]: event.target.value }))}
+                      placeholder="Reason for void"
+                      className="min-w-0 rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs"
+                    />
+                    <label className="grid gap-1 text-[10px] font-semibold text-zinc-500">
+                      Units to void
+                      <input
+                        aria-label={`Units to void for ${item.name}`}
+                        type="number"
+                        min="1"
+                        max={availableQuantity}
+                        step="1"
+                        required
+                        value={voidQuantity}
+                        onChange={event => setVoidQuantities(current => ({ ...current, [item.id]: event.target.value }))}
+                        className="min-w-0 rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs text-zinc-900"
+                      />
+                    </label>
+                    <Button type="submit" disabled={busy}><Ban size={14} /> Request void</Button>
+                    <p className="text-[10px] text-zinc-500 sm:col-span-3">
+                      Choose up to {availableQuantity} remaining {availableQuantity === 1 ? 'unit' : 'units'} for this item.
+                    </p>
+                  </form>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="border-t border-black/5 px-3 pb-3 pt-2 sm:px-4 sm:pb-4">
+        <div className="flex flex-col gap-2">
+          <div className="grid gap-1 text-[9px] text-zinc-500 sm:text-xs">
+            <span>Waiter: {order.waiter_name}</span>
+            <span>Payment: {String(order.payment_status).replaceAll('_', ' ')} · paid {money(order.amount_paid)} · due {money(order.outstanding_amount)}</span>
+          </div>
+          {order.order_status === 'READY' && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => doPost(`/orders/${order.id}/serve`, {}, 'Order marked served.')}
+              className="w-full rounded-lg bg-emerald-500/10 py-2 text-[8px] font-black uppercase tracking-widest text-emerald-600 transition-all hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:text-[9px]"
+            >
+              Serve order
+            </button>
+          )}
+          {order.has_credit_request && Number(order.outstanding_amount) > 0 && (
+            <p className="text-[9px] font-semibold text-amber-800 sm:text-xs">
+              Credit details are with the Shisha HOD for settlement.
+            </p>
+          )}
+          {order.has_pending_payment_request && (
+            <div className="flex w-full items-center justify-center rounded-lg border border-yellow-500/30 bg-yellow-500/20 py-2 text-center text-[8px] font-black uppercase tracking-widest text-yellow-700 sm:rounded-xl sm:text-[9px]">
+              Payment request sent to HOD — awaiting confirmation
+            </div>
+          )}
+          {!order.has_credit_request && !order.has_pending_payment_request
+            && ['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING'].includes(order.order_status)
+            && Number(order.outstanding_amount) > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={requestPayment}
+                className="w-full rounded-lg bg-zinc-900 py-2.5 text-[9px] font-black uppercase tracking-widest text-white transition-all hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:py-3 sm:text-[10px]"
+              >
+                Send {money(order.outstanding_amount)} payment request to HOD
+              </button>
+            )}
+          <button
+            type="button"
+            onClick={async () => {
+              await runAction(async () => {
+                const data = await request(`/orders/${order.id}/history`, token);
+                setHistory(data);
+                return data;
+              }, '');
+            }}
+            disabled={busy}
+            className="w-fit px-2 text-[9px] font-bold text-zinc-500 underline sm:text-xs"
+          >
+            History
+          </button>
+        </div>
+        {history && (
+          <div className="mt-3 border-t border-black/5 pt-2">
+            {history.map(item => (
+              <p key={item.id} className="py-1 text-[9px] text-zinc-500 sm:text-xs">
+                <strong className="text-zinc-800">{item.to_status.replaceAll('_', ' ')}</strong>
+                {' · '}{item.actor_name} · {new Date(item.created_at).toLocaleString()}
+                {item.notes ? ` · ${item.notes}` : ''}
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
     </article>
   );
 }
