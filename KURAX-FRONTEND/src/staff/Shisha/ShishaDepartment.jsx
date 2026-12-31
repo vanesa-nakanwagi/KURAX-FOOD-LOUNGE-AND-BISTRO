@@ -1485,6 +1485,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
       quantity: 1,
     }));
   });
+  const voidingItem = items.find(item => item.unit_key === voidingItemId) || null;
   const itemCount = items.reduce((total, item) => (
     total + (item.approved_void ? 0 : 1)
   ), 0);
@@ -1648,42 +1649,78 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
                     </div>
                   </div>
                 </div>
-                {voidingItemId === item.unit_key && canRequestVoid && (
-                  <form
-                    onSubmit={async event => {
-                      event.preventDefault();
-                      const submitted = await doPost(`/orders/${order.id}/void-requests`, {
-                        item_id: item.id,
-                        unit_index: item.unit_index,
-                        quantity: 1,
-                        reason,
-                      }, result => result.notification_sent
-                        ? 'Void request sent to the Shisha HOD.'
-                        : result.notification_no_recipients
-                          ? 'Void request saved, but no Shisha HOD device is registered with notifications enabled.'
-                          : 'Void request saved, but the Shisha HOD push could not be delivered.');
-                      if (submitted) setVoidingItemId(null);
-                    }}
-                    className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_6rem_auto]"
-                  >
-                    <input
-                      aria-label={`Void reason for ${item.name}`}
-                      required
-                      maxLength="500"
-                      value={reason}
-                      onChange={event => setVoidReasons(current => ({ ...current, [item.unit_key]: event.target.value }))}
-                      placeholder="Reason for void"
-                      className="min-w-0 rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs"
-                    />
-                    <Button type="submit" disabled={busy}><Ban size={14} /> Request void</Button>
-                    <p className="text-[10px] text-zinc-500">
-                      Request a void for unit {item.unit_index} only.
-                    </p>
-                  </form>
-                )}
               </div>
             );
           })}
+        </div>
+      )}
+
+      {voidingItem && (
+        <div
+          className="fixed inset-0 z-[1500] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onClick={() => setVoidingItemId(null)}
+          role="presentation"
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`void-request-title-${order.id}-${voidingItem.unit_key}`}
+            onClick={event => event.stopPropagation()}
+            onSubmit={async event => {
+              event.preventDefault();
+              const reason = voidReasons[voidingItem.unit_key] || '';
+              const submitted = await doPost(`/orders/${order.id}/void-requests`, {
+                item_id: voidingItem.id,
+                unit_index: voidingItem.unit_index,
+                quantity: 1,
+                reason,
+              }, result => result.notification_sent
+                ? 'Void request sent to the Shisha HOD.'
+                : result.notification_no_recipients
+                  ? 'Void request saved, but no Shisha HOD device is registered with notifications enabled.'
+                  : 'Void request saved, but the Shisha HOD push could not be delivered.');
+              if (submitted) {
+                setVoidingItemId(null);
+                setVoidReasons(current => {
+                  const next = { ...current };
+                  delete next[voidingItem.unit_key];
+                  return next;
+                });
+              }
+            }}
+            className="w-full max-w-md rounded-xl bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <h2
+              id={`void-request-title-${order.id}-${voidingItem.unit_key}`}
+              className="text-lg font-black text-zinc-900"
+            >
+              Request item void
+            </h2>
+            <p className="mt-1 text-sm text-zinc-600">
+              {voidingItem.name} · Unit {voidingItem.unit_index} of {voidingItem.order_line_quantity}
+            </p>
+            <label className="mt-4 grid gap-1.5 text-xs font-semibold text-zinc-600">
+              Reason for void
+              <textarea
+                autoFocus
+                aria-label={`Void reason for ${voidingItem.name}, unit ${voidingItem.unit_index}`}
+                required
+                maxLength={500}
+                rows={4}
+                value={voidReasons[voidingItem.unit_key] || ''}
+                onChange={event => setVoidReasons(current => ({
+                  ...current,
+                  [voidingItem.unit_key]: event.target.value,
+                }))}
+                placeholder="Enter the reason for this void request"
+                className="w-full resize-y rounded-lg border border-zinc-200 px-3 py-2.5 text-sm text-zinc-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
+              />
+            </label>
+            <div className="mt-4 flex justify-end gap-2">
+              <Button tone="quiet" onClick={() => setVoidingItemId(null)}>Cancel</Button>
+              <Button type="submit" disabled={busy}><Ban size={14} /> Request void</Button>
+            </div>
+          </form>
         </div>
       )}
 
