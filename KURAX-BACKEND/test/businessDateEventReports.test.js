@@ -86,6 +86,21 @@ test('department and production performance reports filter by order business dat
   assert.ok(productionCalls.some(sql => sql.includes('source_order.business_date')));
 });
 
+test('department complimentary collections exclude payments made before complimentary approval', async () => {
+  const calls = [];
+  const response = await requestWithRoutes(
+    '/api/departments/kitchen/reports?from=2026-12-21&to=2026-12-21',
+    calls,
+  );
+  assert.equal(response.status, 200);
+
+  const summaryQuery = calls.find(sql => sql.includes('AS complimentary_collected_amount'));
+  assert.ok(summaryQuery);
+  assert.match(summaryQuery, /complimentaryPaidAmount/);
+  assert.doesNotMatch(summaryQuery, /WHEN source_item\.item->>'_rowPaid'='true' THEN/);
+  assert.doesNotMatch(summaryQuery, /SELECT SUM\(credit\.amount_paid\)/);
+});
+
 test('Shisha production history filters by its order business date', async () => {
   const calls = [];
   const response = await requestWithRoutes(

@@ -4,7 +4,10 @@ import pool from '../db.js';
 import { getCounterCash } from '../helpers/pettyCash.js';
 import logActivity from '../utils/logsActivity.js';
 import { hasValidRetrospectiveCounts } from '../helpers/dayClosureValidation.js';
-import { orderHasNonblockingBalanceSql } from '../helpers/dayClosureBlockers.js';
+import {
+  orderHasNonblockingBalanceSql,
+  stationTicketOrderIsActiveSql,
+} from '../helpers/dayClosureBlockers.js';
 import { getLiveBusinessDate, getNextBusinessDate } from '../helpers/businessDateFormat.js';
 import { summarizePostedCashbookTransactions } from '../helpers/dayClosureAccountability.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
@@ -241,6 +244,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
               AND COALESCE(o.day_cleared, false) = false
               AND COALESCE(o.shift_cleared, false) = false
               AND COALESCE(o.is_archived, false) = false
+              AND ${stationTicketOrderIsActiveSql('o')}
               AND (
                 NOT ${pastryItemsExist('t.items', 'ticket_pastry_items')}
                 OR EXISTS (
@@ -260,6 +264,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
               AND COALESCE(o.day_cleared, false) = false
               AND COALESCE(o.shift_cleared, false) = false
               AND COALESCE(o.is_archived, false) = false
+              AND ${stationTicketOrderIsActiveSql('o')}
               AND (
                 NOT ${pastryItemsExist('t.items', 'barman_pastry_items')}
                 OR EXISTS (
@@ -279,6 +284,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
               AND COALESCE(o.day_cleared, false) = false
               AND COALESCE(o.shift_cleared, false) = false
               AND COALESCE(o.is_archived, false) = false
+              AND ${stationTicketOrderIsActiveSql('o')}
               AND (
                 NOT ${pastryItemsExist('t.items', 'barista_pastry_items')}
                 OR EXISTS (

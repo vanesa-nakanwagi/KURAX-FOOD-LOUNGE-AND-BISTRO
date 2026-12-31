@@ -752,26 +752,10 @@ export function departmentSalesJoin(department) {
   const complimentaryWaiver = `COALESCE(NULLIF((${reportItem})->>'complimentaryWaivedAmount','')::numeric,0)`;
   const complimentaryPayable = orderItemPayableAmountSql(reportItem);
   const totalOrderItemAmount = `(${orderItemNetAmountSql(reportItem)} + ${complimentaryWaiver})`;
-  const hasComplimentaryCredit = `EXISTS (
-    SELECT 1 FROM public.credits credit
-    LEFT JOIN public.cashier_queue credit_queue ON credit_queue.id = credit.cashier_queue_id
-    WHERE (credit.order_id = o.id OR credit_queue.order_ids::jsonb @> jsonb_build_array(o.id))
-      AND LOWER(TRIM(COALESCE(credit.label,''))) = LOWER(TRIM(COALESCE(source_item.item->>'name','')))
+  const complimentaryCollected = `LEAST(
+    ${complimentaryPayable},
+    GREATEST(COALESCE(NULLIF((${reportItem})->>'complimentaryPaidAmount','')::numeric,0),0)
   )`;
-  const complimentaryCreditPaid = `COALESCE((
-    SELECT SUM(credit.amount_paid) FROM public.credits credit
-    WHERE credit.order_id = o.id
-      AND LOWER(TRIM(COALESCE(credit.label,''))) = LOWER(TRIM(COALESCE(source_item.item->>'name','')))
-  ),0)`;
-  const complimentaryCollected = `CASE
-    WHEN ${hasComplimentaryCredit} THEN LEAST(${complimentaryPayable}, ${complimentaryCreditPaid})
-    WHEN source_item.item->>'_rowPaid'='true' THEN ${complimentaryPayable}
-    ELSE LEAST(${complimentaryPayable}, COALESCE(
-      NULLIF(source_item.item->>'paidAmount','')::numeric,
-      NULLIF(source_item.item->>'partial_amount_paid','')::numeric,
-      0
-    ))
-  END`;
   const itemFilter = department.paidItemFilter.replaceAll('item->>', `(${reportItem})->>`);
   return `LEFT JOIN LATERAL (
     SELECT COALESCE(SUM(${totalOrderItemAmount}),0) AS sales_amount,
