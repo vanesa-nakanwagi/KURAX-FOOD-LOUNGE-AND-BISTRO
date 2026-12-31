@@ -325,14 +325,15 @@ export default function ShishaDepartment({ requiredRole = null }) {
     : navItems.some(([key]) => key === legacyTab)
       ? legacyTab
       : navItems[0]?.[0] || '';
+  const isPaymentDetailPath = isHod && /^\/shisha\/payments\/\d+\/?$/.test(location.pathname);
 
   useEffect(() => {
     if (!session?.token || routeRoleMismatch || !tab) return;
     const canonicalUrl = getShishaTabUrl(role, tab);
-    if (location.pathname !== canonicalUrl || location.search) {
+    if (!isPaymentDetailPath && (location.pathname !== canonicalUrl || location.search)) {
       navigate(canonicalUrl, { replace: true });
     }
-  }, [location.pathname, location.search, navigate, role, routeRoleMismatch, session?.token, tab]);
+  }, [isPaymentDetailPath, location.pathname, location.search, navigate, role, routeRoleMismatch, session?.token, tab]);
 
   function navigateToTab(nextTab) {
     if (!navItems.some(([key]) => key === nextTab)) {
@@ -1880,17 +1881,43 @@ function VoidRequestsPanel({ requests, token, runAction, busy }) {
 }
 
 function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, busy, confirmedBy, setReceipt }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const detailRequestId = location.pathname.match(/\/payments\/(\d+)\/?$/)?.[1] || null;
+  const selectedRequest = detailRequestId
+    ? requests.find(item => String(item.id) === detailRequestId)
+    : null;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const totalPages = Math.max(1, Math.ceil(requests.length / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const visibleRequests = requests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const visibleRequests = selectedRequest
+    ? [selectedRequest]
+    : requests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
+  if (detailRequestId && !selectedRequest) {
+    return (
+      <section className="space-y-6">
+        <div>
+          <h2 className="text-2xl font-black uppercase tracking-tighter text-black">Confirm Payment</h2>
+          <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">Payment request details</p>
+        </div>
+        <Empty text={requests.length ? 'This payment request is no longer pending.' : 'Loading payment request…'} />
+        <Button tone="quiet" onClick={() => navigate('/shisha/payments')}><ArrowLeft size={15} /> Back to pending payments</Button>
+      </section>
+    );
+  }
 
   return (
     <section className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-black uppercase tracking-tighter text-black">Pending Payments</h2>
-        <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">Shisha items waiting for HOD payment confirmation</p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-black uppercase tracking-tighter text-black">{selectedRequest ? 'Confirm Payment' : 'Live Payment Queue'}</h2>
+          <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">
+            {selectedRequest ? 'Select payment method and record the payment' : 'Shisha items waiting for HOD payment confirmation'}
+          </p>
+        </div>
+        {selectedRequest && <Button tone="quiet" onClick={() => navigate('/shisha/payments')}><ArrowLeft size={15} /> Back to pending payments</Button>}
       </div>
       {requests.length ? <>
         <div className="space-y-4">{visibleRequests.map(item => {
@@ -1898,6 +1925,17 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
         const pending = item.status === 'PENDING';
         const requestBalance = isCredit ? Number(item.credit_balance ?? item.amount) : Number(item.amount);
         const due = Math.min(Number(item.outstanding_amount ?? item.amount), requestBalance);
+        if (!selectedRequest) {
+          return (
+            <PendingPaymentQueueCard
+              key={item.id}
+              item={item}
+              isCredit={isCredit}
+              pending={pending}
+              onConfirm={() => navigate(`/shisha/payments/${item.id}`)}
+            />
+          );
+        }
         const initialMethod = isCredit
           ? 'CASH'
           : ['CASH', 'CARD', 'MTN_MOBILE_MONEY', 'AIRTEL_MONEY'].includes(item.payment_method)
@@ -2061,14 +2099,22 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
             </div>}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-zinc-500">{isCredit ? 'Record received payment against this credit balance.' : creditLine ? 'The credit line is assigned to the remaining balance.' : lines.length > 1 ? 'Split amounts must match the full outstanding balance.' : 'A single method can record a partial payment.'}</p>
-              <Button tone="accent" className="rounded-xl px-5 py-3 text-[10px] font-black uppercase tracking-wide" disabled={busy || !validLines} onClick={() => runAction(settle, creditLine ? 'Payment and credit allocation recorded.' : isCredit ? 'Credit settlement recorded.' : 'Payment confirmed.')}>
+              <Button
+                tone="accent"
+                className="rounded-xl px-5 py-3 text-[10px] font-black uppercase tracking-wide"
+                disabled={busy || !validLines}
+                onClick={async () => {
+                  const completed = await runAction(settle, creditLine ? 'Payment and credit allocation recorded.' : isCredit ? 'Credit settlement recorded.' : 'Payment confirmed.');
+                  if (completed) navigate('/shisha/payments');
+                }}
+              >
                 {creditLine ? 'Record payment split' : isCredit ? 'Record payment' : 'Confirm payment'}
               </Button>
             </div>
           </div>}
         </article>;
         })}</div>
-        {requests.length > pageSize && <Pagination
+        {!selectedRequest && requests.length > pageSize && <Pagination
           page={currentPage}
           pageSize={pageSize}
           totalRecords={requests.length}
@@ -2080,6 +2126,47 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
         />}
       </> : <Empty text="No payment requests to review." />}
     </section>
+  );
+}
+
+function PendingPaymentQueueCard({ item, isCredit, pending, onConfirm }) {
+  const requestBalance = isCredit
+    ? Number(item.credit_balance ?? item.amount)
+    : Math.min(Number(item.outstanding_amount ?? item.amount), Number(item.amount));
+
+  return (
+    <article className={`rounded-[2.5rem] border p-4 transition-all sm:p-6 ${isCredit ? 'border-purple-200 bg-purple-50 hover:border-purple-400' : 'border-black/10 bg-white shadow-sm hover:border-yellow-500/50'}`}>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-black uppercase tracking-widest text-yellow-600">Table {item.table_id}</span>
+            <span className={`rounded-lg border px-2 py-0.5 text-[8px] font-black uppercase ${pending ? 'border-amber-200 bg-amber-100 text-amber-800' : 'border-purple-200 bg-purple-100 text-purple-700'}`}>{item.status}</span>
+          </div>
+          <h3 className="truncate text-base font-black uppercase tracking-tighter text-black sm:text-lg">
+            {item.reference}{item.item_name ? ` · ${item.item_name}` : ''}
+          </h3>
+          <p className="mt-1 truncate text-[10px] font-bold uppercase text-zinc-500">
+            {item.waiter_name}{item.created_at ? ` · ${new Date(item.created_at).toLocaleString()}` : ''}
+          </p>
+        </div>
+        <div className="shrink-0 text-right">
+          <p className={`mb-1 text-[10px] font-black uppercase tracking-widest ${isCredit ? 'text-purple-600' : 'text-zinc-500'}`}>
+            {pending && item.payment_method === 'PENDING' ? 'HOD selection' : item.payment_method.replaceAll('_', ' ')}
+          </p>
+          <p className="whitespace-nowrap text-base font-black italic tracking-tighter text-black sm:text-xl">{money(item.amount)}</p>
+        </div>
+      </div>
+      {item.order_item_unit && <p className="mb-2 text-sm font-semibold text-yellow-900">Item unit {item.order_item_unit}</p>}
+      {isCredit && <p className="mb-2 text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}
+      <p className="mb-4 text-xs text-zinc-500">Order paid {money(item.amount_paid)} · Order balance {money(item.outstanding_amount)} · Request balance {money(requestBalance)}</p>
+      <button
+        type="button"
+        onClick={onConfirm}
+        className={`${isCredit ? 'bg-purple-600 text-white hover:bg-purple-700' : 'bg-yellow-500 text-black hover:bg-yellow-600'} w-full rounded-xl py-3 text-[10px] font-black uppercase transition-all`}
+      >
+        {isCredit ? 'Record Credit Payment' : 'Confirm Payment'}
+      </button>
+    </article>
   );
 }
 
