@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, BookOpen, CheckCircle2, Clock3, Crown, RefreshCw, Search, Table2, User, XCircle } from "lucide-react";
 import API_URL from "../../config/api";
 import { cashierAuthHeaders } from "./cashierApi";
-import { getOrderItemPaidAmount, getOrderItemPayableAmount } from "../../utils/orderItemAmounts";
 import Pagination from "../components/Pagination";
+import { creditBalance, getTableSummary, isVoided, itemPaymentLabel } from "./cashierTableSummary";
 
 const TABLE_FILTERS = ["All", "Open", "Closed", "Credits", "Voided"];
 
@@ -11,115 +11,21 @@ function formatAmount(value) {
   return `UGX ${Number(value || 0).toLocaleString()}`;
 }
 
-function itemTotal(item) {
-  return getOrderItemPayableAmount(item);
-}
-
-function isVoided(item) {
-  return String(item.status || "").toUpperCase() === "VOIDED" || item.voidProcessed === true;
-}
-
-function paidAmount(item, order) {
-  const recordedPaid = getOrderItemPaidAmount(item);
-  if (recordedPaid > 0) return recordedPaid;
-  if (item._rowPaid === true || item.paid_at || String(item.status || "").toLowerCase() === "paid") {
-    return itemTotal(item);
-  }
-  const hasItemPaymentDetails = Array.isArray(order.items) && order.items.some(orderItem =>
-    orderItem._rowPaid === true
-    || orderItem.paid_at
-    || orderItem.creditRequested === true
-    || orderItem.is_partially_paid === true
-    || Number(orderItem.partial_amount_paid || 0) > 0
-    || ["paid", "voided"].includes(String(orderItem.status || "").toLowerCase())
-  );
-  if (!hasItemPaymentDetails && (order.is_paid === true || String(order.status || "").toLowerCase() === "paid")) {
-    return itemTotal(item);
-  }
-  const partial = Number(item.partial_amount_paid || item.amount_paid || 0);
-  return partial > 0 ? Math.min(partial, itemTotal(item)) : 0;
-}
-
-function isCredited(item, order) {
-  if (item.creditRequested === true || String(item.payment_method || "").toUpperCase().includes("CREDIT")) return true;
-  const hasItemCreditDetails = Array.isArray(order.items) && order.items.some(orderItem =>
-    orderItem.creditRequested === true
-    || String(orderItem.payment_method || "").toUpperCase().includes("CREDIT")
-  );
-  return !hasItemCreditDetails
-    && (String(order.payment_method || "").toUpperCase() === "CREDIT"
-      || String(order.status || "").toLowerCase() === "credit");
-}
-
-function itemPaymentLabel(item, order) {
-  if (isVoided(item)) return "Voided";
-  const paid = paidAmount(item, order);
-  const total = itemTotal(item);
-  if (item.complimentary === true && total === 0) return "Complimentary";
-  if (paid >= total && total > 0) return "Paid";
-  if (isCredited(item, order)) return paid > 0 ? "Partially paid" : "Credited";
-  if (paid > 0) return "Partially paid";
-  if (item.paymentRequested === true) return "Awaiting cashier";
-  return "Unpaid";
-}
-
-function creditBalance(credit) {
-  const status = String(credit.status || "").toLowerCase();
-  if (status === "fullysettled" || credit.paid === true) return 0;
-  const recordedBalance = Number(credit.balance || 0);
-  return Math.max(0, recordedBalance || Number(credit.amount || 0) - Number(credit.amount_paid || 0));
-}
-
-function getTableSummary(table) {
-  let total = 0;
-  let paid = 0;
-  let unpaid = 0;
-  let hasOutstandingItems = false;
-  let voidedCount = 0;
-
-  table.orders.forEach(order => {
-    const items = Array.isArray(order.items) ? order.items : [];
-    if (items.length === 0) {
-      const status = String(order.status || "").toLowerCase();
-      if (["voided", "cancelled"].includes(status)) return;
-      total += Number(order.total || 0);
-      if (order.is_paid === true || status === "paid") paid += Number(order.total || 0);
-      else unpaid += Number(order.total || 0);
-      return;
-    }
-    items.forEach(item => {
-      const amount = itemTotal(item);
-      if (isVoided(item)) {
-        voidedCount += 1;
-        return;
-      }
-      total += amount;
-      const paidForItem = paidAmount(item, order);
-      paid += paidForItem;
-      if (Math.max(0, amount - paidForItem) > 0) hasOutstandingItems = true;
-      if (!isCredited(item, order)) unpaid += Math.max(0, amount - paidForItem);
-    });
-  });
-
-  const outstandingCredits = table.credits.reduce((sum, credit) => sum + creditBalance(credit), 0);
-  const hasVoided = voidedCount > 0;
-  const isOpen = hasOutstandingItems || unpaid > 0 || outstandingCredits > 0;
-  return { total, paid, unpaid, outstandingCredits, voidedCount, hasVoided, isOpen };
-}
-
 function statusClass(status) {
   if (status === "Open" || status === "Awaiting cashier") return "bg-yellow-500 text-black";
   if (status === "Closed" || status === "Paid") return "bg-green-500 text-white";
   if (status === "Available" || status === "Unpaid") return "bg-gray-500 text-white";
-  if (status === "Credited") return "bg-purple-500 text-white";
+  if (status === "Credited" || status === "Credit") return "bg-purple-500 text-white";
   if (status === "Partially paid") return "bg-orange-500 text-white";
   return "bg-red-500 text-white";
 }
 
 function TableCard({ table }) {
   const summary = getTableSummary(table);
-  const isClosed = !summary.isOpen;
-  const status = summary.isOpen ? "Open" : (table.orders.length ? "Closed" : (table.status || "Available"));
+  const isClosed = summary.isClosed;
+  const status = summary.hasOutstandingCredits
+    ? "Credit"
+    : summary.isOpen ? "Open" : (table.orders.length ? "Closed" : (table.status || "Available"));
   const statusColor = statusClass(status);
 
   return (
@@ -130,7 +36,9 @@ function TableCard({ table }) {
           <h2 className="truncate text-base font-black uppercase text-yellow-500">{table.name}</h2>
         </div>
         <span className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[8px] font-black uppercase ${statusColor}`}>
-          {status === "Closed" || status === "Paid" ? <CheckCircle2 size={9} /> : <Clock3 size={9} />}
+          {status === "Credit"
+            ? <BookOpen size={9} />
+            : status === "Closed" || status === "Paid" ? <CheckCircle2 size={9} /> : <Clock3 size={9} />}
           {status}
         </span>
       </div>
@@ -305,11 +213,10 @@ export default function CashierTablesPanel() {
     const query = search.trim().toLowerCase();
     return tableCards.filter(table => {
       const summary = getTableSummary(table);
-      const hasCredits = table.credits.some(credit => creditBalance(credit) > 0);
       const matchesFilter = filter === "All"
         || (filter === "Open" && summary.isOpen)
-        || (filter === "Closed" && !summary.isOpen)
-        || (filter === "Credits" && hasCredits)
+        || (filter === "Closed" && summary.isClosed)
+        || (filter === "Credits" && summary.hasOutstandingCredits)
         || (filter === "Voided" && summary.hasVoided);
       return matchesFilter && (!query || table.name.toLowerCase().includes(query)
         || table.staffNames.some(name => name.toLowerCase().includes(query)));
@@ -321,8 +228,8 @@ export default function CashierTablesPanel() {
   const counts = useMemo(() => ({
     All: tableCards.length,
     Open: tableCards.filter(table => getTableSummary(table).isOpen).length,
-    Closed: tableCards.filter(table => !getTableSummary(table).isOpen).length,
-    Credits: tableCards.filter(table => table.credits.some(credit => creditBalance(credit) > 0)).length,
+    Closed: tableCards.filter(table => getTableSummary(table).isClosed).length,
+    Credits: tableCards.filter(table => getTableSummary(table).hasOutstandingCredits).length,
     Voided: tableCards.filter(table => getTableSummary(table).hasVoided).length,
   }), [tableCards]);
 
