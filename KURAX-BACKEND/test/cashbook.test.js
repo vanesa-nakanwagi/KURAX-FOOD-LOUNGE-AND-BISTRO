@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildCashbookInventoryPurchaseNarration,
   buildDailyCashbookOpeningBalances,
   buildCashbookJournalLines,
   getCashbookActorCapabilities,
@@ -66,6 +67,21 @@ test('cashbook daily opening balances carry forward the prior day closing balanc
       { date: '2026-12-23', bank: 15000, cash: 10000 },
     ]
   );
+});
+
+test('cashbook inventory purchase narration includes the recorded item names', () => {
+  assert.equal(
+    buildCashbookInventoryPurchaseNarration({
+      itemNames: 'Four Cousins 1.5L, Mineral Water',
+      supplierName: 'KURAX PRIMARY SUPPLIER',
+    }),
+    'Inventory purchase from KURAX PRIMARY SUPPLIER: Four Cousins 1.5L, Mineral Water'
+  );
+  assert.equal(
+    buildCashbookInventoryPurchaseNarration({ itemNames: 'Four Cousins 1.5L' }),
+    'Inventory purchase: Four Cousins 1.5L'
+  );
+  assert.equal(buildCashbookInventoryPurchaseNarration({ itemNames: '' }), '');
 });
 
 test('cashbook supplier payments can identify a purchase receipt for invoice settlement', () => {

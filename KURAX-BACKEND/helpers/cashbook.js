@@ -380,6 +380,13 @@ export function buildDailyCashbookOpeningBalances(balances, movements, startDate
   return dailyOpeningBalances;
 }
 
+export function buildCashbookInventoryPurchaseNarration({ itemNames, supplierName } = {}) {
+  const names = String(itemNames || '').trim();
+  if (!names) return '';
+  const supplier = String(supplierName || '').trim();
+  return `Inventory purchase${supplier ? ` from ${supplier}` : ''}: ${names}`;
+}
+
 export async function getCashbookData({ startDate, endDate, accountCode = '', search = '', page = 1, limit = 50 }) {
   const accounts = await listAccounts();
   const cashAccounts = accounts.filter(isCashbookCashOrBankAccount);
@@ -506,6 +513,8 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
           END
         ) AS category,
         gl.description,
+        inventory_purchase.item_names AS purchase_item_names,
+        inventory_purchase.supplier_name AS purchase_supplier_name,
         gl.account_code,
         gl.account_name,
         cb.counterpart_account_code,
@@ -543,6 +552,22 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
             THEN split_part(je.source_transaction, ':', 2)::integer
           ELSE NULL
         END
+      LEFT JOIN LATERAL (
+        SELECT
+          supplier.name AS supplier_name,
+          STRING_AGG(DISTINCT item.item_name, ', ' ORDER BY item.item_name) AS item_names
+        FROM public.purchase_receipts purchase
+        LEFT JOIN public.suppliers supplier ON supplier.id = purchase.supplier_id
+        LEFT JOIN public.purchase_receipt_items purchase_item ON purchase_item.purchase_id = purchase.id
+        LEFT JOIN public.inventory_items item ON item.id = purchase_item.item_id
+        WHERE purchase.id = CASE
+          WHEN je.source_transaction ~ '^PUR-[0-9]+$'
+            THEN split_part(je.source_transaction, '-', 2)::integer
+          ELSE NULL
+        END
+          AND purchase.purchase_type = 'INVENTORY'
+        GROUP BY supplier.name
+      ) inventory_purchase ON true
       WHERE je.system_type = 'MAIN'
         AND je.status = 'Posted'
         AND je.reversal_of IS NULL
@@ -560,6 +585,8 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
         cb.transaction_type,
         cb.category,
         cb.description,
+        NULL::text AS purchase_item_names,
+        NULL::text AS purchase_supplier_name,
         cb.cash_account_code AS account_code,
         coa.name AS account_name,
         cb.counterpart_account_code,
@@ -605,6 +632,7 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
         AND ($4::text IS NULL
           OR reference ILIKE $4 ESCAPE '!'
           OR description ILIKE $4 ESCAPE '!'
+          OR purchase_item_names ILIKE $4 ESCAPE '!'
           OR category ILIKE $4 ESCAPE '!'
           OR account_name ILIKE $4 ESCAPE '!'
           OR payment_method ILIKE $4 ESCAPE '!'
@@ -655,12 +683,20 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
        )
      ORDER BY pr.business_date, pr.id`
   );
+  const entries = entriesResult.rows.map(({
+    purchase_item_names: itemNames,
+    purchase_supplier_name: supplierName,
+    ...entry
+  }) => ({
+    ...entry,
+    description: buildCashbookInventoryPurchaseNarration({ itemNames, supplierName }) || entry.description,
+  }));
 
   return {
     accounts: cashAccounts,
     counterpart_accounts: accounts.filter((account) => !isEligibleInternalTransferAccount(account)),
     categories: CASHBOOK_CATEGORIES,
-    entries: entriesResult.rows,
+    entries,
     balances,
     daily_opening_balances: dailyOpeningBalances,
     supplier_payables: supplierPayablesResult.rows,
