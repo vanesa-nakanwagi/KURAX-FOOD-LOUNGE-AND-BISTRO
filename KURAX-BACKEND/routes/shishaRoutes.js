@@ -137,6 +137,7 @@ export async function initShishaTables() {
     `CREATE TABLE IF NOT EXISTS public.shisha_void_requests (
       id SERIAL PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES public.shisha_orders(id) ON DELETE CASCADE,
       order_item_id INTEGER NOT NULL REFERENCES public.shisha_order_items(id) ON DELETE CASCADE,
+      order_item_unit INTEGER,
       requested_by INTEGER NOT NULL REFERENCES public.shisha_staff(id),
       quantity INTEGER NOT NULL CHECK (quantity > 0), unit_price NUMERIC(12,2) NOT NULL CHECK (unit_price >= 0),
       amount NUMERIC(12,2) NOT NULL CHECK (amount >= 0), reason TEXT NOT NULL,
@@ -144,6 +145,7 @@ export async function initShishaTables() {
       resolved_by INTEGER REFERENCES public.shisha_staff(id), resolved_by_name TEXT, resolved_by_role TEXT,
       resolution_note TEXT, business_date DATE NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), resolved_at TIMESTAMPTZ
     )`,
+    'ALTER TABLE public.shisha_void_requests ADD COLUMN IF NOT EXISTS order_item_unit INTEGER',
     'ALTER TABLE public.shisha_void_requests ADD COLUMN IF NOT EXISTS business_date DATE',
     `UPDATE public.shisha_void_requests
      SET business_date = (created_at AT TIME ZONE 'Africa/Kampala')::date
@@ -170,6 +172,8 @@ export async function initShishaTables() {
     'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS client_name TEXT',
     'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS client_phone TEXT',
     'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS expected_payment_date DATE',
+    'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS order_item_id INTEGER REFERENCES public.shisha_order_items(id) ON DELETE SET NULL',
+    'ALTER TABLE public.shisha_payment_requests ADD COLUMN IF NOT EXISTS order_item_unit INTEGER',
     `CREATE TABLE IF NOT EXISTS public.shisha_payments (
       id SERIAL PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES public.shisha_orders(id) ON DELETE CASCADE,
       payment_request_id INTEGER REFERENCES public.shisha_payment_requests(id), payment_method TEXT NOT NULL,
@@ -191,9 +195,11 @@ export async function initShishaTables() {
     `CREATE INDEX IF NOT EXISTS shisha_production_work_order_idx ON public.shisha_production_work(order_id, status)`,
     `CREATE INDEX IF NOT EXISTS shisha_void_requests_status_idx ON public.shisha_void_requests(status, created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS shisha_void_requests_order_idx ON public.shisha_void_requests(order_id, status)`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS shisha_void_requests_pending_item_idx
-      ON public.shisha_void_requests(order_item_id) WHERE status = 'PENDING'`,
+    'DROP INDEX IF EXISTS public.shisha_void_requests_pending_item_idx',
+    `CREATE UNIQUE INDEX IF NOT EXISTS shisha_void_requests_pending_item_unit_idx
+      ON public.shisha_void_requests(order_item_id, COALESCE(order_item_unit, 0)) WHERE status = 'PENDING'`,
     `CREATE INDEX IF NOT EXISTS shisha_payment_requests_status_idx ON public.shisha_payment_requests(status, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS shisha_payment_requests_item_idx ON public.shisha_payment_requests(order_item_id, order_item_unit, status)`,
     `CREATE INDEX IF NOT EXISTS shisha_payments_order_idx ON public.shisha_payments(order_id, confirmed_at DESC)`,
     `CREATE INDEX IF NOT EXISTS shisha_payments_business_date_idx ON public.shisha_payments(business_date, payment_method)`,
   ];
@@ -371,8 +377,17 @@ async function loadOrder(id, client = pool) {
       ) AS has_credit_request,
       EXISTS (
         SELECT 1 FROM public.shisha_payment_requests r
+        WHERE r.order_id=o.id AND r.order_item_id IS NULL
+          AND r.payment_method='CREDIT' AND r.status='OUTSTANDING'
+      ) AS has_order_credit_request,
+      EXISTS (
+        SELECT 1 FROM public.shisha_payment_requests r
         WHERE r.order_id=o.id AND r.status='PENDING'
       ) AS has_pending_payment_request,
+      EXISTS (
+        SELECT 1 FROM public.shisha_payment_requests r
+        WHERE r.order_id=o.id AND r.order_item_id IS NULL AND r.status='PENDING'
+      ) AS has_order_pending_payment_request,
       COALESCE((SELECT jsonb_agg(jsonb_build_object(
         'id', i.id, 'production_work_id', pw.id, 'package_id', i.shisha_package_id, 'name', i.package_name,
         'quantity', i.quantity, 'unit_price', i.unit_price, 'line_total', i.line_total,
@@ -385,7 +400,33 @@ async function loadOrder(id, client = pool) {
         'approved_void_quantity', COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
           WHERE v.order_item_id=i.id AND v.status='APPROVED'),0),
         'pending_void_quantity', COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
-          WHERE v.order_item_id=i.id AND v.status='PENDING'),0)
+          WHERE v.order_item_id=i.id AND v.status='PENDING'),0),
+        'unit_payment_data', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+          'unit_index', unit.unit_index,
+          'paid_amount', COALESCE((SELECT SUM(p.amount) FROM public.shisha_payment_requests pr
+            JOIN public.shisha_payments p ON p.payment_request_id=pr.id
+            WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index),0),
+          'has_pending_payment_request', EXISTS(SELECT 1 FROM public.shisha_payment_requests pr
+            WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index AND pr.status='PENDING'),
+          'has_credit_request', EXISTS(SELECT 1 FROM public.shisha_payment_requests pr
+            WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index
+              AND pr.payment_method='CREDIT' AND pr.status='OUTSTANDING'),
+          'approved_void', EXISTS(SELECT 1 FROM public.shisha_void_requests v
+            WHERE v.order_item_id=i.id AND v.order_item_unit=unit.unit_index AND v.status='APPROVED')
+            OR unit.unit_index <= COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+              WHERE v.order_item_id=i.id AND v.order_item_unit IS NULL AND v.status='APPROVED'),0),
+          'pending_void', EXISTS(SELECT 1 FROM public.shisha_void_requests v
+            WHERE v.order_item_id=i.id AND v.order_item_unit=unit.unit_index AND v.status='PENDING')
+            OR (unit.unit_index > COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+              WHERE v.order_item_id=i.id AND v.order_item_unit IS NULL AND v.status='APPROVED'),0)
+              AND unit.unit_index <= COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+                WHERE v.order_item_id=i.id AND v.order_item_unit IS NULL AND v.status='APPROVED'),0)
+                + COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+                  WHERE v.order_item_id=i.id AND v.order_item_unit IS NULL AND v.status='PENDING'),0)),
+          'amount_due', GREATEST(0, i.unit_price - COALESCE((SELECT SUM(p.amount)
+            FROM public.shisha_payment_requests pr JOIN public.shisha_payments p ON p.payment_request_id=pr.id
+            WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index),0))
+        ) ORDER BY unit.unit_index) FROM generate_series(1, i.quantity) AS unit(unit_index)), '[]'::jsonb)
       ) ORDER BY i.id) FROM public.shisha_order_items i
         LEFT JOIN public.shisha_production_work pw ON pw.order_item_id=i.id
         WHERE i.order_id = o.id), '[]'::jsonb) AS items
@@ -653,6 +694,19 @@ router.get('/orders', requireRoles(...SHISHA_ROLES), async (req, res) => {
           SELECT 1 FROM public.shisha_payment_requests r
           WHERE r.order_id=o.id AND r.payment_method='CREDIT' AND r.status='OUTSTANDING'
         ) AS has_credit_request,
+        EXISTS (
+          SELECT 1 FROM public.shisha_payment_requests r
+          WHERE r.order_id=o.id AND r.order_item_id IS NULL
+            AND r.payment_method='CREDIT' AND r.status='OUTSTANDING'
+        ) AS has_order_credit_request,
+        EXISTS (
+          SELECT 1 FROM public.shisha_payment_requests r
+          WHERE r.order_id=o.id AND r.status='PENDING'
+        ) AS has_pending_payment_request,
+        EXISTS (
+          SELECT 1 FROM public.shisha_payment_requests r
+          WHERE r.order_id=o.id AND r.order_item_id IS NULL AND r.status='PENDING'
+        ) AS has_order_pending_payment_request,
         COALESCE((SELECT jsonb_agg(jsonb_build_object(
           'id', i.id, 'production_work_id', pw.id, 'package_id', i.shisha_package_id, 'name', i.package_name,
           'quantity', i.quantity, 'unit_price', i.unit_price, 'line_total', i.line_total,
@@ -665,7 +719,33 @@ router.get('/orders', requireRoles(...SHISHA_ROLES), async (req, res) => {
           'approved_void_quantity', COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
             WHERE v.order_item_id=i.id AND v.status='APPROVED'),0),
           'pending_void_quantity', COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
-            WHERE v.order_item_id=i.id AND v.status='PENDING'),0)
+            WHERE v.order_item_id=i.id AND v.status='PENDING'),0),
+          'unit_payment_data', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'unit_index', unit.unit_index,
+            'paid_amount', COALESCE((SELECT SUM(p.amount) FROM public.shisha_payment_requests pr
+              JOIN public.shisha_payments p ON p.payment_request_id=pr.id
+              WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index),0),
+            'has_pending_payment_request', EXISTS(SELECT 1 FROM public.shisha_payment_requests pr
+              WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index AND pr.status='PENDING'),
+            'has_credit_request', EXISTS(SELECT 1 FROM public.shisha_payment_requests pr
+              WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index
+                AND pr.payment_method='CREDIT' AND pr.status='OUTSTANDING'),
+            'approved_void', EXISTS(SELECT 1 FROM public.shisha_void_requests v
+              WHERE v.order_item_id=i.id AND v.order_item_unit=unit.unit_index AND v.status='APPROVED')
+              OR unit.unit_index <= COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+                WHERE v.order_item_id=i.id AND v.order_item_unit IS NULL AND v.status='APPROVED'),0),
+            'pending_void', EXISTS(SELECT 1 FROM public.shisha_void_requests v
+              WHERE v.order_item_id=i.id AND v.order_item_unit=unit.unit_index AND v.status='PENDING')
+              OR (unit.unit_index > COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+                WHERE v.order_item_id=i.id AND v.order_item_unit IS NULL AND v.status='APPROVED'),0)
+                AND unit.unit_index <= COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+                  WHERE v.order_item_id=i.id AND v.order_item_unit IS NULL AND v.status='APPROVED'),0)
+                  + COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+                    WHERE v.order_item_id=i.id AND v.order_item_unit IS NULL AND v.status='PENDING'),0)),
+            'amount_due', GREATEST(0, i.unit_price - COALESCE((SELECT SUM(p.amount)
+              FROM public.shisha_payment_requests pr JOIN public.shisha_payments p ON p.payment_request_id=pr.id
+              WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index),0))
+          ) ORDER BY unit.unit_index) FROM generate_series(1, i.quantity) AS unit(unit_index)), '[]'::jsonb)
         ) ORDER BY i.id) FROM public.shisha_order_items i
           LEFT JOIN public.shisha_production_work pw ON pw.order_item_id=i.id
           WHERE i.order_id=o.id), '[]'::jsonb) AS items
@@ -1449,8 +1529,11 @@ router.post('/orders/:id/serve', requireRoles('SHISHA_WAITER'), async (req, res)
 router.post('/orders/:id/void-requests', requireRoles('SHISHA_WAITER'), async (req, res) => {
   const itemId = Number(req.body.item_id);
   const quantity = Number(req.body.quantity);
+  const unitIndex = req.body.unit_index == null ? null : Number(req.body.unit_index);
   const reason = String(req.body.reason || '').trim();
-  if (!Number.isInteger(itemId) || itemId < 1 || !Number.isInteger(quantity) || quantity < 1 || !reason || reason.length > 500) {
+  if (!Number.isInteger(itemId) || itemId < 1 || !Number.isInteger(quantity) || quantity < 1
+    || (unitIndex !== null && (!Number.isInteger(unitIndex) || unitIndex < 1 || quantity !== 1))
+    || !reason || reason.length > 500) {
     return fail(res, 400, 'Select an item, enter a valid quantity, and provide a reason of at most 500 characters.');
   }
 
@@ -1475,31 +1558,50 @@ router.post('/orders/:id/void-requests', requireRoles('SHISHA_WAITER'), async (r
     const usageResult = await client.query(
       `SELECT COALESCE(SUM(quantity) FILTER (WHERE status='APPROVED'),0) AS approved_quantity,
         COALESCE(SUM(quantity) FILTER (WHERE status='PENDING'),0) AS pending_quantity,
+        COALESCE(SUM(quantity) FILTER (WHERE status='APPROVED' AND order_item_unit IS NULL),0) AS legacy_approved_quantity,
+        COALESCE(SUM(quantity) FILTER (WHERE status='PENDING' AND order_item_unit IS NULL),0) AS legacy_pending_quantity,
+        COALESCE(BOOL_OR(order_item_unit=$2 AND status='APPROVED'),false) AS unit_approved,
+        COALESCE(BOOL_OR(order_item_unit=$2 AND status='PENDING'),false) AS unit_pending,
+        COALESCE((SELECT SUM(p.amount) FROM public.shisha_payment_requests pr
+          JOIN public.shisha_payments p ON p.payment_request_id=pr.id
+          WHERE pr.order_item_id=$1 AND pr.order_item_unit=$2),0) AS unit_paid_amount,
+        EXISTS(SELECT 1 FROM public.shisha_payment_requests pr
+          WHERE pr.order_item_id=$1 AND pr.order_item_unit=$2
+            AND (pr.status='PENDING' OR (pr.payment_method='CREDIT' AND pr.status='OUTSTANDING')))
+          AS unit_has_active_payment_request,
         COALESCE((SELECT SUM(amount) FROM public.shisha_void_requests
-          WHERE order_id=$2 AND status='PENDING'),0) AS order_pending_amount
+          WHERE order_id=$3 AND status='PENDING'),0) AS order_pending_amount
        FROM public.shisha_void_requests WHERE order_item_id=$1`,
-      [item.id, order.id]
+      [item.id, unitIndex, order.id]
     );
     const usage = usageResult.rows[0];
     const remainingQuantity = Number(item.quantity) - Number(usage.approved_quantity) - Number(usage.pending_quantity);
+    const assignedToLegacyVoid = unitIndex !== null
+      && (unitIndex <= Number(usage.legacy_approved_quantity)
+        || (unitIndex > Number(usage.legacy_approved_quantity)
+          && unitIndex <= Number(usage.legacy_approved_quantity) + Number(usage.legacy_pending_quantity)));
+    const unitAlreadyResolved = unitIndex !== null
+      && (usage.unit_approved || usage.unit_pending || assignedToLegacyVoid
+        || Number(usage.unit_paid_amount) > 0 || usage.unit_has_active_payment_request);
     const amount = Number((Number(item.unit_price) * quantity).toFixed(2));
     const availableBalance = Number(order.outstanding_amount) - Number(usage.order_pending_amount);
-    if (quantity > remainingQuantity || amount > availableBalance + 0.00001 || availableBalance <= 0) {
+    if (quantity > remainingQuantity || unitAlreadyResolved
+      || amount > availableBalance + 0.00001 || availableBalance <= 0) {
       await client.query('ROLLBACK');
       return fail(res, 409, 'The requested quantity exceeds the unvoided item quantity or available order balance.');
     }
     const requestResult = await client.query(
       `INSERT INTO public.shisha_void_requests
-        (order_id, order_item_id, requested_by, quantity, unit_price, amount, reason, business_date)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [order.id, item.id, req.actor.id, quantity, item.unit_price, amount, reason, req.businessDate]
+        (order_id, order_item_id, order_item_unit, requested_by, quantity, unit_price, amount, reason, business_date)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [order.id, item.id, unitIndex, req.actor.id, quantity, item.unit_price, amount, reason, req.businessDate]
     );
     await recordHistory(client, order, order.order_status, 'VOID_REQUESTED', req.actor, `${quantity} × ${item.package_name}: ${reason}`);
     await client.query('COMMIT');
     const notification = await notificationService.sendToRoles(['SHISHA_HOD'], {
       type: 'SHISHA_VOID_REQUEST',
       title: 'Shisha Void Request',
-      body: `${req.actor.name} requested a void for ${item.package_name} on ${orderReference(order.id)}.`,
+      body: `${req.actor.name} requested a void for ${item.package_name}${unitIndex ? ` (unit ${unitIndex})` : ''} on ${orderReference(order.id)}.`,
       department: 'Shisha',
       referenceId: requestResult.rows[0].id,
       referenceType: 'SHISHA_VOID_REQUEST',
@@ -1683,7 +1785,58 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
       await client.query('ROLLBACK');
       return fail(res, 409, 'Only your served order can be sent for payment.');
     }
-    const amount = Number(order.outstanding_amount);
+    const itemId = req.body.item_id == null ? null : Number(req.body.item_id);
+    const unitIndex = req.body.unit_index == null ? null : Number(req.body.unit_index);
+    let amount = Number(order.outstanding_amount);
+    if (itemId !== null) {
+      if (!Number.isInteger(itemId) || itemId < 1 || !Number.isInteger(unitIndex) || unitIndex < 1) {
+        await client.query('ROLLBACK');
+        return fail(res, 400, 'Select a valid Shisha item unit for payment.');
+      }
+      const itemResult = await client.query(
+        'SELECT * FROM public.shisha_order_items WHERE id=$1 AND order_id=$2 FOR UPDATE',
+        [itemId, order.id]
+      );
+      const item = itemResult.rows[0];
+      if (!item || unitIndex > Number(item.quantity)) {
+        await client.query('ROLLBACK');
+        return fail(res, 404, 'Shisha order item unit not found.');
+      }
+      const unitResult = await client.query(
+        `SELECT COALESCE((SELECT SUM(p.amount) FROM public.shisha_payment_requests pr
+            JOIN public.shisha_payments p ON p.payment_request_id=pr.id
+            WHERE pr.order_item_id=$1 AND pr.order_item_unit=$2),0) AS paid_amount,
+          EXISTS(SELECT 1 FROM public.shisha_void_requests v
+            WHERE v.order_item_id=$1 AND v.order_item_unit=$2 AND v.status IN ('PENDING','APPROVED'))
+            OR $2 <= COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+              WHERE v.order_item_id=$1 AND v.order_item_unit IS NULL AND v.status='APPROVED'),0)
+            OR ($2 > COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+              WHERE v.order_item_id=$1 AND v.order_item_unit IS NULL AND v.status='APPROVED'),0)
+              AND $2 <= COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+                WHERE v.order_item_id=$1 AND v.order_item_unit IS NULL AND v.status='APPROVED'),0)
+                + COALESCE((SELECT SUM(v.quantity) FROM public.shisha_void_requests v
+                  WHERE v.order_item_id=$1 AND v.order_item_unit IS NULL AND v.status='PENDING'),0))
+            AS has_void_request,
+          EXISTS(SELECT 1 FROM public.shisha_payment_requests pr
+            WHERE pr.order_item_id=$1 AND pr.order_item_unit=$2
+              AND (pr.status='PENDING' OR (pr.payment_method='CREDIT' AND pr.status='OUTSTANDING')))
+            AS has_active_payment_request`,
+        [item.id, unitIndex]
+      );
+      const unit = unitResult.rows[0];
+      if (unit.has_void_request) {
+        await client.query('ROLLBACK');
+        return fail(res, 409, 'This item unit has an active or approved void.');
+      }
+      if (unit.has_active_payment_request) {
+        await client.query('ROLLBACK');
+        return fail(res, 409, 'This item unit already has an active payment request or credit balance.');
+      }
+      amount = Math.min(
+        Number(item.unit_price) - Number(unit.paid_amount),
+        Number(order.outstanding_amount)
+      );
+    }
     if (amount <= 0) {
       await client.query('ROLLBACK');
       return fail(res, 409, 'This order has no outstanding balance.');
@@ -1691,9 +1844,11 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
     const pendingRequest = await client.query(
       `SELECT id FROM public.shisha_payment_requests
        WHERE order_id=$1
+         AND (order_item_id IS NULL OR ($2::integer IS NULL AND order_item_id IS NOT NULL)
+           OR (order_item_id=$2 AND ($3::integer IS NULL OR order_item_unit=$3)))
          AND (status='PENDING' OR (payment_method='CREDIT' AND status='OUTSTANDING'))
        LIMIT 1 FOR UPDATE`,
-      [order.id]
+      [order.id, itemId, unitIndex]
     );
     if (pendingRequest.rows.length) {
       await client.query('ROLLBACK');
@@ -1702,20 +1857,29 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
     const requestResult = await client.query(
       `INSERT INTO public.shisha_payment_requests
          (order_id, requested_by, payment_method, amount, status, notes, client_name, client_phone,
-          expected_payment_date, business_date)
-       VALUES ($1, $2, 'PENDING', $3, 'PENDING', NULL, NULL, NULL, NULL, $4) RETURNING id`,
+          expected_payment_date, business_date, order_item_id, order_item_unit)
+       VALUES ($1, $2, 'PENDING', $3, 'PENDING', NULL, NULL, NULL, NULL, $4, $5, $6) RETURNING id`,
       [
         order.id,
         req.actor.id,
         amount,
         req.businessDate,
+        itemId,
+        unitIndex,
       ]
     );
     const nextPaymentStatus = Number(order.amount_paid) > 0 ? 'PARTIALLY_PAID' : 'PENDING';
     await client.query('UPDATE public.shisha_orders SET payment_status=$1, updated_at=NOW() WHERE id=$2', [nextPaymentStatus, order.id]);
     await recordHistory(client, order, 'PAYMENT_PENDING', 'PAYMENT_REQUESTED', req.actor, 'Payment method to be entered by the Shisha HOD.');
     await client.query('COMMIT');
-    const notificationBody = `${req.actor.name} requested payment of UGX ${amount.toLocaleString()} for ${orderReference(order.id)}. The Shisha HOD must record the method.`;
+    const notificationItem = itemId !== null ? await client.query(
+      'SELECT package_name FROM public.shisha_order_items WHERE id=$1',
+      [itemId]
+    ) : null;
+    const notificationItemLabel = notificationItem?.rows[0]
+      ? ` for ${notificationItem.rows[0].package_name} (unit ${unitIndex})`
+      : '';
+    const notificationBody = `${req.actor.name} requested payment of UGX ${amount.toLocaleString()}${notificationItemLabel} for ${orderReference(order.id)}. The Shisha HOD must record the method.`;
     const notification = await notificationService.sendToRoles(['SHISHA_HOD'], {
       type: 'SHISHA_PAYMENT_REQUEST',
       title: 'Shisha Payment Confirmation',
@@ -1742,6 +1906,8 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
       status: 'PENDING',
       requested_amount: amount,
       outstanding_amount: amount,
+      order_item_id: itemId,
+      order_item_unit: unitIndex,
       notification_sent: notification.sent > 0,
       notification_no_recipients: notification.noRecipients === true,
     });
@@ -1759,10 +1925,16 @@ router.get('/payments', requireRoles('SHISHA_HOD'), async (req, res) => {
     const result = await pool.query(
       `SELECT r.*, o.table_id, o.total_amount, o.amount_paid, o.outstanding_amount,
         o.order_status, w.name AS waiter_name, o.id AS shisha_order_id,
-        CASE WHEN o.outstanding_amount <= 0 THEN 'CONFIRMED' ELSE r.status END AS status
+        i.package_name AS item_name,
+        GREATEST(0, r.amount - COALESCE((SELECT SUM(p.amount) FROM public.shisha_payments p
+          WHERE p.payment_request_id=r.id),0)) AS credit_balance,
+        CASE WHEN r.status='OUTSTANDING' AND r.amount <= COALESCE((SELECT SUM(p.amount)
+          FROM public.shisha_payments p WHERE p.payment_request_id=r.id),0) THEN 'CONFIRMED'
+          ELSE r.status END AS status
        FROM public.shisha_payment_requests r
        JOIN public.shisha_orders o ON o.id=r.order_id
        JOIN public.shisha_staff w ON w.id=r.requested_by
+       LEFT JOIN public.shisha_order_items i ON i.id=r.order_item_id
        ORDER BY CASE r.status WHEN 'PENDING' THEN 0 ELSE 1 END, r.created_at DESC LIMIT 250`
     );
     return res.json(result.rows.map(row => ({ ...row, reference: orderReference(row.shisha_order_id) })));
@@ -1803,6 +1975,13 @@ async function recordPayment(client, order, details, actor, businessDate, reques
     'UPDATE public.shisha_orders SET amount_paid=$1, outstanding_amount=$2, payment_status=$3, updated_at=NOW() WHERE id=$4',
     [amountPaid, outstanding, paymentStatus, order.id]
   );
+  if (outstanding <= 0) {
+    await client.query(
+      `UPDATE public.shisha_payment_requests SET status='CANCELLED'
+       WHERE order_id=$1 AND status='PENDING' AND id IS DISTINCT FROM $2`,
+      [order.id, requestId]
+    );
+  }
   await recordHistory(client, order, paymentStatus, 'PAYMENT_CONFIRMED', actor, `${method}: ${amount}${transactionId ? ` (${transactionId})` : ''}`);
   return { payment: payment.rows[0], amount_paid: amountPaid, outstanding_amount: outstanding, payment_status: paymentStatus };
 }
@@ -1826,7 +2005,12 @@ router.post('/payments/:id/confirm', requireRoles('SHISHA_HOD'), async (req, res
 
     let lines;
     try {
-      lines = normalizeShishaPaymentLines(req.body?.payment_lines, order.outstanding_amount);
+      lines = normalizeShishaPaymentLines(
+        req.body?.payment_lines,
+        paymentRequest.order_item_id
+          ? Math.min(Number(order.outstanding_amount), Number(paymentRequest.amount))
+          : order.outstanding_amount
+      );
     } catch (error) {
       await client.query('ROLLBACK');
       return fail(res, 400, error.message);
@@ -1904,8 +2088,8 @@ router.post('/payments/:id/confirm', requireRoles('SHISHA_HOD'), async (req, res
           `INSERT INTO public.shisha_payment_requests
              (order_id, requested_by, payment_method, amount, status, client_name, client_phone,
               expected_payment_date, confirmed_by, confirmed_by_name, confirmed_by_role,
-              confirmed_at, business_date)
-           VALUES ($1, $2, 'CREDIT', $3, 'OUTSTANDING', $4, $5, $6, $7, $8, $9, NOW(), $10)`,
+              confirmed_at, business_date, order_item_id, order_item_unit)
+           VALUES ($1, $2, 'CREDIT', $3, 'OUTSTANDING', $4, $5, $6, $7, $8, $9, NOW(), $10, $11, $12)`,
           [
             order.id,
             paymentRequest.requested_by,
@@ -1917,6 +2101,8 @@ router.post('/payments/:id/confirm', requireRoles('SHISHA_HOD'), async (req, res
             req.actor.name,
             req.actor.role,
             req.businessDate,
+            paymentRequest.order_item_id,
+            paymentRequest.order_item_unit,
           ]
         );
         await recordHistory(
@@ -1959,6 +2145,38 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
       await client.query('ROLLBACK');
       return fail(res, 409, 'Order not found or already fully settled.');
     }
+    let creditRequest;
+    if (req.body?.payment_request_id != null) {
+      const requestResult = await client.query(
+        `SELECT * FROM public.shisha_payment_requests
+         WHERE id=$1 AND order_id=$2 AND payment_method='CREDIT' AND status='OUTSTANDING'
+         FOR UPDATE`,
+        [req.body.payment_request_id, order.id]
+      );
+      creditRequest = requestResult.rows[0];
+      if (!creditRequest) {
+        await client.query('ROLLBACK');
+        return fail(res, 409, 'This credit balance is no longer available for settlement.');
+      }
+    } else {
+      const requestResult = await client.query(
+        `SELECT * FROM public.shisha_payment_requests
+         WHERE order_id=$1 AND payment_method='CREDIT' AND status='OUTSTANDING'
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [order.id]
+      );
+      creditRequest = requestResult.rows[0];
+    }
+    const creditPaidResult = creditRequest
+      ? await client.query(
+        'SELECT COALESCE(SUM(amount),0) AS total FROM public.shisha_payments WHERE payment_request_id=$1',
+        [creditRequest.id]
+      )
+      : { rows: [{ total: 0 }] };
+    const creditBalance = creditRequest
+      ? Math.max(0, Number(creditRequest.amount) - Number(creditPaidResult.rows[0].total))
+      : Number(order.outstanding_amount);
+    const settlementDue = Math.min(Number(order.outstanding_amount), creditBalance);
     let lines;
     try {
       const paymentLines = Array.isArray(req.body?.payment_lines)
@@ -1968,7 +2186,7 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
           amount: req.body?.amount,
           transaction_id: req.body?.transaction_id,
         }];
-      lines = normalizeShishaPaymentLines(paymentLines, order.outstanding_amount);
+      lines = normalizeShishaPaymentLines(paymentLines, settlementDue);
       if (lines.some(line => line.method === 'CREDIT')) {
         throw new Error('Credit is not a settlement method. Select how much was received.');
       }
@@ -1976,12 +2194,6 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
       await client.query('ROLLBACK');
       return fail(res, 400, error.message);
     }
-    const creditRequest = await client.query(
-      `SELECT id FROM public.shisha_payment_requests
-       WHERE order_id=$1 AND payment_method='CREDIT' AND status='OUTSTANDING'
-       ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-      [order.id]
-    );
     const recordedPayments = [];
     let currentOrder = { ...order };
     for (const line of lines) {
@@ -1991,7 +2203,7 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
         line,
         req.actor,
         req.businessDate,
-        creditRequest.rows[0]?.id || null
+        creditRequest?.id || null
       );
       recordedPayments.push(paymentResult.payment);
       currentOrder = {
@@ -2002,12 +2214,18 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
         order_status: paymentResult.payment_status,
       };
     }
-    if (creditRequest.rows[0] && currentOrder.outstanding_amount <= 0) {
+    const creditPaidAfter = creditRequest
+      ? await client.query(
+        'SELECT COALESCE(SUM(amount),0) AS total FROM public.shisha_payments WHERE payment_request_id=$1',
+        [creditRequest.id]
+      )
+      : null;
+    if (creditRequest && Number(creditPaidAfter.rows[0].total) >= Number(creditRequest.amount)) {
       await client.query(
         `UPDATE public.shisha_payment_requests
          SET status='CONFIRMED', confirmed_by=$1, confirmed_by_name=$2, confirmed_by_role=$3, confirmed_at=NOW()
          WHERE id=$4`,
-        [req.actor.id, req.actor.name, req.actor.role, creditRequest.rows[0].id]
+        [req.actor.id, req.actor.name, req.actor.role, creditRequest.id]
       );
     }
     await client.query('COMMIT');

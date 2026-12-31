@@ -216,7 +216,7 @@ test('Shisha waiter can send a method-free payment request to the HOD', async ()
   }
 });
 
-test('Shisha waiter can request a void for only the selected quantity of an item', async () => {
+test('Shisha waiter can request a void for one selected item unit', async () => {
   const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
   const restoreAuth = mockAuth(actor);
   const originalConnect = pool.connect;
@@ -235,7 +235,7 @@ test('Shisha waiter can request a void for only the selected quantity of an item
         return { rows: [{ approved_quantity: 0, pending_quantity: 0, order_pending_amount: 0 }] };
       }
       if (sql.includes('INSERT INTO public.shisha_void_requests')) {
-        return { rows: [{ id: 31, order_id: 7, order_item_id: 25, quantity: params[3], amount: params[5] }] };
+        return { rows: [{ id: 31, order_id: 7, order_item_id: 25, order_item_unit: params[2], quantity: params[4], amount: params[6] }] };
       }
       return { rows: [] };
     },
@@ -251,7 +251,7 @@ test('Shisha waiter can request a void for only the selected quantity of an item
           Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ item_id: 25, quantity: 1, reason: 'One item was damaged' }),
+        body: JSON.stringify({ item_id: 25, unit_index: 2, quantity: 1, reason: 'One item was damaged' }),
       });
       const result = await response.json();
       const insert = calls.find(call => call.sql.includes('INSERT INTO public.shisha_void_requests'));
@@ -259,12 +259,126 @@ test('Shisha waiter can request a void for only the selected quantity of an item
       assert.equal(response.status, 201);
       assert.equal(result.quantity, 1);
       assert.equal(result.amount, 20000);
-      assert.equal(insert.params[3], 1);
-      assert.equal(insert.params[5], 20000);
+      assert.equal(insert.params[2], 2);
+      assert.equal(insert.params[4], 1);
+      assert.equal(insert.params[6], 20000);
     });
   } finally {
     pool.connect = originalConnect;
     notificationService.sendToRoles = originalNotify;
+    restoreAuth();
+  }
+});
+
+test('Shisha waiter can request payment for one specific item unit', async () => {
+  const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
+  const restoreAuth = mockAuth(actor);
+  const originalConnect = pool.connect;
+  const originalNotify = notificationService.sendToRoles;
+  const calls = [];
+  pool.connect = async () => ({
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (sql.includes('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE')) {
+        return { rows: [{
+          id: 7,
+          shisha_waiter_id: actor.id,
+          order_status: 'SERVED',
+          total_amount: 60000,
+          amount_paid: 0,
+          outstanding_amount: 60000,
+        }] };
+      }
+      if (sql.includes('SELECT * FROM public.shisha_order_items WHERE id=$1 AND order_id=$2 FOR UPDATE')) {
+        return { rows: [{ id: 25, order_id: 7, quantity: 3, unit_price: 20000, package_name: 'Monday Special' }] };
+      }
+      if (sql.includes('AS has_void_request')) {
+        return { rows: [{ paid_amount: 0, has_void_request: false, has_active_payment_request: false }] };
+      }
+      if (sql.includes('SELECT id FROM public.shisha_payment_requests')) return { rows: [] };
+      if (sql.includes('INSERT INTO public.shisha_payment_requests')) return { rows: [{ id: 18 }] };
+      if (sql.includes('SELECT package_name FROM public.shisha_order_items')) {
+        return { rows: [{ package_name: 'Monday Special' }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  });
+  notificationService.sendToRoles = async () => ({ sent: 1, failed: 0 });
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/orders/7/payment-request`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ item_id: 25, unit_index: 2 }),
+      });
+      const result = await response.json();
+      const insert = calls.find(call => call.sql.includes('INSERT INTO public.shisha_payment_requests'));
+
+      assert.equal(response.status, 201);
+      assert.equal(result.requested_amount, 20000);
+      assert.equal(result.order_item_id, 25);
+      assert.equal(result.order_item_unit, 2);
+      assert.ok(insert.sql.includes('order_item_id, order_item_unit'));
+      assert.equal(insert.params[4], 25);
+      assert.equal(insert.params[5], 2);
+    });
+  } finally {
+    pool.connect = originalConnect;
+    notificationService.sendToRoles = originalNotify;
+    restoreAuth();
+  }
+});
+
+test('Shisha HOD cannot confirm an item payment above that unit request', async () => {
+  const actor = { id: 50, name: 'Shisha HOD', email: 'hod@kurax.test', role: 'SHISHA_HOD' };
+  const restoreAuth = mockAuth(actor);
+  const originalConnect = pool.connect;
+  let insertedPayment = false;
+  pool.connect = async () => ({
+    async query(sql) {
+      if (sql.includes('SELECT * FROM public.shisha_payment_requests WHERE id=$1 FOR UPDATE')) {
+        return { rows: [{
+          id: 12,
+          order_id: 7,
+          order_item_id: 25,
+          order_item_unit: 2,
+          amount: 20000,
+          status: 'PENDING',
+          payment_method: 'PENDING',
+          requested_by: 21,
+        }] };
+      }
+      if (sql.includes('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE')) {
+        return { rows: [{ id: 7, total_amount: 60000, amount_paid: 0, outstanding_amount: 60000 }] };
+      }
+      if (sql.includes('INSERT INTO public.shisha_payments')) insertedPayment = true;
+      return { rows: [] };
+    },
+    release() {},
+  });
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/payments/12/confirm`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ payment_lines: [{ method: 'CASH', amount: 30000 }] }),
+      });
+
+      assert.equal(response.status, 400);
+      assert.match((await response.json()).error, /cannot exceed the outstanding balance/i);
+      assert.equal(insertedPayment, false);
+    });
+  } finally {
+    pool.connect = originalConnect;
     restoreAuth();
   }
 });

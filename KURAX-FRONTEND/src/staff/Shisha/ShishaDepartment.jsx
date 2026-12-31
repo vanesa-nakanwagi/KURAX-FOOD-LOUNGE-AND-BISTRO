@@ -1455,11 +1455,31 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
   const [expanded, setExpanded] = useState(false);
   const [history, setHistory] = useState(null);
   const [voidReasons, setVoidReasons] = useState({});
-  const [voidQuantities, setVoidQuantities] = useState({});
   const [voidingItemId, setVoidingItemId] = useState(null);
-  const items = order.items || [];
+  const orderItems = order.items || [];
+  const items = orderItems.flatMap(item => {
+    const units = Array.isArray(item.unit_payment_data) && item.unit_payment_data.length
+      ? item.unit_payment_data
+      : Array.from({ length: Math.max(0, Number(item.quantity) || 0) }, (_, index) => ({
+        unit_index: index + 1,
+        paid_amount: 0,
+        amount_due: Number(item.unit_price) || 0,
+        has_pending_payment_request: false,
+        has_credit_request: false,
+        approved_void: index < Number(item.approved_void_quantity || 0),
+        pending_void: index >= Number(item.approved_void_quantity || 0)
+          && index < Number(item.approved_void_quantity || 0) + Number(item.pending_void_quantity || 0),
+      }));
+    return units.map(unit => ({
+      ...item,
+      ...unit,
+      unit_key: `${item.id}-${unit.unit_index}`,
+      order_line_quantity: Number(item.quantity) || 0,
+      quantity: 1,
+    }));
+  });
   const itemCount = items.reduce((total, item) => (
-    total + Math.max(0, Number(item.quantity) - Number(item.approved_void_quantity || 0))
+    total + (item.approved_void ? 0 : 1)
   ), 0);
   const status = order.payment_status === 'FULLY_PAID'
     ? 'PAID'
@@ -1475,7 +1495,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
           : order.order_status === 'SERVED'
             ? 'bg-blue-500/10 border-blue-500/20 text-blue-500'
             : 'bg-zinc-500/10 border-zinc-500/20 text-zinc-600';
-  const cardStateClass = items.some(item => Number(item.pending_void_quantity) > 0)
+  const cardStateClass = items.some(item => item.pending_void)
     ? 'border-orange-500/30 shadow-lg shadow-orange-500/5'
     : order.has_pending_payment_request
       ? 'border-yellow-500/30 shadow-lg shadow-yellow-500/5'
@@ -1484,8 +1504,11 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
     () => request(endpoint, token, { method: 'POST', body }),
     message
   );
-  const requestPayment = () => doPost(`/orders/${order.id}/payment-request`, {}, result => result.notification_sent
-    ? 'Payment request sent to the Shisha HOD.'
+  const requestUnitPayment = item => doPost(`/orders/${order.id}/payment-request`, {
+    item_id: item.id,
+    unit_index: item.unit_index,
+  }, result => result.notification_sent
+    ? `Payment request for ${item.name}, unit ${item.unit_index}, sent to the Shisha HOD.`
     : result.notification_no_recipients
       ? 'Payment request saved, but no Shisha HOD device is registered with notifications enabled.'
       : 'Payment request saved, but the Shisha HOD push could not be delivered.');
@@ -1524,74 +1547,108 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
           <div className="mb-2 flex items-center gap-2">
             <CircleDollarSign size={10} className="text-yellow-500" />
             <p className="text-[7px] font-black uppercase tracking-widest text-yellow-700 sm:text-[8px]">
-              Payment requests go to the Shisha HOD for this order
+              Each unit can be sent to the HOD for payment or requested for void
             </p>
           </div>
           {items.map(item => {
-            const quantity = Number(item.quantity) || 0;
-            const approvedQuantity = Number(item.approved_void_quantity || 0);
-            const pendingQuantity = Number(item.pending_void_quantity || 0);
+            const quantity = 1;
+            const approvedQuantity = item.approved_void ? 1 : 0;
+            const pendingQuantity = item.pending_void ? 1 : 0;
             const availableQuantity = Math.max(0, quantity - approvedQuantity - pendingQuantity);
-            const reason = voidReasons[item.id] || '';
-            const voidQuantity = voidQuantities[item.id] ?? '1';
+            const reason = voidReasons[item.unit_key] || '';
             const isServed = ['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING', 'FULLY_PAID']
               .includes(String(order.order_status || '').toUpperCase());
+            const paymentAmount = Math.min(Number(item.amount_due || 0), Number(order.outstanding_amount || 0));
+            const hasOrderLevelBlock = order.has_order_credit_request ?? order.has_credit_request;
+            const hasOrderLevelPending = order.has_order_pending_payment_request ?? order.has_pending_payment_request;
+            const canRequestVoid = availableQuantity > 0
+              && Number(order.outstanding_amount) > 0
+              && Number(item.paid_amount || 0) <= 0
+              && !item.has_pending_payment_request
+              && !item.has_credit_request;
+            const canRequestPayment = isServed
+              && paymentAmount > 0
+              && !item.has_pending_payment_request
+              && !item.has_credit_request
+              && !item.approved_void
+              && !item.pending_void
+              && !hasOrderLevelBlock
+              && !hasOrderLevelPending;
 
             return (
-              <div key={item.id} className="rounded-lg bg-zinc-50 p-2 sm:rounded-xl sm:p-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="break-words text-[10px] font-semibold text-yellow-900 sm:text-xs">
+              <div key={item.unit_key} className="rounded-lg bg-zinc-50 p-2 sm:rounded-xl sm:p-3">
+                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+                  <div className="min-w-0">
+                    <p className="break-words text-[10px] font-semibold leading-snug text-yellow-900 sm:text-xs">
                       {item.name}
                     </p>
                     <p className="text-[8px] font-bold text-zinc-600 sm:text-[9px]">
-                      ×{quantity} · {money(item.unit_price)}
+                      Unit {item.unit_index} of {item.order_line_quantity}
                     </p>
                     {item.production_status && (
-                      <p className="mt-0.5 text-[7px] font-bold uppercase tracking-wide text-zinc-500 sm:text-[8px]">
+                      <p className="mt-0.5 break-words text-[7px] font-bold uppercase tracking-wide text-zinc-500 sm:text-[8px]">
                         {item.production_status === 'Completed' ? 'Ready' : item.production_status}
                         {item.production_staff_name ? ` · ${item.production_staff_name}` : ''}
                         {item.claimed_at ? ` · Claimed ${new Date(item.claimed_at).toLocaleString()}` : ''}
                       </p>
                     )}
-                    {(approvedQuantity > 0 || pendingQuantity > 0) && (
-                      <p className="mt-1 text-[8px] text-zinc-500">
-                        {approvedQuantity > 0 && `${approvedQuantity} approved void`}
-                        {approvedQuantity > 0 && pendingQuantity > 0 ? ' · ' : ''}
-                        {pendingQuantity > 0 && `${pendingQuantity} pending approval`}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <span className="text-[9px] font-bold text-zinc-700 sm:text-[10px]">
-                      {money(item.line_total)}
-                    </span>
                     {isServed && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2 py-1 text-[7px] font-black uppercase text-blue-500 sm:text-[8px]">
+                      <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2 py-1 text-[7px] font-black uppercase text-blue-500 sm:text-[8px]">
                         <Check size={8} /> Served
                       </span>
                     )}
-                    {availableQuantity > 0 && Number(order.outstanding_amount) > 0 && (
-                      <button
-                        type="button"
-                        aria-label={`Request void for ${item.name}`}
-                        aria-expanded={voidingItemId === item.id}
-                        title="Request void for this item"
-                        onClick={() => setVoidingItemId(current => current === item.id ? null : item.id)}
-                        className="rounded-lg bg-red-500/10 p-1.5 text-red-500 transition hover:bg-red-500/20"
-                      >
-                        <AlertTriangle size={11} />
-                      </button>
+                    {(approvedQuantity > 0 || pendingQuantity > 0) && (
+                      <p className="mt-1 text-[8px] text-zinc-500">
+                        {approvedQuantity > 0 ? 'Void approved' : 'Void awaiting HOD approval'}
+                      </p>
+                    )}
+                    {item.has_pending_payment_request && (
+                      <p className="mt-1 text-[8px] font-bold text-yellow-800">Payment request awaiting HOD</p>
+                    )}
+                    {item.has_credit_request && (
+                      <p className="mt-1 text-[8px] font-bold text-amber-800">Credit outstanding with HOD</p>
                     )}
                   </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span className="text-[9px] font-bold text-zinc-700 sm:text-[10px]">
+                      {money(item.unit_price)}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {canRequestPayment && (
+                        <button
+                          type="button"
+                          aria-label={`Send payment request for ${item.name}, unit ${item.unit_index}`}
+                          title="Send this unit to the HOD for payment"
+                          disabled={busy}
+                          onClick={() => requestUnitPayment(item)}
+                          className="rounded-lg bg-yellow-500/15 p-1.5 text-yellow-800 transition hover:bg-yellow-500/25 disabled:opacity-50"
+                        >
+                          <CircleDollarSign size={12} />
+                        </button>
+                      )}
+                      {canRequestVoid && (
+                        <button
+                          type="button"
+                          aria-label={`Request void for ${item.name}, unit ${item.unit_index}`}
+                          aria-expanded={voidingItemId === item.unit_key}
+                          title="Request void for this unit"
+                          onClick={() => setVoidingItemId(current => current === item.unit_key ? null : item.unit_key)}
+                          className="rounded-lg bg-red-500/10 p-1.5 text-red-500 transition hover:bg-red-500/20"
+                        >
+                          <AlertTriangle size={11} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                {voidingItemId === item.id && availableQuantity > 0 && Number(order.outstanding_amount) > 0 && (
+                {voidingItemId === item.unit_key && canRequestVoid && (
                   <form
                     onSubmit={async event => {
                       event.preventDefault();
                       const submitted = await doPost(`/orders/${order.id}/void-requests`, {
                         item_id: item.id,
-                        quantity: Number(voidQuantity),
+                        unit_index: item.unit_index,
+                        quantity: 1,
                         reason,
                       }, result => result.notification_sent
                         ? 'Void request sent to the Shisha HOD.'
@@ -1607,27 +1664,13 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
                       required
                       maxLength="500"
                       value={reason}
-                      onChange={event => setVoidReasons(current => ({ ...current, [item.id]: event.target.value }))}
+                      onChange={event => setVoidReasons(current => ({ ...current, [item.unit_key]: event.target.value }))}
                       placeholder="Reason for void"
                       className="min-w-0 rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs"
                     />
-                    <label className="grid gap-1 text-[10px] font-semibold text-zinc-500">
-                      Units to void
-                      <input
-                        aria-label={`Units to void for ${item.name}`}
-                        type="number"
-                        min="1"
-                        max={availableQuantity}
-                        step="1"
-                        required
-                        value={voidQuantity}
-                        onChange={event => setVoidQuantities(current => ({ ...current, [item.id]: event.target.value }))}
-                        className="min-w-0 rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs text-zinc-900"
-                      />
-                    </label>
                     <Button type="submit" disabled={busy}><Ban size={14} /> Request void</Button>
-                    <p className="text-[10px] text-zinc-500 sm:col-span-3">
-                      Choose up to {availableQuantity} remaining {availableQuantity === 1 ? 'unit' : 'units'} for this item.
+                    <p className="text-[10px] text-zinc-500">
+                      Request a void for unit {item.unit_index} only.
                     </p>
                   </form>
                 )}
@@ -1660,22 +1703,9 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
           )}
           {order.has_pending_payment_request && (
             <div className="flex w-full items-center justify-center rounded-lg border border-yellow-500/30 bg-yellow-500/20 py-2 text-center text-[8px] font-black uppercase tracking-widest text-yellow-700 sm:rounded-xl sm:text-[9px]">
-              Payment request sent to HOD — awaiting confirmation
+              One or more payment requests are awaiting HOD confirmation
             </div>
           )}
-          {!order.has_credit_request && !order.has_pending_payment_request
-            && ['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING'].includes(order.order_status)
-            && Number(order.outstanding_amount) > 0 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={requestPayment}
-                className="w-full rounded-lg bg-zinc-900 py-2.5 text-[9px] font-black uppercase tracking-widest text-white transition-all hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:py-3 sm:text-[10px]"
-              >
-                <CircleDollarSign size={11} className="mr-1 inline" />
-                Send {money(order.outstanding_amount)} payment request to HOD
-              </button>
-            )}
           <button
             type="button"
             onClick={async () => {
@@ -1713,7 +1743,9 @@ function VoidRequestsPanel({ requests, token, runAction, busy }) {
       <div className="mb-4"><h2 className="text-lg font-black">Void requests</h2><p className="text-sm text-zinc-500">Review waiter requests before any Shisha item is voided or deducted from the order.</p></div>
       {requests.length ? <div className="grid gap-3 lg:grid-cols-2">{requests.map(item => <article key={item.id} className="rounded-xl border border-zinc-200 bg-white p-5">
         <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-widest text-amber-800">{item.reference} · Table {item.table_id}</p><h3 className="mt-1 text-lg font-black">{item.package_name}</h3></div><span className="rounded-full bg-amber-100 px-3 py-1 text-[10px] font-black uppercase text-amber-900">Pending</span></div>
-        <p className="mt-2 text-sm text-zinc-600">{item.quantity} × {money(item.unit_price)} = <strong>{money(item.amount)}</strong></p>
+        <p className="mt-2 text-sm text-zinc-600">
+          {item.order_item_unit ? `Unit ${item.order_item_unit} · ` : ''}{item.quantity} × {money(item.unit_price)} = <strong>{money(item.amount)}</strong>
+        </p>
         <p className="mt-1 text-xs text-zinc-500">Requested by {item.waiter_name} · Order balance {money(item.outstanding_amount)}</p>
         <p className="mt-3 rounded-lg bg-zinc-50 p-3 text-sm">{item.reason}</p>
         <div className="mt-4 flex gap-2">
@@ -1739,14 +1771,15 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
       {requests.length ? <div className="grid gap-3">{requests.map(item => {
         const isCredit = item.payment_method === 'CREDIT' || item.status === 'OUTSTANDING';
         const pending = item.status === 'PENDING';
-        const due = Number(item.outstanding_amount ?? item.amount);
+        const requestBalance = isCredit ? Number(item.credit_balance ?? item.amount) : Number(item.amount);
+        const due = Math.min(Number(item.outstanding_amount ?? item.amount), requestBalance);
         const initialMethod = isCredit
           ? 'CASH'
           : ['CASH', 'CARD', 'MTN_MOBILE_MONEY', 'AIRTEL_MONEY'].includes(item.payment_method)
             ? item.payment_method
             : '';
         const input = inputs[item.id] || {
-          payment_lines: [{ method: initialMethod, amount: String(isCredit ? due : item.amount), transaction_id: '' }],
+          payment_lines: [{ method: initialMethod, amount: String(due), transaction_id: '' }],
           credit_name: '',
           credit_phone: '',
           expected_payment_date: '',
@@ -1801,7 +1834,7 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
           const result = await request(isCredit ? `/orders/${item.order_id}/payments` : `/payments/${item.id}/confirm`, token, {
             method: 'POST',
             body: isCredit
-              ? { payment_lines: paymentLines }
+              ? { payment_request_id: item.id, payment_lines: paymentLines }
               : {
                 payment_lines: paymentLines,
                 credit_info: creditLine ? {
@@ -1818,15 +1851,23 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
               date: new Date().toISOString(),
               table: item.table_id,
               staff: item.waiter_name,
-              items: (order?.items || []).map(line => ({
+              items: item.order_item_id
+                ? [{
+                  name: `${item.item_name || 'Shisha item'}${item.order_item_unit ? ` (Unit ${item.order_item_unit})` : ''}`,
+                  quantity: 1,
+                  total: item.amount,
+                }]
+                : (order?.items || []).map(line => ({
                 name: line.name,
                 quantity: line.quantity,
                 total: line.line_total,
               })),
-              total: item.total_amount,
+              total: item.order_item_id ? item.amount : item.total_amount,
               amountReceived: result.amount_received,
-              amountPaid: result.amount_paid,
-              balance: result.outstanding_amount,
+              amountPaid: item.order_item_id ? result.amount_received : result.amount_paid,
+              balance: item.order_item_id
+                ? Math.max(0, Number(item.amount) - Number(result.amount_received))
+                : result.outstanding_amount,
               paymentMethod: result.payment_method,
               transactionId: paymentLines.map(line => line.transaction_id).filter(Boolean).join(', '),
               confirmedBy,
@@ -1843,9 +1884,10 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
           <div>
             <div className="flex flex-wrap items-center gap-2"><p className="font-black">{item.reference} · Table {item.table_id}</p><span className={`rounded-full px-2 py-1 text-[10px] font-black uppercase ${pending ? 'bg-amber-100 text-amber-900' : isCredit ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}`}>{item.status}</span></div>
             <p className="mt-1 text-sm text-zinc-500">{item.waiter_name} · {pending && item.payment_method === 'PENDING' ? 'Method to be entered by HOD' : item.payment_method.replaceAll('_', ' ')} · Requested {money(item.amount)}</p>
+            {item.item_name && <p className="mt-1 text-sm font-semibold text-yellow-900">Item: {item.item_name}{item.order_item_unit ? ` · Unit ${item.order_item_unit}` : ''}</p>}
             {isCredit && <p className="mt-1 text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}
             {isCredit && item.expected_payment_date && <p className="mt-1 text-xs text-zinc-500">Expected payment: {item.expected_payment_date}</p>}
-            <p className="mt-1 text-xs text-zinc-500">Paid {money(item.amount_paid)} · Outstanding {money(item.outstanding_amount)}</p>
+            <p className="mt-1 text-xs text-zinc-500">Order paid {money(item.amount_paid)} · Order balance {money(item.outstanding_amount)} · Request balance {money(due)}</p>
           </div>
           {(pending || (isCredit && Number(item.outstanding_amount) > 0)) && <div className="space-y-3">
             {lines.map((line, index) => {
