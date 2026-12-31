@@ -135,6 +135,7 @@ test('Shisha sales report includes item claims by HODs and mixers', async () => 
   assert.ok(handlerQuery);
   assert.ok(summaryQuery);
   assert.ok(waiterQuery);
+  assert.match(summaryQuery, /FROM public\.shisha_orders o/);
   assert.match(summaryQuery, /SUM\(LEAST\(o\.total_amount/);
   assert.match(summaryQuery, /r\.payment_method='CREDIT' AND r\.status='OUTSTANDING'/);
   assert.doesNotMatch(summaryQuery, /SUM\(total_amount\)/);

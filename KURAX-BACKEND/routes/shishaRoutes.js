@@ -2482,7 +2482,7 @@ router.get('/reports', async (req, res) => {
           COALESCE(SUM(amount_paid) FILTER (WHERE payment_status='PARTIALLY_PAID'),0) AS partially_paid_amount,
           COUNT(*) FILTER (WHERE payment_status='FULLY_PAID')::int AS fully_settled_orders,
           COUNT(*) FILTER (WHERE outstanding_amount > 0)::int AS outstanding_orders
-         FROM public.shisha_orders
+         FROM public.shisha_orders o
          WHERE business_date BETWEEN $1::date AND $2::date`, [from, to]
       ),
       pool.query(
