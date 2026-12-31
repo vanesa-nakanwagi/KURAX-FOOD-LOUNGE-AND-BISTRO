@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import {
-  ArrowLeft, ArrowRight, Ban, BellRing, Check, ChefHat, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, Menu, ShoppingCart, Trash2, X,
+  ArrowLeft, ArrowRight, AlertTriangle, Ban, BellRing, Check, ChefHat, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, Menu, ShoppingCart, Trash2, X,
   Download, Package, Plus, RefreshCw, Search, TrendingUp, Users, Wallet,
 } from 'lucide-react';
 import API_URL from '../../config/api';
@@ -1456,6 +1456,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
   const [history, setHistory] = useState(null);
   const [voidReasons, setVoidReasons] = useState({});
   const [voidQuantities, setVoidQuantities] = useState({});
+  const [voidingItemId, setVoidingItemId] = useState(null);
   const items = order.items || [];
   const itemCount = items.reduce((total, item) => (
     total + Math.max(0, Number(item.quantity) - Number(item.approved_void_quantity || 0))
@@ -1520,6 +1521,12 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
 
       {expanded && (
         <div className="space-y-2 border-t border-black/5 px-3 pb-3 pt-3 sm:px-4">
+          <div className="mb-2 flex items-center gap-2">
+            <CircleDollarSign size={10} className="text-yellow-500" />
+            <p className="text-[7px] font-black uppercase tracking-widest text-yellow-700 sm:text-[8px]">
+              Payment requests go to the Shisha HOD for this order
+            </p>
+          </div>
           {items.map(item => {
             const quantity = Number(item.quantity) || 0;
             const approvedQuantity = Number(item.approved_void_quantity || 0);
@@ -1527,6 +1534,8 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
             const availableQuantity = Math.max(0, quantity - approvedQuantity - pendingQuantity);
             const reason = voidReasons[item.id] || '';
             const voidQuantity = voidQuantities[item.id] ?? '1';
+            const isServed = ['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING', 'FULLY_PAID']
+              .includes(String(order.order_status || '').toUpperCase());
 
             return (
               <div key={item.id} className="rounded-lg bg-zinc-50 p-2 sm:rounded-xl sm:p-3">
@@ -1553,15 +1562,34 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
                       </p>
                     )}
                   </div>
-                  <span className="shrink-0 text-[9px] font-bold text-zinc-700 sm:text-[10px]">
-                    {money(item.line_total)}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <span className="text-[9px] font-bold text-zinc-700 sm:text-[10px]">
+                      {money(item.line_total)}
+                    </span>
+                    {isServed && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2 py-1 text-[7px] font-black uppercase text-blue-500 sm:text-[8px]">
+                        <Check size={8} /> Served
+                      </span>
+                    )}
+                    {availableQuantity > 0 && Number(order.outstanding_amount) > 0 && (
+                      <button
+                        type="button"
+                        aria-label={`Request void for ${item.name}`}
+                        aria-expanded={voidingItemId === item.id}
+                        title="Request void for this item"
+                        onClick={() => setVoidingItemId(current => current === item.id ? null : item.id)}
+                        className="rounded-lg bg-red-500/10 p-1.5 text-red-500 transition hover:bg-red-500/20"
+                      >
+                        <AlertTriangle size={11} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                {availableQuantity > 0 && Number(order.outstanding_amount) > 0 && (
+                {voidingItemId === item.id && availableQuantity > 0 && Number(order.outstanding_amount) > 0 && (
                   <form
-                    onSubmit={event => {
+                    onSubmit={async event => {
                       event.preventDefault();
-                      doPost(`/orders/${order.id}/void-requests`, {
+                      const submitted = await doPost(`/orders/${order.id}/void-requests`, {
                         item_id: item.id,
                         quantity: Number(voidQuantity),
                         reason,
@@ -1570,6 +1598,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
                         : result.notification_no_recipients
                           ? 'Void request saved, but no Shisha HOD device is registered with notifications enabled.'
                           : 'Void request saved, but the Shisha HOD push could not be delivered.');
+                      if (submitted) setVoidingItemId(null);
                     }}
                     className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_6rem_auto]"
                   >
@@ -1643,6 +1672,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
                 onClick={requestPayment}
                 className="w-full rounded-lg bg-zinc-900 py-2.5 text-[9px] font-black uppercase tracking-widest text-white transition-all hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:py-3 sm:text-[10px]"
               >
+                <CircleDollarSign size={11} className="mr-1 inline" />
                 Send {money(order.outstanding_amount)} payment request to HOD
               </button>
             )}
