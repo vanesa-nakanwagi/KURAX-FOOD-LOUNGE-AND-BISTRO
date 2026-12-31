@@ -367,7 +367,6 @@ export default function ShishaSalesReports({ dark = false }) {
     ['payments', 'Payment methods'],
     ['credits', 'Credit ledger'],
     ['credit-settlements', 'Credit payments received'],
-    ['payment-status', 'Payment status'],
     ['voids', 'Approved voids'],
   ];
 
@@ -453,15 +452,6 @@ export default function ShishaSalesReports({ dark = false }) {
           {activePage === 'credits' && <CreditLedgerPage report={report} dark={dark} />}
           {activePage === 'credit-settlements' && (
             <DataTable title="Credit payments received" columns={sections[5].columns} rows={sections[5].rows} dark={dark} />
-          )}
-          {activePage === 'payment-status' && (
-            <DataTable title="Payment status" columns={['Metric', 'Value']} rows={[
-              ['Partially paid orders', Number(summary.partially_paid_orders || 0).toLocaleString()],
-              ['Partially paid amount received', currency(summary.partially_paid_amount)],
-              ['Fully settled orders', Number(summary.fully_settled_orders || 0).toLocaleString()],
-              ['Outstanding orders', Number(summary.outstanding_orders || 0).toLocaleString()],
-              ['Outstanding balance', currency(summary.total_outstanding)],
-            ]} dark={dark} />
           )}
           {activePage === 'voids' && (
             <DataTable title="Approved voids by item" columns={sections[3].columns} rows={sections[3].rows} dark={dark} />
