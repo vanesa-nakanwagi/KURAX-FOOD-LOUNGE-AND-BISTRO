@@ -965,7 +965,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
           <div className="flex max-w-full flex-wrap items-center gap-2 sm:gap-3"><span className="hidden text-right sm:block"><span className="block text-sm font-bold">{session.name}</span><span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{role.replaceAll('_', ' ')}</span></span><Button tone="quiet" onClick={loadData} className="min-h-10 px-2.5 text-xs sm:px-3.5 sm:text-sm"><RefreshCw size={15} /> Refresh</Button><Button tone="quiet" onClick={signOut} className="min-h-10 px-2.5 text-xs sm:px-3.5 sm:text-sm"><LogOut size={15} /> Sign out</Button></div>
         </div>
       </header>
-      <div className="mx-auto w-full min-w-0 max-w-[1440px] px-3 py-5 sm:px-5 md:ml-64 md:px-8 md:py-8">
+      <div className="mx-auto min-w-0 max-w-[1440px] px-3 py-5 sm:px-5 md:ml-64 md:px-8 md:py-8">
         <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div><p className="text-xs font-bold uppercase tracking-[0.18em] text-amber-700">{isHod ? 'Department control' : isWaiter ? 'Floor service' : isChef ? 'Preparation station' : 'Management visibility'}</p><h1 className="mt-1 text-2xl font-black tracking-tight sm:text-3xl">{isHod ? 'Shisha station' : isWaiter ? 'Shisha Waiter' : isChef ? 'Mixer orders' : 'Shisha sales'}</h1></div>
           <div className="text-xs font-medium text-zinc-500">Separate from restaurant orders and cashiering</div>
