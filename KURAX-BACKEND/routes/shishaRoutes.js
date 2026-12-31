@@ -426,7 +426,8 @@ async function loadOrder(id, client = pool) {
           'amount_due', GREATEST(0, i.unit_price - COALESCE((SELECT SUM(p.amount)
             FROM public.shisha_payment_requests pr JOIN public.shisha_payments p ON p.payment_request_id=pr.id
             WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index),0))
-        ) ORDER BY unit.unit_index) FROM generate_series(1, i.quantity) AS unit(unit_index)), '[]'::jsonb)
+        ) ORDER BY unit.unit_index), '[]'::jsonb)
+        FROM generate_series(1, i.quantity) AS unit(unit_index))
       ) ORDER BY i.id) FROM public.shisha_order_items i
         LEFT JOIN public.shisha_production_work pw ON pw.order_item_id=i.id
         WHERE i.order_id = o.id), '[]'::jsonb) AS items
@@ -745,7 +746,8 @@ router.get('/orders', requireRoles(...SHISHA_ROLES), async (req, res) => {
             'amount_due', GREATEST(0, i.unit_price - COALESCE((SELECT SUM(p.amount)
               FROM public.shisha_payment_requests pr JOIN public.shisha_payments p ON p.payment_request_id=pr.id
               WHERE pr.order_item_id=i.id AND pr.order_item_unit=unit.unit_index),0))
-          ) ORDER BY unit.unit_index) FROM generate_series(1, i.quantity) AS unit(unit_index)), '[]'::jsonb)
+          ) ORDER BY unit.unit_index), '[]'::jsonb)
+          FROM generate_series(1, i.quantity) AS unit(unit_index))
         ) ORDER BY i.id) FROM public.shisha_order_items i
           LEFT JOIN public.shisha_production_work pw ON pw.order_item_id=i.id
           WHERE i.order_id=o.id), '[]'::jsonb) AS items
