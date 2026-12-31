@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  getCashierBalanceCardValues,
   findCashierClosingSummary,
   getCashierClosingCardValues,
 } from "./cashierClosingSummary.js";
@@ -29,5 +30,33 @@ test("restores the cashier collection and counter figures from the closing snaps
     mtnRevenue: 10000,
     airtelRevenue: 4000,
     grossRevenue: 609000,
+  });
+});
+
+test("clears the cashier balance cards after close while preserving balances on an open day", () => {
+  assert.deepEqual(getCashierBalanceCardValues({
+    dayClosed: true,
+    cash: 715000,
+    card: 95000,
+    mtn: 10000,
+    airtel: 4000,
+  }), {
+    cash: 0,
+    card: 0,
+    mtn: 0,
+    airtel: 0,
+  });
+
+  assert.deepEqual(getCashierBalanceCardValues({
+    dayClosed: false,
+    cash: 715000,
+    card: 95000,
+    mtn: 10000,
+    airtel: 4000,
+  }), {
+    cash: 715000,
+    card: 95000,
+    mtn: 10000,
+    airtel: 4000,
   });
 });

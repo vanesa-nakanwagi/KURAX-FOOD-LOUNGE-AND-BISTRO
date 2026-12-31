@@ -19,3 +19,10 @@ export function getCashierClosingCardValues(summary) {
     grossRevenue: cashRevenue + cardRevenue + mtnRevenue + airtelRevenue,
   };
 }
+
+export function getCashierBalanceCardValues({ dayClosed, cash, card, mtn, airtel }) {
+  if (dayClosed) {
+    return { cash: 0, card: 0, mtn: 0, airtel: 0 };
+  }
+  return { cash, card, mtn, airtel };
+}

@@ -22,7 +22,11 @@ import ComplimentaryRequestsPanel from "./ComplimentaryRequestsPanel";
 import { useData } from "../../customer/components/context/DataContext";
 import { cashierAuthHeaders, readCashierSession } from "./cashierApi";
 import { getCashierSectionUrl, resolveCashierLocation } from "./cashierNavigation";
-import { findCashierClosingSummary, getCashierClosingCardValues } from "./cashierClosingSummary";
+import {
+  findCashierClosingSummary,
+  getCashierBalanceCardValues,
+  getCashierClosingCardValues,
+} from "./cashierClosingSummary";
 import { getOrderItemPayableAmount } from "../../utils/orderItemAmounts";
 import { formatKampalaDateTime } from "../../utils/kampalaDateTime";
 import ReceiptPrint from "../components/ReceiptPrint";
@@ -473,9 +477,13 @@ export default function CashierDashboard({ onCashCounterChange }) {
     + displayedCardRevenue
     + displayedMtnRevenue
     + displayedAirtelRevenue;
-  const displayedCashOnCounter = closedSummaryMatchesBusinessDate
-    ? closedCardValues.cashOnCounter
-    : cashOnCounter;
+  const displayedBalanceCards = getCashierBalanceCardValues({
+    dayClosed,
+    cash: closedSummaryMatchesBusinessDate ? closedCardValues.cashOnCounter : cashOnCounter,
+    card: bankCardAvailableBalance,
+    mtn: mtnAvailableBalance,
+    airtel: airtelAvailableBalance,
+  });
 
   useEffect(() => {
     onCashCounterChange?.(cashCounterFromSummary === null ? null : (dayClosed ? 0 : cashOnCounter));
@@ -1512,7 +1520,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
               <div className="flex items-center justify-center gap-2">
                 <CheckCircle2 size={18} className="text-emerald-500" />
                 <p className="text-[10px] font-black text-emerald-600 uppercase tracking-wider">
-                  Day Closed - Showing the recorded totals for this business date.
+                  Day closed - Collection balances reset; opening balances carry forward.
                 </p>
               </div>
               {closedDaySummaryUnavailable && (
@@ -1557,7 +1565,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 <StatCard
                   icon={<Banknote size={18} className="text-emerald-600" />}
                   label="Cash closing balance"
-                  value={displayedCashOnCounter}
+                  value={displayedBalanceCards.cash}
                   color="text-emerald-600"
                   note={`Opening: ${cashOpeningBalance === null ? "unavailable" : formatFullAmount(cashOpeningBalance)} · Cash receipts: ${formatFullAmount(displayedCashRevenue)} · Petty expenses: ${formatFullAmount(pettyCashOutTotal)}`}
                   dateLabel={businessDateLabel}
@@ -1565,7 +1573,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 <StatCard
                   icon={<CreditCard size={18} className="text-blue-600" />}
                   label="Bank / Card closing balance"
-                  value={bankCardAvailableBalance}
+                  value={displayedBalanceCards.card}
                   color="text-blue-600"
                   note={`Opening: ${bankCardOpeningBalance === null ? "unavailable" : formatFullAmount(bankCardOpeningBalance)} · Card receipts: ${formatFullAmount(displayedCardRevenue)}`}
                   dateLabel={businessDateLabel}
@@ -1573,7 +1581,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 <StatCard
                   icon={<Smartphone size={18} className="text-yellow-600" />}
                   label="MTN closing balance"
-                  value={mtnAvailableBalance}
+                  value={displayedBalanceCards.mtn}
                   color="text-yellow-600"
                   note={`Opening: ${mtnOpeningBalance === null ? "unavailable" : formatFullAmount(mtnOpeningBalance)} · Receipts: ${formatFullAmount(displayedMtnRevenue)}`}
                   dateLabel={businessDateLabel}
@@ -1581,7 +1589,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 <StatCard
                   icon={<Smartphone size={18} className="text-rose-600" />}
                   label="Airtel closing balance"
-                  value={airtelAvailableBalance}
+                  value={displayedBalanceCards.airtel}
                   color="text-rose-600"
                   note={`Opening: ${airtelOpeningBalance === null ? "unavailable" : formatFullAmount(airtelOpeningBalance)} · Receipts: ${formatFullAmount(displayedAirtelRevenue)}`}
                   dateLabel={businessDateLabel}
