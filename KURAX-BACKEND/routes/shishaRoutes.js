@@ -2179,7 +2179,7 @@ router.post('/orders/:id/payments', requireRoles('SHISHA_HOD'), async (req, res)
           amount: req.body?.amount,
           transaction_id: req.body?.transaction_id,
         }];
-      lines = normalizeShishaPaymentLines(paymentLines, settlementDue);
+      lines = normalizeShishaPaymentLines(paymentLines, settlementDue, { allowPartialSplit: true });
       if (lines.some(line => line.method === 'CREDIT')) {
         throw new Error('Credit is not a settlement method. Select how much was received.');
       }

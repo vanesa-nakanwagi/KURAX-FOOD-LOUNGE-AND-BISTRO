@@ -460,6 +460,90 @@ test('Shisha HOD can confirm a payment split across methods', async () => {
   }
 });
 
+test('Shisha HOD can record a partial credit repayment split across methods', async () => {
+  const actor = { id: 50, name: 'Shisha HOD', email: 'hod@kurax.test', role: 'SHISHA_HOD' };
+  const restoreAuth = mockAuth(actor);
+  const originalConnect = pool.connect;
+  const calls = [];
+  let orderPaid = 30000;
+  let creditPaid = 0;
+  const order = {
+    id: 7,
+    order_status: 'PARTIALLY_PAID',
+    payment_status: 'PARTIALLY_PAID',
+    total_amount: 50000,
+    amount_paid: 30000,
+    outstanding_amount: 20000,
+  };
+  const creditRequest = {
+    id: 19,
+    order_id: 7,
+    payment_method: 'CREDIT',
+    amount: 20000,
+    status: 'OUTSTANDING',
+  };
+  pool.connect = async () => ({
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (sql.includes('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE')) {
+        return { rows: [{ ...order }] };
+      }
+      if (sql.includes("payment_method='CREDIT' AND status='OUTSTANDING'")) {
+        return { rows: [{ ...creditRequest }] };
+      }
+      if (sql.includes('SELECT COALESCE(SUM(amount),0) AS total FROM public.shisha_payments WHERE payment_request_id=$1')) {
+        return { rows: [{ total: creditPaid }] };
+      }
+      if (sql.includes('INSERT INTO public.shisha_payments')) {
+        orderPaid += Number(params[3]);
+        creditPaid += Number(params[3]);
+        return { rows: [{
+          id: calls.length,
+          order_id: params[0],
+          payment_request_id: params[1],
+          payment_method: params[2],
+          amount: params[3],
+          transaction_id: params[4],
+        }] };
+      }
+      if (sql.includes('SELECT COALESCE(SUM(amount),0) AS total FROM public.shisha_payments WHERE order_id=$1')) {
+        return { rows: [{ total: orderPaid }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  });
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/orders/7/payments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          payment_request_id: creditRequest.id,
+          payment_lines: [
+            { method: 'CASH', amount: 5000 },
+            { method: 'CARD', amount: 3000 },
+          ],
+        }),
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 201);
+      assert.equal(result.amount_received, 8000);
+      assert.equal(result.outstanding_amount, 12000);
+      assert.equal(creditPaid, 8000);
+      assert.ok(!calls.some(call => call.sql.includes("SET status='CONFIRMED'")));
+    });
+  } finally {
+    pool.connect = originalConnect;
+    restoreAuth();
+  }
+});
+
 test('Shisha waiter performance is scoped to the waiter and active business date', async () => {
   const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
   const originalQuery = pool.query;

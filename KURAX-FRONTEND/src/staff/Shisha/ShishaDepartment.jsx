@@ -1986,7 +1986,7 @@ function PaymentPanel({ requests, queueRequests, orders, token, inputs, setInput
               && (!['MTN_MOBILE_MONEY', 'AIRTEL_MONEY'].includes(line.method) || /^\d{4}$/.test(String(line.transaction_id || '').trim()));
           })
           && totalCents <= dueCents
-          && ((lines.length === 1 && !creditLine) || totalCents === dueCents)
+          && (isCredit || (lines.length === 1 && !creditLine) || totalCents === dueCents)
           && (!creditLine || (
             input.credit_name.trim()
             && input.credit_phone.trim()
@@ -2118,7 +2118,7 @@ function PaymentPanel({ requests, queueRequests, orders, token, inputs, setInput
               <Field label="Expected payment date (optional)" type="date" value={input.expected_payment_date} onChange={event => update({ expected_payment_date: event.target.value })} />
             </div>}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-zinc-500">{isCredit ? 'Record received payment against this credit balance.' : creditLine ? 'The credit line is assigned to the remaining balance.' : lines.length > 1 ? 'Split amounts must match the full outstanding balance.' : 'A single method can record a partial payment.'}</p>
+              <p className="text-xs text-zinc-500">{isCredit ? 'Partial repayments are allowed. Enter the amount received, up to the remaining credit balance.' : creditLine ? 'The credit line is assigned to the remaining balance.' : lines.length > 1 ? 'Split amounts must match the full outstanding balance.' : 'A single method can record a partial payment.'}</p>
               <Button
                 tone="accent"
                 className="rounded-xl px-5 py-3 text-[10px] font-black uppercase tracking-wide"

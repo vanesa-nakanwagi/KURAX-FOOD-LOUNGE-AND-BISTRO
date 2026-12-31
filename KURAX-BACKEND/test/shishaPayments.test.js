@@ -33,6 +33,16 @@ test('allows a single partial receipt but requires multi-method splits to match 
   ], 30000), /must total/);
 });
 
+test('allows partial multi-method repayments when settling an existing credit', () => {
+  assert.deepEqual(normalizeShishaPaymentLines([
+    { method: 'CASH', amount: 5000 },
+    { method: 'CARD', amount: 3000 },
+  ], 20000, { allowPartialSplit: true }).map(({ method, amount }) => ({ method, amount })), [
+    { method: 'CASH', amount: 5000 },
+    { method: 'CARD', amount: 3000 },
+  ]);
+});
+
 test('requires a credit line to balance tender amounts to the full outstanding amount', () => {
   assert.deepEqual(normalizeShishaPaymentLines([
     { method: 'CASH', amount: 10000 },

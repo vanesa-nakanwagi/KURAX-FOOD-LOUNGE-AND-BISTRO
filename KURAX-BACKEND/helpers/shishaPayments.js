@@ -18,7 +18,7 @@ function normalizeMethod(method) {
   return aliases[normalized] || normalized;
 }
 
-export function normalizeShishaPaymentLines(paymentLines, amountDue) {
+export function normalizeShishaPaymentLines(paymentLines, amountDue, { allowPartialSplit = false } = {}) {
   const dueCents = Math.round(Number(amountDue) * 100);
   if (!Number.isSafeInteger(dueCents) || dueCents <= 0) {
     throw new Error('The amount due must be a positive valid amount.');
@@ -63,7 +63,7 @@ export function normalizeShishaPaymentLines(paymentLines, amountDue) {
   if (totalCents > dueCents) {
     throw new Error('Payment amounts cannot exceed the outstanding balance.');
   }
-  if ((normalized.length > 1 || hasCredit) && totalCents !== dueCents) {
+  if (!allowPartialSplit && (normalized.length > 1 || hasCredit) && totalCents !== dueCents) {
     throw new Error(`Payment amounts must total UGX ${(dueCents / 100).toLocaleString()}.`);
   }
 
