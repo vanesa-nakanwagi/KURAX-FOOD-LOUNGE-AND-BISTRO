@@ -128,9 +128,17 @@ test('Shisha sales report includes item claims by HODs and mixers', async () => 
   );
   const result = await response.json();
   const handlerQuery = calls.find(sql => sql.includes('LEFT JOIN public.shisha_production_work work'));
+  const summaryQuery = calls.find(sql => sql.includes('COUNT(*)::int AS total_orders'));
+  const waiterQuery = calls.find(sql => sql.includes('AS waiter_id') && sql.includes('AS total_sales'));
 
   assert.equal(response.status, 200);
   assert.ok(handlerQuery);
+  assert.ok(summaryQuery);
+  assert.ok(waiterQuery);
+  assert.match(summaryQuery, /SUM\(LEAST\(o\.total_amount/);
+  assert.match(summaryQuery, /r\.payment_method='CREDIT' AND r\.status='OUTSTANDING'/);
+  assert.doesNotMatch(summaryQuery, /SUM\(total_amount\)/);
+  assert.match(waiterQuery, /SUM\(LEAST\(o\.total_amount/);
   assert.match(handlerQuery, /COALESCE\(work\.staff_id, o\.assigned_chef_id\)/);
   assert.match(handlerQuery, /c\.role AS handler_role/);
   assert.deepEqual(

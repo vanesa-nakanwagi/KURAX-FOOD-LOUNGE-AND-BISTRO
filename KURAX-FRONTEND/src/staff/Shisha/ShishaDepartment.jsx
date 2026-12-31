@@ -1563,7 +1563,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
             const pendingQuantity = item.pending_void ? 1 : 0;
             const availableQuantity = Math.max(0, quantity - approvedQuantity - pendingQuantity);
             const reason = voidReasons[item.unit_key] || '';
-            const isServed = ['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING', 'FULLY_PAID']
+            const isServed = ['SERVED', 'PAYMENT_PENDING', 'PARTIALLY_PAID', 'OUTSTANDING', 'FULLY_PAID']
               .includes(String(order.order_status || '').toUpperCase());
             const paymentAmount = Math.min(Number(item.amount_due || 0), Number(order.outstanding_amount || 0));
             const hasOrderLevelBlock = order.has_order_credit_request ?? order.has_credit_request;

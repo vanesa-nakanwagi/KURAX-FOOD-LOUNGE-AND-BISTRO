@@ -260,7 +260,7 @@ test('Shisha waiter can request payment for one specific item unit', async () =>
         return { rows: [{
           id: 7,
           shisha_waiter_id: actor.id,
-          order_status: 'SERVED',
+          order_status: 'PAYMENT_PENDING',
           total_amount: 60000,
           amount_paid: 0,
           outstanding_amount: 60000,

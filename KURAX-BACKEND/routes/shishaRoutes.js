@@ -1788,7 +1788,8 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
     await client.query('BEGIN');
     const result = await client.query('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE', [req.params.id]);
     const order = result.rows[0];
-    if (!order || order.shisha_waiter_id !== req.actor.id || !['SERVED', 'PARTIALLY_PAID', 'OUTSTANDING'].includes(order.order_status)) {
+    if (!order || order.shisha_waiter_id !== req.actor.id
+      || !['SERVED', 'PAYMENT_PENDING', 'PARTIALLY_PAID', 'OUTSTANDING'].includes(order.order_status)) {
       await client.query('ROLLBACK');
       return fail(res, 409, 'Only your served order can be sent for payment.');
     }
@@ -2453,9 +2454,20 @@ router.get('/reports', async (req, res) => {
     return fail(res, 400, 'Provide a valid date range.');
   }
   try {
+    const recognizedSalesSql = `LEAST(o.total_amount,
+      COALESCE((SELECT SUM(p.amount) FROM public.shisha_payments p WHERE p.order_id=o.id),0)
+      + COALESCE((SELECT SUM(GREATEST(0, r.amount - COALESCE((
+          SELECT SUM(p.amount) FROM public.shisha_payments p WHERE p.payment_request_id=r.id
+        ),0)))
+        FROM public.shisha_payment_requests r
+        WHERE r.order_id=o.id AND r.payment_method='CREDIT' AND r.status='OUTSTANDING'),0))`;
+    const itemNetSalesSql = `GREATEST(0, i.line_total - COALESCE((
+      SELECT SUM(v.amount) FROM public.shisha_void_requests v
+      WHERE v.order_item_id=i.id AND v.status='APPROVED'
+    ),0))`;
     const [summary, waiters, methods, mixers, voided, voidedItems, creditPayments] = await Promise.all([
       pool.query(
-        `SELECT COUNT(*)::int AS total_orders, COALESCE(SUM(total_amount),0) AS total_sales,
+        `SELECT COUNT(*)::int AS total_orders, COALESCE(SUM(${recognizedSalesSql}),0) AS total_sales,
           (SELECT COALESCE(SUM(p.amount),0) FROM public.shisha_payments p
            WHERE p.business_date BETWEEN $1::date AND $2::date
           ) AS amount_collected,
@@ -2475,7 +2487,7 @@ router.get('/reports', async (req, res) => {
       ),
       pool.query(
         `SELECT w.id AS waiter_id, w.name AS waiter_name, COUNT(o.id)::int AS total_orders,
-          COALESCE(SUM(o.total_amount),0) AS total_sales,
+          COALESCE(SUM(${recognizedSalesSql}),0) AS total_sales,
           (SELECT COALESCE(SUM(p.amount),0)
            FROM public.shisha_orders paid_order
            JOIN public.shisha_payments p ON p.order_id=paid_order.id
@@ -2506,9 +2518,9 @@ router.get('/reports', async (req, res) => {
       pool.query(
         `SELECT c.id AS mixer_id, c.name AS mixer_name, c.role AS handler_role,
           COUNT(DISTINCT o.id)::int AS total_orders,
-          COALESCE(SUM(GREATEST(0, i.line_total - COALESCE((SELECT SUM(v.amount)
-            FROM public.shisha_void_requests v
-            WHERE v.order_item_id=i.id AND v.status='APPROVED'),0))),0) AS total_sales,
+          COALESCE(SUM(${itemNetSalesSql} * CASE
+            WHEN o.total_amount > 0 THEN LEAST(1, (${recognizedSalesSql}) / o.total_amount)
+            ELSE 0 END),0) AS total_sales,
           COALESCE(SUM((SELECT SUM(v.amount) FROM public.shisha_void_requests v
             WHERE v.order_item_id=i.id AND v.status='APPROVED')),0) AS voided_total
          FROM public.shisha_orders o
