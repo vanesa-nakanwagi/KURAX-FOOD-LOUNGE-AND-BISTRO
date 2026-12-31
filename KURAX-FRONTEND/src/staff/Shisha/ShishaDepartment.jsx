@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
+import Pagination from '../components/Pagination';
 import {
   ArrowLeft, ArrowRight, AlertTriangle, Ban, BellRing, Check, ChefHat, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, Menu, ShoppingCart, Trash2, X,
   Download, Package, Plus, RefreshCw, Search, TrendingUp, Users, Wallet,
@@ -1810,9 +1811,16 @@ function VoidRequestsPanel({ requests, token, runAction, busy }) {
 }
 
 function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, busy, confirmedBy, setReceipt }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const totalPages = Math.max(1, Math.ceil(requests.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const visibleRequests = requests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
   return (
     <section><div className="mb-4"><h2 className="text-lg font-black">Payment requests</h2><p className="text-sm text-zinc-500">Shisha waiters send payment requests only. Select the method, record any split, and enter credit details here.</p></div>
-      {requests.length ? <div className="grid gap-3">{requests.map(item => {
+      {requests.length ? <>
+        <div className="grid gap-3">{visibleRequests.map(item => {
         const isCredit = item.payment_method === 'CREDIT' || item.status === 'OUTSTANDING';
         const pending = item.status === 'PENDING';
         const requestBalance = isCredit ? Number(item.credit_balance ?? item.amount) : Number(item.amount);
@@ -1972,7 +1980,18 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
             </div>
           </div>}
         </article>;
-      })}</div> : <Empty text="No payment requests to review." />}
+        })}</div>
+        {requests.length > pageSize && <Pagination
+          page={currentPage}
+          pageSize={pageSize}
+          totalRecords={requests.length}
+          onPageChange={setPage}
+          onPageSizeChange={size => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />}
+      </> : <Empty text="No payment requests to review." />}
     </section>
   );
 }

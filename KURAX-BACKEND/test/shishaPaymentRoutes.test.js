@@ -199,6 +199,7 @@ test('Shisha waiter can request a void for one selected item unit', async () => 
   const originalConnect = pool.connect;
   const originalNotify = notificationService.sendToRoles;
   const calls = [];
+  const notifications = [];
   pool.connect = async () => ({
     async query(sql, params = []) {
       calls.push({ sql, params });
@@ -218,7 +219,10 @@ test('Shisha waiter can request a void for one selected item unit', async () => 
     },
     release() {},
   });
-  notificationService.sendToRoles = async () => ({ sent: 1, failed: 0 });
+  notificationService.sendToRoles = async (...args) => {
+    notifications.push(args);
+    return { sent: 1, failed: 0 };
+  };
 
   try {
     await withServer(async url => {
@@ -239,6 +243,20 @@ test('Shisha waiter can request a void for one selected item unit', async () => 
       assert.equal(insert.params[2], 2);
       assert.equal(insert.params[4], 1);
       assert.equal(insert.params[6], 25000);
+      assert.equal(result.notification_sent, true);
+      assert.deepEqual(notifications, [[
+        ['SHISHA_HOD'],
+        {
+          type: 'SHISHA_VOID_REQUEST',
+          title: 'Shisha Void Request',
+          body: 'Shisha Waiter requested a void for Monday Special (unit 2) on SH-0007.',
+          department: 'Shisha',
+          referenceId: 31,
+          referenceType: 'SHISHA_VOID_REQUEST',
+          link: '/shisha?tab=voids',
+        },
+        'shisha',
+      ]]);
     });
   } finally {
     pool.connect = originalConnect;
