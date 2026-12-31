@@ -4,6 +4,7 @@ import pool from '../db.js';
 import { getCounterCash } from '../helpers/pettyCash.js';
 import logActivity from '../utils/logsActivity.js';
 import { hasValidRetrospectiveCounts } from '../helpers/dayClosureValidation.js';
+import { orderHasNonblockingBalanceSql } from '../helpers/dayClosureBlockers.js';
 import { getLiveBusinessDate, getNextBusinessDate } from '../helpers/businessDateFormat.js';
 import { summarizePostedCashbookTransactions } from '../helpers/dayClosureAccountability.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
@@ -146,18 +147,14 @@ router.post('/close-day', requireAccountant, async (req, res) => {
 
     const orderBusinessDate = alias => `COALESCE(${alias}.business_date, (${alias}.date AT TIME ZONE 'Africa/Kampala')::date, (COALESCE(${alias}.created_at, ${alias}.timestamp) AT TIME ZONE 'Africa/Kampala')::date)`;
     const orderHasNonblockingBalance = alias => `(
-      EXISTS (
-        SELECT 1 FROM public.credits c
-        WHERE c.order_id = ${alias}.id
-          AND LOWER(COALESCE(c.status, '')) NOT IN ('fullysettled', 'rejected')
-      )
+      ${orderHasNonblockingBalanceSql(alias)}
       OR EXISTS (
         SELECT 1
         FROM jsonb_array_elements(
           CASE WHEN jsonb_typeof(${alias}.items) = 'array' THEN ${alias}.items ELSE '[]'::jsonb END
-        ) AS closure_order_items(item)
-        WHERE COALESCE(closure_order_items.item->>'complimentary', 'false') = 'true'
-          OR COALESCE(NULLIF(closure_order_items.item->>'complimentaryWaivedAmount', '')::numeric, 0) > 0
+        ) AS closure_complimentary_items(item)
+        WHERE COALESCE(closure_complimentary_items.item->>'complimentary', 'false') = 'true'
+          OR COALESCE(NULLIF(closure_complimentary_items.item->>'complimentaryWaivedAmount', '')::numeric, 0) > 0
       )
     )`;
     const tableHasNonblockingOrder = alias => `(
