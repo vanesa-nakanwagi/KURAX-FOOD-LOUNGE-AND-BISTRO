@@ -163,32 +163,15 @@ test('Shisha waiter cannot submit a payment method in a payment request', async 
   }
 });
 
-test('Shisha waiter can send a method-free payment request to the HOD', async () => {
+test('Shisha waiter cannot send a payment request without selecting an item unit', async () => {
   const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
   const restoreAuth = mockAuth(actor);
   const originalConnect = pool.connect;
-  const originalNotify = notificationService.sendToRoles;
-  const calls = [];
-  pool.connect = async () => ({
-    async query(sql, params = []) {
-      calls.push({ sql, params });
-      if (sql.includes('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE')) {
-        return { rows: [{
-          id: 7,
-          shisha_waiter_id: actor.id,
-          order_status: 'SERVED',
-          total_amount: 15000,
-          amount_paid: 10000,
-          outstanding_amount: 5000,
-        }] };
-      }
-      if (sql.includes('SELECT id FROM public.shisha_payment_requests')) return { rows: [] };
-      if (sql.includes('INSERT INTO public.shisha_payment_requests')) return { rows: [{ id: 18 }] };
-      return { rows: [] };
-    },
-    release() {},
-  });
-  notificationService.sendToRoles = async () => ({ sent: 1, failed: 0 });
+  let connected = false;
+  pool.connect = async () => {
+    connected = true;
+    throw new Error('A request without an item unit must not reach the database.');
+  };
 
   try {
     await withServer(async url => {
@@ -200,18 +183,12 @@ test('Shisha waiter can send a method-free payment request to the HOD', async ()
         },
         body: JSON.stringify({}),
       });
-      const result = await response.json();
-
-      assert.equal(response.status, 201);
-      assert.equal(result.status, 'PENDING');
-      assert.equal(result.requested_amount, 5000);
-      assert.ok(calls.some(call =>
-        call.sql.includes("VALUES ($1, $2, 'PENDING', $3, 'PENDING'") && call.params[2] === 5000
-      ));
+      assert.equal(response.status, 400);
+      assert.match((await response.json()).error, /select a valid Shisha item unit/i);
+      assert.equal(connected, false);
     });
   } finally {
     pool.connect = originalConnect;
-    notificationService.sendToRoles = originalNotify;
     restoreAuth();
   }
 });
@@ -229,7 +206,7 @@ test('Shisha waiter can request a void for one selected item unit', async () => 
         return { rows: [{ id: 7, shisha_waiter_id: actor.id, order_status: 'SERVED', outstanding_amount: 60000 }] };
       }
       if (sql.includes('SELECT * FROM public.shisha_order_items WHERE id=$1 AND order_id=$2 FOR UPDATE')) {
-        return { rows: [{ id: 25, order_id: 7, quantity: 3, unit_price: 20000, package_name: 'Monday Special' }] };
+        return { rows: [{ id: 25, order_id: 7, quantity: 2, unit_price: 25000, package_name: 'Monday Special' }] };
       }
       if (sql.includes('AS approved_quantity')) {
         return { rows: [{ approved_quantity: 0, pending_quantity: 0, order_pending_amount: 0 }] };
@@ -258,10 +235,10 @@ test('Shisha waiter can request a void for one selected item unit', async () => 
 
       assert.equal(response.status, 201);
       assert.equal(result.quantity, 1);
-      assert.equal(result.amount, 20000);
+      assert.equal(result.amount, 25000);
       assert.equal(insert.params[2], 2);
       assert.equal(insert.params[4], 1);
-      assert.equal(insert.params[6], 20000);
+      assert.equal(insert.params[6], 25000);
     });
   } finally {
     pool.connect = originalConnect;
@@ -290,16 +267,13 @@ test('Shisha waiter can request payment for one specific item unit', async () =>
         }] };
       }
       if (sql.includes('SELECT * FROM public.shisha_order_items WHERE id=$1 AND order_id=$2 FOR UPDATE')) {
-        return { rows: [{ id: 25, order_id: 7, quantity: 3, unit_price: 20000, package_name: 'Monday Special' }] };
+        return { rows: [{ id: 25, order_id: 7, quantity: 2, unit_price: 25000, package_name: 'Monday Special' }] };
       }
       if (sql.includes('AS has_void_request')) {
         return { rows: [{ paid_amount: 0, has_void_request: false, has_active_payment_request: false }] };
       }
       if (sql.includes('SELECT id FROM public.shisha_payment_requests')) return { rows: [] };
       if (sql.includes('INSERT INTO public.shisha_payment_requests')) return { rows: [{ id: 18 }] };
-      if (sql.includes('SELECT package_name FROM public.shisha_order_items')) {
-        return { rows: [{ package_name: 'Monday Special' }] };
-      }
       return { rows: [] };
     },
     release() {},
@@ -320,10 +294,11 @@ test('Shisha waiter can request payment for one specific item unit', async () =>
       const insert = calls.find(call => call.sql.includes('INSERT INTO public.shisha_payment_requests'));
 
       assert.equal(response.status, 201);
-      assert.equal(result.requested_amount, 20000);
+      assert.equal(result.requested_amount, 25000);
       assert.equal(result.order_item_id, 25);
       assert.equal(result.order_item_unit, 2);
       assert.ok(insert.sql.includes('order_item_id, order_item_unit'));
+      assert.equal(insert.params[2], 25000);
       assert.equal(insert.params[4], 25);
       assert.equal(insert.params[5], 2);
     });

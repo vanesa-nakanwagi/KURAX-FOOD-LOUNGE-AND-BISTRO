@@ -1778,6 +1778,11 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
   if (paymentChoiceKeys.some(key => Object.prototype.hasOwnProperty.call(req.body || {}, key))) {
     return fail(res, 400, 'Send the payment request without choosing a method; the Shisha HOD records payment details.');
   }
+  const itemId = Number(req.body?.item_id);
+  const unitIndex = Number(req.body?.unit_index);
+  if (!Number.isInteger(itemId) || itemId < 1 || !Number.isInteger(unitIndex) || unitIndex < 1) {
+    return fail(res, 400, 'Select a valid Shisha item unit for payment.');
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1787,25 +1792,17 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
       await client.query('ROLLBACK');
       return fail(res, 409, 'Only your served order can be sent for payment.');
     }
-    const itemId = req.body.item_id == null ? null : Number(req.body.item_id);
-    const unitIndex = req.body.unit_index == null ? null : Number(req.body.unit_index);
-    let amount = Number(order.outstanding_amount);
-    if (itemId !== null) {
-      if (!Number.isInteger(itemId) || itemId < 1 || !Number.isInteger(unitIndex) || unitIndex < 1) {
-        await client.query('ROLLBACK');
-        return fail(res, 400, 'Select a valid Shisha item unit for payment.');
-      }
-      const itemResult = await client.query(
-        'SELECT * FROM public.shisha_order_items WHERE id=$1 AND order_id=$2 FOR UPDATE',
-        [itemId, order.id]
-      );
-      const item = itemResult.rows[0];
-      if (!item || unitIndex > Number(item.quantity)) {
-        await client.query('ROLLBACK');
-        return fail(res, 404, 'Shisha order item unit not found.');
-      }
-      const unitResult = await client.query(
-        `SELECT COALESCE((SELECT SUM(p.amount) FROM public.shisha_payment_requests pr
+    const itemResult = await client.query(
+      'SELECT * FROM public.shisha_order_items WHERE id=$1 AND order_id=$2 FOR UPDATE',
+      [itemId, order.id]
+    );
+    const item = itemResult.rows[0];
+    if (!item || unitIndex > Number(item.quantity)) {
+      await client.query('ROLLBACK');
+      return fail(res, 404, 'Shisha order item unit not found.');
+    }
+    const unitResult = await client.query(
+      `SELECT COALESCE((SELECT SUM(p.amount) FROM public.shisha_payment_requests pr
             JOIN public.shisha_payments p ON p.payment_request_id=pr.id
             WHERE pr.order_item_id=$1 AND pr.order_item_unit=$2),0) AS paid_amount,
           EXISTS(SELECT 1 FROM public.shisha_void_requests v
@@ -1823,22 +1820,21 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
             WHERE pr.order_item_id=$1 AND pr.order_item_unit=$2
               AND (pr.status='PENDING' OR (pr.payment_method='CREDIT' AND pr.status='OUTSTANDING')))
             AS has_active_payment_request`,
-        [item.id, unitIndex]
-      );
-      const unit = unitResult.rows[0];
-      if (unit.has_void_request) {
-        await client.query('ROLLBACK');
-        return fail(res, 409, 'This item unit has an active or approved void.');
-      }
-      if (unit.has_active_payment_request) {
-        await client.query('ROLLBACK');
-        return fail(res, 409, 'This item unit already has an active payment request or credit balance.');
-      }
-      amount = Math.min(
-        Number(item.unit_price) - Number(unit.paid_amount),
-        Number(order.outstanding_amount)
-      );
+      [item.id, unitIndex]
+    );
+    const unit = unitResult.rows[0];
+    if (unit.has_void_request) {
+      await client.query('ROLLBACK');
+      return fail(res, 409, 'This item unit has an active or approved void.');
     }
+    if (unit.has_active_payment_request) {
+      await client.query('ROLLBACK');
+      return fail(res, 409, 'This item unit already has an active payment request or credit balance.');
+    }
+    const amount = Math.min(
+      Number(item.unit_price) - Number(unit.paid_amount),
+      Number(order.outstanding_amount)
+    );
     if (amount <= 0) {
       await client.query('ROLLBACK');
       return fail(res, 409, 'This order has no outstanding balance.');
@@ -1874,13 +1870,7 @@ router.post('/orders/:id/payment-request', requireRoles('SHISHA_WAITER'), async 
     await client.query('UPDATE public.shisha_orders SET payment_status=$1, updated_at=NOW() WHERE id=$2', [nextPaymentStatus, order.id]);
     await recordHistory(client, order, 'PAYMENT_PENDING', 'PAYMENT_REQUESTED', req.actor, 'Payment method to be entered by the Shisha HOD.');
     await client.query('COMMIT');
-    const notificationItem = itemId !== null ? await client.query(
-      'SELECT package_name FROM public.shisha_order_items WHERE id=$1',
-      [itemId]
-    ) : null;
-    const notificationItemLabel = notificationItem?.rows[0]
-      ? ` for ${notificationItem.rows[0].package_name} (unit ${unitIndex})`
-      : '';
+    const notificationItemLabel = ` for ${item.package_name} (unit ${unitIndex})`;
     const notificationBody = `${req.actor.name} requested payment of UGX ${amount.toLocaleString()}${notificationItemLabel} for ${orderReference(order.id)}. The Shisha HOD must record the method.`;
     const notification = await notificationService.sendToRoles(['SHISHA_HOD'], {
       type: 'SHISHA_PAYMENT_REQUEST',
