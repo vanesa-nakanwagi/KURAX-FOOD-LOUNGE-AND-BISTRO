@@ -3,7 +3,7 @@ import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import Pagination from '../components/Pagination';
 import {
-  ArrowLeft, ArrowRight, AlertTriangle, Ban, BellRing, Check, ChefHat, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LogOut, Menu, ShoppingCart, Trash2, X,
+  ArrowLeft, ArrowRight, AlertTriangle, Ban, BellRing, Check, ChefHat, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LayoutGrid, LogOut, Menu, ShoppingCart, Trash2, X,
   Download, Package, Plus, RefreshCw, Search, TrendingUp, Users, Wallet,
 } from 'lucide-react';
 import API_URL from '../../config/api';
@@ -11,7 +11,7 @@ import { downloadReportPdf } from '../reportExport';
 import ReceiptPrint from '../components/ReceiptPrint';
 import kuraxLogo from '../../customer/assets/images/logo.jpeg';
 import { EyeOpen, EyeClosed, EnvelopeIcon, LockIcon, ImageCarousel, UnderlineInput } from '../StaffLogin.jsx';
-import { getOpenStationItems, partitionShishaOrders, partitionShishaWaiterOrders } from './shishaOrderFilters.js';
+import { getOpenStationItems, partitionShishaHodOrders, partitionShishaOrders, partitionShishaWaiterOrders } from './shishaOrderFilters.js';
 import { getShishaHomeUrl, getShishaTabFromPath, getShishaTabUrl } from './shishaNavigation.js';
 import { readShishaSession } from './shishaSession.js';
 import { useData } from '../../customer/components/context/DataContext';
@@ -101,14 +101,14 @@ function rangeForMonth(month) {
   return [`${month}-01`, `${month}-${lastDay}`];
 }
 
-function Button({ children, onClick, disabled, tone = 'dark', type = 'button' }) {
+function Button({ children, onClick, disabled, tone = 'dark', type = 'button', className = '' }) {
   const toneClass = tone === 'accent'
     ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300'
     : tone === 'quiet'
       ? 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
       : 'bg-zinc-900 text-white hover:bg-zinc-700';
   return (
-    <button type={type} onClick={onClick} disabled={disabled} className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${toneClass}`}>
+    <button type={type} onClick={onClick} disabled={disabled} className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${toneClass} ${className}`}>
       {children}
     </button>
   );
@@ -137,6 +137,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [touchedPin, setTouchedPin] = useState(false);
   const [orderQueueFilter, setOrderQueueFilter] = useState('incoming');
   const [waiterOrderFilter, setWaiterOrderFilter] = useState('live');
+  const [tableViewFilter, setTableViewFilter] = useState('all');
   const [packages, setPackages] = useState([]);
   const [packageSearch, setPackageSearch] = useState('');
   const [isCartOpen, setIsCartOpen] = useState(false);
@@ -251,6 +252,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
     ? orders.filter(order => String(order.table_id ?? '').toLowerCase().includes(tableSearch.trim().toLowerCase()))
     : orders;
   const orderGroups = partitionShishaOrders(searchedOrders);
+  const hodOrderGroups = partitionShishaHodOrders(orders);
   const waiterOrderGroups = partitionShishaWaiterOrders(orders);
   const creditSummaryCredits = creditSummaryRecords.filter(credit => {
     const businessDate = String(credit.business_date || '').slice(0, 10);
@@ -288,7 +290,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
       ? 'PIN must be 4-8 digits'
       : '';
   const navItems = isHod
-    ? [['station', 'Open station', ClipboardList], ['production', 'Production history', ChefHat], ['voids', 'Voids', Ban], ['packages', 'Packages', Package], ['payments', 'Payments', Wallet], ['team', 'Team', Users], ['reports', 'Reports', CircleDollarSign]]
+    ? [['station', 'Open station', ClipboardList], ['production', 'Production history', ChefHat], ['voids', 'Voids', Ban], ['packages', 'Packages', Package], ['payments', 'Pending Payments', Wallet], ['closed-orders', 'Closed Orders', Check], ['view-tables', 'View Tables', LayoutGrid], ['team', 'Team', Users], ['reports', 'Reports', CircleDollarSign]]
     : isWaiter
       ? [['take-order', 'Take order', Plus], ['my-orders', 'My orders', ClipboardList], ['performance-hub', 'Performance Hub', TrendingUp]]
       : isChef
@@ -300,11 +302,20 @@ export default function ShishaDepartment({ requiredRole = null }) {
     station: orderGroups.incoming.length + orderGroups.fullyPaid.length,
     voids: voidRequests.length,
     payments: paymentRequests.filter(item => String(item.status || '').toUpperCase() === 'PENDING').length,
+    'closed-orders': hodOrderGroups.closed.length,
+    'view-tables': new Set(orders.map(order => String(order.table_id ?? '').trim().toLowerCase()).filter(Boolean)).size,
   };
   const navBadgeLabel = (key, label) => {
     const count = navBadgeCounts[key] || 0;
     if (!count) return label;
-    return `${label}, ${count} ${key === 'station' ? 'open orders' : 'pending'}`;
+    const countLabel = key === 'station'
+      ? 'open orders'
+      : key === 'closed-orders'
+        ? 'closed orders'
+        : key === 'view-tables'
+          ? 'tables'
+          : 'pending';
+    return `${label}, ${count} ${countLabel}`;
   };
 
   const pathTab = getShishaTabFromPath(location.pathname, role);
@@ -1124,6 +1135,16 @@ export default function ShishaDepartment({ requiredRole = null }) {
 
         {tab === 'payments' && isHod && <PaymentPanel requests={paymentRequests} orders={orders} token={session.token} inputs={paymentInputs} setInputs={setPaymentInputs} runAction={runAction} busy={busy} confirmedBy={session.name} setReceipt={setReceipt} />}
 
+        {tab === 'closed-orders' && isHod && <ClosedOrdersPanel orders={hodOrderGroups.closed} />}
+
+        {tab === 'view-tables' && isHod && (
+          <TablesOverviewPanel
+            groups={hodOrderGroups}
+            filter={tableViewFilter}
+            setFilter={setTableViewFilter}
+          />
+        )}
+
         {tab === 'team' && isHod && (
           <section className="grid gap-5 xl:grid-cols-[340px_1fr]"><form onSubmit={saveStaff} className="h-fit rounded-xl border border-zinc-200 bg-white p-5"><h2 className="text-lg font-black">Add Shisha staff</h2><p className="mb-4 mt-1 text-sm text-zinc-500">Separate department login and PIN.</p><div className="grid gap-3"><Field label="Full name" value={staffForm.name} onChange={event => setStaffForm({ ...staffForm, name: event.target.value })} required /><Field label="Email" type="email" value={staffForm.email} onChange={event => setStaffForm({ ...staffForm, email: event.target.value })} required /><label className="grid gap-1.5 text-xs font-semibold text-zinc-600">4-8 digit PIN<div className="flex gap-2"><input type={showStaffPin ? 'text' : 'password'} inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} value={staffForm.pin} onChange={event => setStaffForm({ ...staffForm, pin: event.target.value.replace(/\\D/g, '') })} required className="min-w-0 flex-1 rounded-lg border border-zinc-200 px-3 py-2.5 text-sm outline-none focus:border-amber-500" /><button type="button" title="Generate 4-digit PIN" aria-label="Generate 4-digit PIN" onClick={() => { const values = new Uint32Array(1); window.crypto.getRandomValues(values); setStaffForm({ ...staffForm, pin: String(1000 + (values[0] % 9000)) }); setShowStaffPin(true); }} className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50"><RefreshCw size={15} /></button><button type="button" title={showStaffPin ? 'Hide PIN' : 'Show PIN'} aria-label={showStaffPin ? 'Hide PIN' : 'Show PIN'} onClick={() => setShowStaffPin(!showStaffPin)} className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50">{showStaffPin ? <EyeOff size={15} /> : <Eye size={15} />}</button></div></label><label className="grid gap-1.5 text-xs font-semibold text-zinc-600">Role<select value={staffForm.role} onChange={event => setStaffForm({ ...staffForm, role: event.target.value })} className="rounded-lg border border-zinc-200 bg-white px-3 py-2.5 text-sm"><option value="SHISHA_WAITER">Shisha Waiter</option><option value="SHISHA_CHEF">Shisha Chef / Mixer</option></select></label><Button type="submit" tone="accent" disabled={busy}><Plus size={16} /> Create account</Button></div></form>
             <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
@@ -1818,9 +1839,13 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
   const visibleRequests = requests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return (
-    <section><div className="mb-4"><h2 className="text-lg font-black">Payment requests</h2><p className="text-sm text-zinc-500">Shisha waiters send payment requests only. Select the method, record any split, and enter credit details here.</p></div>
+    <section className="space-y-6">
+      <div>
+        <h2 className="text-2xl font-black uppercase tracking-tighter text-black">Pending Payments</h2>
+        <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">Shisha items waiting for HOD payment confirmation</p>
+      </div>
       {requests.length ? <>
-        <div className="grid gap-3">{visibleRequests.map(item => {
+        <div className="space-y-4">{visibleRequests.map(item => {
         const isCredit = item.payment_method === 'CREDIT' || item.status === 'OUTSTANDING';
         const pending = item.status === 'PENDING';
         const requestBalance = isCredit ? Number(item.credit_balance ?? item.amount) : Number(item.amount);
@@ -1932,17 +1957,30 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
           });
           return result;
         };
-        return <article key={item.id} className="grid gap-4 rounded-xl border border-zinc-200 bg-white p-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2"><p className="font-black">{item.reference} · Table {item.table_id}</p><span className={`rounded-full px-2 py-1 text-[10px] font-black uppercase ${pending ? 'bg-amber-100 text-amber-900' : isCredit ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}`}>{item.status}</span></div>
-            <p className="mt-1 text-sm text-zinc-500">{item.waiter_name} · {pending && item.payment_method === 'PENDING' ? 'Method to be entered by HOD' : item.payment_method.replaceAll('_', ' ')} · Requested {money(item.amount)}</p>
-            {item.item_name && <p className="mt-1 text-sm font-semibold text-yellow-900">Item: {item.item_name}{item.order_item_unit ? ` · Unit ${item.order_item_unit}` : ''}</p>}
-            {isCredit && <p className="mt-1 text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}
-            {isCredit && item.expected_payment_date && <p className="mt-1 text-xs text-zinc-500">Expected payment: {item.expected_payment_date}</p>}
-            <p className="mt-1 text-xs text-zinc-500">Order paid {money(item.amount_paid)} · Order balance {money(item.outstanding_amount)} · Request balance {money(due)}</p>
+        return <article key={item.id} className={`border rounded-[2.5rem] p-4 sm:p-6 transition-all ${isCredit ? 'bg-purple-50 border-purple-200 hover:border-purple-400' : 'bg-white border-black/10 hover:border-yellow-500/50 shadow-sm'}`}>
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="mb-1 flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-yellow-600">Table {item.table_id}</span>
+                <span className={`rounded-lg border px-2 py-0.5 text-[8px] font-black uppercase ${pending ? 'border-amber-200 bg-amber-100 text-amber-800' : isCredit ? 'border-purple-200 bg-purple-100 text-purple-700' : 'border-emerald-200 bg-emerald-100 text-emerald-700'}`}>{item.status}</span>
+              </div>
+              <h3 className="truncate text-base font-black uppercase tracking-tighter text-black sm:text-lg">{item.reference}{item.item_name ? ` · ${item.item_name}` : ''}</h3>
+              <p className="mt-1 truncate text-[10px] font-bold uppercase text-zinc-500">{item.waiter_name}{item.created_at ? ` · ${new Date(item.created_at).toLocaleString()}` : ''}</p>
+            </div>
+            <div className="shrink-0 text-right">
+              <p className={`mb-1 text-[10px] font-black uppercase tracking-widest ${isCredit ? 'text-purple-600' : 'text-zinc-500'}`}>
+                {pending && item.payment_method === 'PENDING' ? 'HOD selection' : item.payment_method.replaceAll('_', ' ')}
+              </p>
+              <p className="whitespace-nowrap text-base font-black italic tracking-tighter text-black sm:text-xl">{money(item.amount)}</p>
+            </div>
           </div>
+          {item.order_item_unit && <p className="mb-2 text-sm font-semibold text-yellow-900">Item unit {item.order_item_unit}</p>}
+          {isCredit && <p className="mb-2 text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}
+          {isCredit && item.expected_payment_date && <p className="mb-2 text-xs text-zinc-500">Expected payment: {item.expected_payment_date}</p>}
+          <p className="mb-4 text-xs text-zinc-500">Order paid {money(item.amount_paid)} · Order balance {money(item.outstanding_amount)} · Request balance {money(due)}</p>
           {(pending || (isCredit && Number(item.outstanding_amount) > 0)) && <div className="space-y-3">
-            {lines.map((line, index) => {
+            <div className="space-y-3 rounded-2xl border border-black/10 bg-zinc-50 p-3 sm:p-4">
+              {lines.map((line, index) => {
               const methodsUsedElsewhere = new Set(lines.filter((_, lineIndex) => lineIndex !== index).map(other => other.method));
               const availableMethods = METHODS.filter(([method]) => (
                 (!isCredit || method !== 'CREDIT')
@@ -1960,7 +1998,8 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
                 {lines.length > 1 && <button type="button" onClick={() => removeLine(index)} aria-label="Remove payment line" className="self-end rounded-lg border border-red-200 p-2 text-red-700"><Trash2 size={16} /></button>}
                 {needsTransactionId && <Field label="Last 4 digits of transaction ID" inputMode="numeric" maxLength={4} pattern="[0-9]{4}" placeholder="4 digits" value={line.transaction_id} onChange={event => updateLine(index, { transaction_id: event.target.value.replace(/\D/g, '').slice(0, 4) })} required />}
               </div>;
-            })}
+              })}
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <Button tone="quiet" disabled={busy || lines.length >= 4} onClick={addLine}><Plus size={15} /> Add payment method</Button>
               <p className={`text-xs font-bold ${totalCents === dueCents ? 'text-emerald-700' : totalCents > dueCents ? 'text-rose-700' : 'text-amber-800'}`}>
@@ -1974,7 +2013,7 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
             </div>}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-zinc-500">{isCredit ? 'Record received payment against this credit balance.' : creditLine ? 'The credit line is assigned to the remaining balance.' : lines.length > 1 ? 'Split amounts must match the full outstanding balance.' : 'A single method can record a partial payment.'}</p>
-              <Button tone="accent" disabled={busy || !validLines} onClick={() => runAction(settle, creditLine ? 'Payment and credit allocation recorded.' : isCredit ? 'Credit settlement recorded.' : 'Payment confirmed.')}>
+              <Button tone="accent" className="rounded-xl px-5 py-3 text-[10px] font-black uppercase tracking-wide" disabled={busy || !validLines} onClick={() => runAction(settle, creditLine ? 'Payment and credit allocation recorded.' : isCredit ? 'Credit settlement recorded.' : 'Payment confirmed.')}>
                 {creditLine ? 'Record payment split' : isCredit ? 'Record payment' : 'Confirm payment'}
               </Button>
             </div>
@@ -1993,6 +2032,144 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
         />}
       </> : <Empty text="No payment requests to review." />}
     </section>
+  );
+}
+
+function ClosedOrdersPanel({ orders }) {
+  return (
+    <section className="space-y-6">
+      <div>
+        <h2 className="text-2xl font-black uppercase tracking-tighter text-black">Closed Orders</h2>
+        <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">Orders with confirmed full payment</p>
+      </div>
+      <ShishaHodOrderList orders={orders} category="closed" emptyText="No fully paid Shisha orders." />
+    </section>
+  );
+}
+
+function TablesOverviewPanel({ groups, filter, setFilter }) {
+  const filters = [
+    ['all', 'All tables', groups.open.length + groups.closed.length + groups.credit.length],
+    ['open', 'Open', groups.open.length],
+    ['closed', 'Closed', groups.closed.length],
+    ['credit', 'Credit', groups.credit.length],
+  ];
+  const allOrders = [...groups.open, ...groups.closed, ...groups.credit]
+    .sort((left, right) => new Date(right.created_at).getTime() - new Date(left.created_at).getTime());
+  const visibleOrders = filter === 'all' ? allOrders : groups[filter];
+
+  return (
+    <section className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-black uppercase tracking-tighter text-black">View Tables</h2>
+          <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">Open, closed, and credit Shisha tables</p>
+        </div>
+        <div className="inline-flex flex-wrap gap-1 rounded-full bg-zinc-100 p-1" role="group" aria-label="Filter Shisha tables">
+          {filters.map(([key, label, count]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={filter === key}
+              onClick={() => setFilter(key)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition ${filter === key ? 'bg-white text-zinc-950 shadow-sm' : 'text-zinc-500 hover:text-zinc-900'}`}
+            >
+              {label}<span className="text-[10px] opacity-70">{count}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <ShishaHodOrderList
+        key={filter}
+        orders={visibleOrders}
+        category={filter === 'all' ? null : filter}
+        emptyText={filter === 'all' ? 'No Shisha tables to show.' : `No ${filter} Shisha tables.`}
+      />
+    </section>
+  );
+}
+
+function ShishaHodOrderList({ orders, category, emptyText }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const totalPages = Math.max(1, Math.ceil(orders.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const visibleOrders = orders.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
+  if (!orders.length) return <Empty text={emptyText} />;
+  return (
+    <div className="space-y-4">
+      {visibleOrders.map(order => (
+        <ShishaHodOrderCard key={order.id} order={order} category={category || (
+          String(order.payment_status || '').toUpperCase() === 'FULLY_PAID'
+            ? 'closed'
+            : order.has_credit_request || String(order.payment_status || '').toUpperCase() === 'OUTSTANDING'
+              ? 'credit'
+              : 'open'
+        )} />
+      ))}
+      {orders.length > pageSize && (
+        <Pagination
+          page={currentPage}
+          pageSize={pageSize}
+          totalRecords={orders.length}
+          onPageChange={setPage}
+          onPageSizeChange={size => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ShishaHodOrderCard({ order, category }) {
+  const status = category === 'closed'
+    ? 'Closed · Paid'
+    : category === 'credit'
+      ? 'Credit · Outstanding'
+      : 'Open';
+  const statusClass = category === 'closed'
+    ? 'border-emerald-200 bg-emerald-100 text-emerald-800'
+    : category === 'credit'
+      ? 'border-purple-200 bg-purple-100 text-purple-800'
+      : 'border-amber-200 bg-amber-100 text-amber-800';
+
+  return (
+    <article className={`rounded-[2.5rem] border p-4 shadow-sm sm:p-6 ${category === 'credit' ? 'border-purple-200 bg-purple-50' : 'border-black/10 bg-white'}`}>
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[10px] font-black uppercase tracking-widest text-yellow-600">Table {order.table_id || '—'}</p>
+          <h3 className="mt-1 truncate text-base font-black uppercase tracking-tighter text-black sm:text-lg">
+            {order.reference || `SH-${String(order.id).padStart(4, '0')}`}
+          </h3>
+          <p className="mt-1 text-[10px] font-bold uppercase text-zinc-500">
+            {order.waiter_name || 'Shisha waiter'}
+            {order.created_at && ` · ${new Date(order.created_at).toLocaleString()}`}
+          </p>
+        </div>
+        <div className="shrink-0 text-right">
+          <span className={`inline-flex rounded-lg border px-2 py-1 text-[8px] font-black uppercase ${statusClass}`}>{status}</span>
+          <p className="mt-2 whitespace-nowrap text-base font-black italic tracking-tighter text-black sm:text-xl">{money(order.total_amount)}</p>
+        </div>
+      </div>
+      {Array.isArray(order.items) && order.items.length > 0 && (
+        <div className="mb-4 space-y-2 border-y border-zinc-100 py-3">
+          {order.items.map((item, index) => (
+            <div key={item.id || index} className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm">
+              <span>{item.quantity} × {item.name}</span>
+              <span className="font-semibold">{money(item.line_total)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="grid gap-2 text-xs text-zinc-600 sm:grid-cols-3">
+        <p className="rounded-xl bg-zinc-50 p-3">Payment status<b className="mt-1 block text-sm text-zinc-900">{String(order.payment_status || 'UNPAID').replaceAll('_', ' ')}</b></p>
+        <p className="rounded-xl bg-zinc-50 p-3">Paid<b className="mt-1 block text-sm text-zinc-900">{money(order.amount_paid)}</b></p>
+        <p className="rounded-xl bg-zinc-50 p-3">Balance<b className="mt-1 block text-sm text-zinc-900">{money(order.outstanding_amount)}</b></p>
+      </div>
+    </article>
   );
 }
 

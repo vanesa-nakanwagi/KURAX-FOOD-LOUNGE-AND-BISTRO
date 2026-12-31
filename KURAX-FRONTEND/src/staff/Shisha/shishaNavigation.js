@@ -4,6 +4,8 @@ const SHISHA_TAB_PATHS = new Set([
   'voids',
   'packages',
   'payments',
+  'closed-orders',
+  'view-tables',
   'team',
   'reports',
   'setup',

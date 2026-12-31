@@ -2,6 +2,22 @@ export function isFullyPaidShishaOrder(order) {
   return String(order?.payment_status || '').toUpperCase() === 'FULLY_PAID';
 }
 
+export function partitionShishaHodOrders(orders = []) {
+  return orders.reduce((groups, order) => {
+    if (isFullyPaidShishaOrder(order)) {
+      groups.closed.push(order);
+    } else if (
+      order?.has_credit_request === true
+      || String(order?.payment_status || '').toUpperCase() === 'OUTSTANDING'
+    ) {
+      groups.credit.push(order);
+    } else {
+      groups.open.push(order);
+    }
+    return groups;
+  }, { open: [], closed: [], credit: [] });
+}
+
 export function getOpenStationItems(order) {
   const items = Array.isArray(order?.items) ? order.items : [];
   return items.filter(item => {

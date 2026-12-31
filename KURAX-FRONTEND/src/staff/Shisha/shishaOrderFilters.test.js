@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getOpenStationItems, partitionShishaOrders, partitionShishaWaiterOrders } from './shishaOrderFilters.js';
+import { getOpenStationItems, partitionShishaHodOrders, partitionShishaOrders, partitionShishaWaiterOrders } from './shishaOrderFilters.js';
 
 test('fully paid Shisha orders are separated from incoming orders', () => {
   const paid = { id: 1, payment_status: 'FULLY_PAID' };
@@ -10,6 +10,19 @@ test('fully paid Shisha orders are separated from incoming orders', () => {
   assert.deepEqual(partitionShishaOrders([paid, partiallyPaid, unpaid]), {
     incoming: [partiallyPaid, unpaid],
     fullyPaid: [paid],
+  });
+});
+
+test('partitions Shisha HOD orders into open, closed, and credit tables', () => {
+  const open = { id: 1, payment_status: 'PARTIALLY_PAID' };
+  const closed = { id: 2, payment_status: 'FULLY_PAID', has_credit_request: true };
+  const credit = { id: 3, payment_status: 'PARTIALLY_PAID', has_credit_request: true };
+  const outstanding = { id: 4, payment_status: 'OUTSTANDING' };
+
+  assert.deepEqual(partitionShishaHodOrders([open, closed, credit, outstanding]), {
+    open: [open],
+    closed: [closed],
+    credit: [credit, outstanding],
   });
 });
 
