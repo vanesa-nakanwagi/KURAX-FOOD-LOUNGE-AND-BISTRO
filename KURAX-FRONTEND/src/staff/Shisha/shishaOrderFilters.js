@@ -18,6 +18,23 @@ export function partitionShishaHodOrders(orders = []) {
   }, { open: [], closed: [], credit: [] });
 }
 
+export function partitionShishaPaymentRequests(requests = []) {
+  return requests.reduce((groups, request) => {
+    const status = String(request?.status || '').toUpperCase();
+    const paymentMethod = String(request?.payment_method || '').toUpperCase();
+    const isCredit = paymentMethod === 'CREDIT' || status === 'OUTSTANDING';
+    const creditBalance = Number(request?.credit_balance ?? request?.amount ?? 0);
+
+    if (isCredit && status === 'OUTSTANDING' && creditBalance > 0) {
+      groups.credit.push(request);
+    } else if (status === 'PENDING') {
+      groups.pending.push(request);
+    }
+
+    return groups;
+  }, { pending: [], credit: [] });
+}
+
 export function getOpenStationItems(order) {
   const items = Array.isArray(order?.items) ? order.items : [];
   return items.filter(item => {

@@ -5,6 +5,7 @@ import { getCounterCash } from '../helpers/pettyCash.js';
 import logActivity from '../utils/logsActivity.js';
 import { hasValidRetrospectiveCounts } from '../helpers/dayClosureValidation.js';
 import {
+  openShishaTableCountSql,
   orderHasNonblockingBalanceSql,
   stationTicketOrderIsActiveSql,
 } from '../helpers/dayClosureBlockers.js';
@@ -128,7 +129,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
   try {
     await client.query('BEGIN');
     await client.query(
-      'LOCK TABLE public.orders, public.tables, public.kitchen_tickets, public.barman_tickets, public.barista_tickets, public.cashier_queue, public.daily_summary IN SHARE ROW EXCLUSIVE MODE'
+      'LOCK TABLE public.orders, public.tables, public.kitchen_tickets, public.barman_tickets, public.barista_tickets, public.cashier_queue, public.shisha_orders, public.shisha_payment_requests, public.daily_summary IN SHARE ROW EXCLUSIVE MODE'
     );
 
     const contextResult = await client.query(
@@ -220,6 +221,7 @@ router.post('/close-day', requireAccountant, async (req, res) => {
               WHERE p.order_id = o.id AND ${pastryRequestCondition}
             )
         ) AS open_table_count,
+        ${openShishaTableCountSql()} AS open_shisha_table_count,
         (
           SELECT COUNT(*)
           FROM public.orders o
@@ -334,14 +336,16 @@ router.post('/close-day', requireAccountant, async (req, res) => {
         ) AS open_cashier_count
     `, [closingDate]);
     const openTableCount = Number(openWorkResult.rows[0].open_table_count) || 0;
+    const openShishaTableCount = Number(openWorkResult.rows[0].open_shisha_table_count) || 0;
     const openOrderCount = Number(openWorkResult.rows[0].open_order_count) || 0;
     const openStationTicketCount = Number(openWorkResult.rows[0].open_station_ticket_count) || 0;
     const openCashierCount = Number(openWorkResult.rows[0].open_cashier_count) || 0;
-    if (openTableCount > 0 || openOrderCount > 0 || openStationTicketCount > 0 || openCashierCount > 0) {
+    if (openTableCount > 0 || openShishaTableCount > 0 || openOrderCount > 0 || openStationTicketCount > 0 || openCashierCount > 0) {
       await client.query('ROLLBACK');
       return res.status(409).json({
-        error: `Day cannot be closed while there are ${openTableCount} open table(s), ${openOrderCount} open order(s), ${openCashierCount} pending cashier item(s), and ${openStationTicketCount} active kitchen/bar/barista ticket(s). Finish or cancel all other work for this business date first; outstanding credit, complimentary orders, and pastry orders do not block closure.`,
+        error: `Day cannot be closed while there are ${openTableCount} open restaurant table(s), ${openShishaTableCount} open Shisha table(s), ${openOrderCount} open order(s), ${openCashierCount} pending cashier item(s), and ${openStationTicketCount} active kitchen/bar/barista ticket(s). Finish or cancel all other work for this business date first; outstanding credit, complimentary orders, and pastry orders do not block closure.`,
         open_tables: openTableCount,
+        open_shisha_tables: openShishaTableCount,
         open_orders: openOrderCount,
         open_station_tickets: openStationTicketCount,
         open_cashier_items: openCashierCount,

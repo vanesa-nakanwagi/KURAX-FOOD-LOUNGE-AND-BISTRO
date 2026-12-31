@@ -262,47 +262,51 @@ export default function ShishaSalesReports({ dark = false }) {
   const sections = reportSections(report);
 
   return (
-    <section className={`space-y-5 ${dark ? 'text-zinc-100' : 'text-zinc-900'}`}>
-      <header className="flex flex-wrap items-end justify-between gap-4">
+    <section className={`space-y-6 ${dark ? 'text-zinc-100' : 'text-zinc-900'}`}>
+      <header className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
         <div>
           <p className="flex items-center gap-2 text-xs font-black uppercase tracking-[0.16em] text-amber-600"><Flame size={14} /> Shisha reports</p>
           <h1 className={`mt-1 text-2xl font-black ${heading}`}>Shisha sales</h1>
           <p className={`mt-1 text-sm ${muted}`}>{from} to {to}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {['Today', 'Yesterday', 'This Week', 'This Month', 'Custom'].map(value => (
-            <button key={value} type="button" onClick={() => selectPreset(value)} aria-pressed={preset === value}
-              className={`rounded-md border px-3 py-2 text-xs font-bold transition ${preset === value ? 'border-amber-500 bg-amber-400 text-zinc-950' : control}`}>
-              {value}
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center xl:justify-end">
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Report date range">
+            {['Today', 'Yesterday', 'This Week', 'This Month', 'Custom'].map(value => (
+              <button key={value} type="button" onClick={() => selectPreset(value)} aria-pressed={preset === value}
+                className={`rounded-lg border px-3 py-2.5 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${preset === value ? 'border-amber-500 bg-amber-400 text-zinc-950' : control}`}>
+                {value}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={downloadPdf} disabled={!report || loading}
+              className="inline-flex items-center gap-2 rounded-lg bg-zinc-900 px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
+              <Download size={15} /> PDF
             </button>
-          ))}
-          <button type="button" onClick={downloadPdf} disabled={!report || loading}
-            className="inline-flex items-center gap-2 rounded-md bg-zinc-900 px-3 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
-            <Download size={15} /> PDF
-          </button>
-          <button type="button" onClick={downloadExcel} disabled={!report || loading}
-            className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
-            <FileSpreadsheet size={15} /> Excel
-          </button>
+            <button type="button" onClick={downloadExcel} disabled={!report || loading}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
+              <FileSpreadsheet size={15} /> Excel
+            </button>
+          </div>
         </div>
       </header>
 
       {preset === 'Custom' && <div className="flex flex-wrap items-end gap-3">
-        <label className={`grid gap-1 text-xs font-bold ${muted}`}>From<input aria-label="From date" type="date" value={from} onChange={event => setRange(([currentFrom, currentTo]) => [event.target.value, currentTo])} className={`rounded-md border px-3 py-2 text-sm ${control}`} /></label>
-        <label className={`grid gap-1 text-xs font-bold ${muted}`}>To<input aria-label="To date" type="date" value={to} onChange={event => setRange(([currentFrom, currentTo]) => [currentFrom, event.target.value])} className={`rounded-md border px-3 py-2 text-sm ${control}`} /></label>
+        <label className={`grid gap-1 text-xs font-bold ${muted}`}>From<input aria-label="From date" type="date" value={from} onChange={event => setRange(([currentFrom, currentTo]) => [event.target.value, currentTo])} className={`rounded-lg border px-3 py-2.5 text-sm ${control}`} /></label>
+        <label className={`grid gap-1 text-xs font-bold ${muted}`}>To<input aria-label="To date" type="date" value={to} onChange={event => setRange(([currentFrom, currentTo]) => [currentFrom, event.target.value])} className={`rounded-lg border px-3 py-2.5 text-sm ${control}`} /></label>
       </div>}
 
       {error && <p role="alert" className="rounded-md border border-rose-300 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">{error}</p>}
       {loading && <p role="status" className={`flex items-center gap-2 text-sm font-semibold ${muted}`}><RefreshCw size={15} className="animate-spin" /> Loading Shisha sales…</p>}
 
       {!loading && report && <>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
           {cards.map(([label, value, Icon]) => <article key={label} className={`flex items-center gap-3 rounded-lg border p-4 ${dark ? 'border-white/10 bg-zinc-900' : 'border-zinc-200 bg-white'}`}>
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-amber-100 text-amber-800"><Icon size={18} /></span>
-            <div className="min-w-0"><p className={`text-xs font-bold uppercase ${muted}`}>{label}</p><p className={`mt-1 truncate text-lg font-black ${heading}`}>{value}</p></div>
+            <div className="min-w-0"><p className={`text-xs font-bold uppercase ${muted}`}>{label}</p><p className={`mt-1 break-words text-base font-black leading-tight sm:text-lg ${heading}`}>{value}</p></div>
           </article>)}
         </div>
-        <div className="grid gap-5 xl:grid-cols-2">
+        <div className="space-y-5">
           <DataTable title="Sales by waiter" columns={sections[1].columns} rows={sections[1].rows} dark={dark} />
           <DataTable title="Sales by mixer and HOD" columns={sections[2].columns} rows={sections[2].rows} dark={dark} />
           <DataTable title="Collected by payment method" columns={sections[4].columns} rows={sections[4].rows} dark={dark} />

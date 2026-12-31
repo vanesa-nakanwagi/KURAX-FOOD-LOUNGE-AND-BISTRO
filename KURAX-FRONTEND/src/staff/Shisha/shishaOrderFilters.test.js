@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getOpenStationItems, partitionShishaHodOrders, partitionShishaOrders, partitionShishaWaiterOrders } from './shishaOrderFilters.js';
+import {
+  getOpenStationItems,
+  partitionShishaHodOrders,
+  partitionShishaOrders,
+  partitionShishaPaymentRequests,
+  partitionShishaWaiterOrders,
+} from './shishaOrderFilters.js';
 
 test('fully paid Shisha orders are separated from incoming orders', () => {
   const paid = { id: 1, payment_status: 'FULLY_PAID' };
@@ -23,6 +29,17 @@ test('partitions Shisha HOD orders into open, closed, and credit tables', () => 
     open: [open],
     closed: [closed],
     credit: [credit, outstanding],
+  });
+});
+
+test('moves outstanding credit requests out of pending payments', () => {
+  const pending = { id: 1, payment_method: 'PENDING', status: 'PENDING' };
+  const credit = { id: 2, payment_method: 'CREDIT', status: 'OUTSTANDING', credit_balance: 12000 };
+  const settledCredit = { id: 3, payment_method: 'CREDIT', status: 'CONFIRMED', credit_balance: 0 };
+
+  assert.deepEqual(partitionShishaPaymentRequests([pending, credit, settledCredit]), {
+    pending: [pending],
+    credit: [credit],
   });
 });
 

@@ -65,3 +65,23 @@ export function stationTicketOrderIsActiveSql(orderAlias) {
     AND LOWER(COALESCE(${orderAlias}.status, '')) NOT IN ('cancelled', 'voided', 'closed', 'served')
   )`;
 }
+
+export function openShishaTableCountSql() {
+  return `(
+    SELECT COUNT(DISTINCT UPPER(BTRIM(o.table_id)))
+    FROM public.shisha_orders o
+    WHERE o.business_date = $1::date
+      AND COALESCE(o.day_cleared, false) = false
+      AND NULLIF(BTRIM(o.table_id), '') IS NOT NULL
+      AND UPPER(COALESCE(o.payment_status, 'UNPAID')) <> 'FULLY_PAID'
+      AND UPPER(COALESCE(o.order_status, '')) NOT IN ('CANCELLED', 'CANCELED', 'VOIDED', 'CLOSED', 'FULLY_PAID', 'OUTSTANDING')
+      AND UPPER(COALESCE(o.payment_status, '')) <> 'OUTSTANDING'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.shisha_payment_requests pr
+        WHERE pr.order_id = o.id
+          AND UPPER(COALESCE(pr.payment_method, '')) = 'CREDIT'
+          AND UPPER(COALESCE(pr.status, '')) = 'OUTSTANDING'
+      )
+  )`;
+}

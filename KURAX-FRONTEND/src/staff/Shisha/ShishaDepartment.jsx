@@ -1,17 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog';
 import Pagination from '../components/Pagination';
 import {
-  ArrowLeft, ArrowRight, AlertTriangle, Ban, BellRing, Check, ChefHat, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Eye, EyeOff, Flame, LayoutGrid, LogOut, Menu, ShoppingCart, Trash2, X,
-  Download, Package, Plus, RefreshCw, Search, TrendingUp, Users, Wallet,
+  ArrowLeft, ArrowRight, AlertTriangle, Ban, BellRing, BookOpen, Check, CheckCircle2, ChefHat, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Clock3, Crown, Eye, EyeOff, Flame, LayoutGrid, LogOut, Menu, Search, ShoppingCart, Table2, Trash2, User, X, XCircle,
+  Download, Package, Plus, RefreshCw, TrendingUp, Users, Wallet,
 } from 'lucide-react';
 import API_URL from '../../config/api';
 import { downloadReportPdf } from '../reportExport';
 import ReceiptPrint from '../components/ReceiptPrint';
 import kuraxLogo from '../../customer/assets/images/logo.jpeg';
 import { EyeOpen, EyeClosed, EnvelopeIcon, LockIcon, ImageCarousel, UnderlineInput } from '../StaffLogin.jsx';
-import { getOpenStationItems, partitionShishaHodOrders, partitionShishaOrders, partitionShishaWaiterOrders } from './shishaOrderFilters.js';
+import {
+  getOpenStationItems,
+  partitionShishaHodOrders,
+  partitionShishaOrders,
+  partitionShishaPaymentRequests,
+  partitionShishaWaiterOrders,
+} from './shishaOrderFilters.js';
 import { getShishaHomeUrl, getShishaTabFromPath, getShishaTabUrl } from './shishaNavigation.js';
 import { readShishaSession } from './shishaSession.js';
 import { useData } from '../../customer/components/context/DataContext';
@@ -253,6 +259,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
     : orders;
   const orderGroups = partitionShishaOrders(searchedOrders);
   const hodOrderGroups = partitionShishaHodOrders(orders);
+  const paymentRequestGroups = partitionShishaPaymentRequests(paymentRequests);
   const waiterOrderGroups = partitionShishaWaiterOrders(orders);
   const creditSummaryCredits = creditSummaryRecords.filter(credit => {
     const businessDate = String(credit.business_date || '').slice(0, 10);
@@ -290,7 +297,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
       ? 'PIN must be 4-8 digits'
       : '';
   const navItems = isHod
-    ? [['station', 'Open station', ClipboardList], ['production', 'Production history', ChefHat], ['voids', 'Voids', Ban], ['packages', 'Packages', Package], ['payments', 'Pending Payments', Wallet], ['closed-orders', 'Closed Orders', Check], ['view-tables', 'View Tables', LayoutGrid], ['team', 'Team', Users], ['reports', 'Reports', CircleDollarSign]]
+    ? [['station', 'Open station', ClipboardList], ['production', 'Production history', ChefHat], ['voids', 'Voids', Ban], ['packages', 'Packages', Package], ['payments', 'Pending Payments', Wallet], ['credit-ledger', 'Credit Ledger', CircleDollarSign], ['closed-orders', 'Closed Orders', Check], ['view-tables', 'View Tables', LayoutGrid], ['team', 'Team', Users], ['reports', 'Reports', CircleDollarSign]]
     : isWaiter
       ? [['take-order', 'Take order', Plus], ['my-orders', 'My orders', ClipboardList], ['performance-hub', 'Performance Hub', TrendingUp]]
       : isChef
@@ -301,7 +308,8 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const navBadgeCounts = {
     station: orderGroups.incoming.length + orderGroups.fullyPaid.length,
     voids: voidRequests.length,
-    payments: paymentRequests.filter(item => String(item.status || '').toUpperCase() === 'PENDING').length,
+    payments: paymentRequestGroups.pending.length,
+    'credit-ledger': paymentRequestGroups.credit.length,
     'closed-orders': hodOrderGroups.closed.length,
     'view-tables': new Set(orders.map(order => String(order.table_id ?? '').trim().toLowerCase()).filter(Boolean)).size,
   };
@@ -314,6 +322,8 @@ export default function ShishaDepartment({ requiredRole = null }) {
         ? 'closed orders'
         : key === 'view-tables'
           ? 'tables'
+          : key === 'credit-ledger'
+            ? 'credits'
           : 'pending';
     return `${label}, ${count} ${countLabel}`;
   };
@@ -1182,7 +1192,14 @@ export default function ShishaDepartment({ requiredRole = null }) {
           </section>
         )}
 
-        {tab === 'payments' && isHod && <PaymentPanel requests={paymentRequests} orders={orders} token={session.token} inputs={paymentInputs} setInputs={setPaymentInputs} runAction={runAction} busy={busy} confirmedBy={session.name} setReceipt={setReceipt} />}
+        {tab === 'payments' && isHod && <PaymentPanel requests={paymentRequests} queueRequests={paymentRequestGroups.pending} orders={orders} token={session.token} inputs={paymentInputs} setInputs={setPaymentInputs} runAction={runAction} busy={busy} confirmedBy={session.name} setReceipt={setReceipt} />}
+
+        {tab === 'credit-ledger' && isHod && (
+          <CreditLedgerPanel
+            requests={paymentRequestGroups.credit}
+            onSelect={id => navigate(`/shisha/payments/${id}?from=credit-ledger`)}
+          />
+        )}
 
         {tab === 'closed-orders' && isHod && <ClosedOrdersPanel orders={hodOrderGroups.closed} />}
 
@@ -1191,6 +1208,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
             groups={hodOrderGroups}
             filter={tableViewFilter}
             setFilter={setTableViewFilter}
+            onRefresh={loadData}
           />
         )}
 
@@ -1880,20 +1898,22 @@ function VoidRequestsPanel({ requests, token, runAction, busy }) {
   );
 }
 
-function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, busy, confirmedBy, setReceipt }) {
+function PaymentPanel({ requests, queueRequests, orders, token, inputs, setInputs, runAction, busy, confirmedBy, setReceipt }) {
   const navigate = useNavigate();
   const location = useLocation();
   const detailRequestId = location.pathname.match(/\/payments\/(\d+)\/?$/)?.[1] || null;
+  const returnToCreditLedger = new URLSearchParams(location.search).get('from') === 'credit-ledger';
+  const returnPath = returnToCreditLedger ? '/shisha/credit-ledger' : '/shisha/payments';
   const selectedRequest = detailRequestId
     ? requests.find(item => String(item.id) === detailRequestId)
     : null;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const totalPages = Math.max(1, Math.ceil(requests.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(queueRequests.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const visibleRequests = selectedRequest
     ? [selectedRequest]
-    : requests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+    : queueRequests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   if (detailRequestId && !selectedRequest) {
     return (
@@ -1902,8 +1922,8 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
           <h2 className="text-2xl font-black uppercase tracking-tighter text-black">Confirm Payment</h2>
           <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">Payment request details</p>
         </div>
-        <Empty text={requests.length ? 'This payment request is no longer pending.' : 'Loading payment request…'} />
-        <Button tone="quiet" onClick={() => navigate('/shisha/payments')}><ArrowLeft size={15} /> Back to pending payments</Button>
+        <Empty text={requests.length ? 'This payment request is no longer available.' : 'Loading payment request…'} />
+        <Button tone="quiet" onClick={() => navigate(returnPath)}><ArrowLeft size={15} /> Back to {returnToCreditLedger ? 'credit ledger' : 'pending payments'}</Button>
       </section>
     );
   }
@@ -1917,9 +1937,9 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
             {selectedRequest ? 'Select payment method and record the payment' : 'Shisha items waiting for HOD payment confirmation'}
           </p>
         </div>
-        {selectedRequest && <Button tone="quiet" onClick={() => navigate('/shisha/payments')}><ArrowLeft size={15} /> Back to pending payments</Button>}
+        {selectedRequest && <Button tone="quiet" onClick={() => navigate(returnPath)}><ArrowLeft size={15} /> Back to {returnToCreditLedger ? 'credit ledger' : 'pending payments'}</Button>}
       </div>
-      {requests.length ? <>
+      {selectedRequest || queueRequests.length ? <>
         <div className="space-y-4">{visibleRequests.map(item => {
         const isCredit = item.payment_method === 'CREDIT' || item.status === 'OUTSTANDING';
         const pending = item.status === 'PENDING';
@@ -2105,7 +2125,7 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
                 disabled={busy || !validLines}
                 onClick={async () => {
                   const completed = await runAction(settle, creditLine ? 'Payment and credit allocation recorded.' : isCredit ? 'Credit settlement recorded.' : 'Payment confirmed.');
-                  if (completed) navigate('/shisha/payments');
+                  if (completed) navigate(returnPath);
                 }}
               >
                 {creditLine ? 'Record payment split' : isCredit ? 'Record payment' : 'Confirm payment'}
@@ -2114,7 +2134,87 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
           </div>}
         </article>;
         })}</div>
-        {!selectedRequest && requests.length > pageSize && <Pagination
+        {!selectedRequest && queueRequests.length > pageSize && <Pagination
+          page={currentPage}
+          pageSize={pageSize}
+          totalRecords={queueRequests.length}
+          onPageChange={setPage}
+          onPageSizeChange={size => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />}
+      </> : <Empty text="No payment requests to review." />}
+    </section>
+  );
+}
+
+function CreditLedgerPanel({ requests, onSelect }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const totalPages = Math.max(1, Math.ceil(requests.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const visibleRequests = requests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
+  return (
+    <section className="space-y-6">
+      <div>
+        <h2 className="text-2xl font-black uppercase tracking-tighter text-black">Credit Ledger</h2>
+        <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">
+          Shisha items and tables with an outstanding credit balance
+        </p>
+      </div>
+      {requests.length ? <>
+        <div className="space-y-4">
+          {visibleRequests.map(item => {
+            const creditAmount = Number(item.amount) || 0;
+            const balance = Number(item.credit_balance ?? item.amount) || 0;
+            return (
+              <article key={item.id} className="rounded-[2.5rem] border border-purple-200 bg-purple-50 p-4 shadow-sm sm:p-6">
+                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="mb-1 flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-widest text-purple-700">Table {item.table_id}</span>
+                      <span className="rounded-lg border border-purple-200 bg-white px-2 py-0.5 text-[8px] font-black uppercase text-purple-700">
+                        Outstanding credit
+                      </span>
+                    </div>
+                    <h3 className="truncate text-base font-black uppercase tracking-tighter text-black sm:text-lg">
+                      {item.reference}{item.item_name ? ` · ${item.item_name}` : ' · Table credit'}
+                    </h3>
+                    <p className="mt-1 truncate text-[10px] font-bold uppercase text-zinc-500">
+                      {item.waiter_name}{item.created_at ? ` · ${new Date(item.created_at).toLocaleString()}` : ''}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-purple-700">Balance due</p>
+                    <p className="whitespace-nowrap text-xl font-black italic tracking-tighter text-black">{money(balance)}</p>
+                  </div>
+                </div>
+                <div className="mb-4 grid gap-2 rounded-2xl border border-purple-100 bg-white/80 p-3 text-xs sm:grid-cols-2">
+                  <p><span className="font-bold text-zinc-500">Credit amount:</span> {money(creditAmount)}</p>
+                  <p><span className="font-bold text-zinc-500">Repaid:</span> {money(Math.max(0, creditAmount - balance))}</p>
+                  <p><span className="font-bold text-zinc-500">Client:</span> {item.client_name || 'Not recorded'}</p>
+                  <p><span className="font-bold text-zinc-500">Phone:</span> {item.client_phone || 'Not recorded'}</p>
+                  {item.expected_payment_date && (
+                    <p className="sm:col-span-2"><span className="font-bold text-zinc-500">Expected payment:</span> {item.expected_payment_date}</p>
+                  )}
+                  {item.order_item_unit && (
+                    <p className="sm:col-span-2"><span className="font-bold text-zinc-500">Item unit:</span> {item.order_item_unit}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSelect(item.id)}
+                  className="w-full rounded-xl bg-purple-600 py-3 text-[10px] font-black uppercase text-white transition-colors hover:bg-purple-700"
+                >
+                  Record repayment
+                </button>
+              </article>
+            );
+          })}
+        </div>
+        {requests.length > pageSize && <Pagination
           page={currentPage}
           pageSize={pageSize}
           totalRecords={requests.length}
@@ -2124,7 +2224,7 @@ function PaymentPanel({ requests, orders, token, inputs, setInputs, runAction, b
             setPage(1);
           }}
         />}
-      </> : <Empty text="No payment requests to review." />}
+      </> : <Empty text="No outstanding Shisha credits." />}
     </section>
   );
 }
@@ -2182,45 +2282,315 @@ function ClosedOrdersPanel({ orders }) {
   );
 }
 
-function TablesOverviewPanel({ groups, filter, setFilter }) {
+function getShishaTableOrderStatus(order) {
+  const paymentStatus = String(order?.payment_status || '').toUpperCase();
+  if (paymentStatus === 'FULLY_PAID') return 'Closed';
+  if (order?.has_credit_request === true || paymentStatus === 'OUTSTANDING') return 'Credit';
+  return 'Open';
+}
+
+function getShishaTableItemStatus(item, order) {
+  const quantity = Math.max(1, Number(item?.quantity) || 1);
+  const approvedVoidQuantity = Number(item?.approved_void_quantity) || 0;
+  if (approvedVoidQuantity >= quantity) return 'Voided';
+
+  const units = Array.isArray(item?.unit_payment_data) ? item.unit_payment_data : [];
+  const activeUnits = units.filter(unit => unit?.approved_void !== true);
+  if (units.length && !activeUnits.length) return 'Voided';
+  if (activeUnits.length && activeUnits.every(unit => Number(unit?.amount_due) <= 0)) return 'Paid';
+  if (activeUnits.some(unit => unit?.has_credit_request === true)) return 'Credited';
+  if (activeUnits.some(unit => {
+    const due = Number(unit?.amount_due);
+    const price = Number(item?.unit_price);
+    return due > 0 && price > 0 && due < price;
+  })) return 'Partially paid';
+
+  const paymentStatus = String(order?.payment_status || '').toUpperCase();
+  if (paymentStatus === 'FULLY_PAID') return 'Paid';
+  if (paymentStatus === 'OUTSTANDING' || order?.has_credit_request === true) return 'Credited';
+  if (paymentStatus === 'PARTIALLY_PAID') return 'Partially paid';
+  return 'Unpaid';
+}
+
+function shishaTableStatusClass(status) {
+  if (status === 'Open' || status === 'Awaiting payment') return 'bg-yellow-500 text-black';
+  if (status === 'Closed' || status === 'Paid') return 'bg-green-500 text-white';
+  if (status === 'Credit' || status === 'Credited') return 'bg-purple-500 text-white';
+  if (status === 'Partially paid') return 'bg-orange-500 text-white';
+  if (status === 'Unpaid') return 'bg-gray-500 text-white';
+  return 'bg-red-500 text-white';
+}
+
+function TablesOverviewPanel({ groups, filter, setFilter, onRefresh }) {
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const tableCards = useMemo(() => {
+    const tableMap = new Map();
+    const allOrders = [...groups.open, ...groups.closed, ...groups.credit];
+
+    allOrders.forEach(order => {
+      const name = String(order.table_id || '').trim() || 'Unassigned';
+      const key = name.toLocaleLowerCase();
+      if (!tableMap.has(key)) {
+        tableMap.set(key, { id: key, name, orders: [], staffNames: [] });
+      }
+      const table = tableMap.get(key);
+      table.orders.push(order);
+      if (order.waiter_name && !table.staffNames.includes(order.waiter_name)) {
+        table.staffNames.push(order.waiter_name);
+      }
+    });
+
+    return Array.from(tableMap.values()).map(table => {
+      const orderStatuses = table.orders.map(getShishaTableOrderStatus);
+      const hasOutstandingCredits = orderStatuses.includes('Credit');
+      const hasOpenOrders = orderStatuses.includes('Open');
+      const hasVoided = table.orders.some(order => (order.items || []).some(item => (
+        Number(item.approved_void_quantity || 0) > 0
+      )));
+      const orderBalance = order => Math.max(0, Number(order.outstanding_amount) || 0);
+
+      return {
+        ...table,
+        orders: table.orders.sort((left, right) => new Date(right.created_at || 0) - new Date(left.created_at || 0)),
+        hasOutstandingCredits,
+        hasOpenOrders,
+        hasVoided,
+        isClosed: !hasOutstandingCredits && !hasOpenOrders,
+        total: table.orders.reduce((sum, order) => sum + (Number(order.total_amount) || 0), 0),
+        paid: table.orders.reduce((sum, order) => sum + (Number(order.amount_paid) || 0), 0),
+        balance: table.orders.reduce((sum, order) => sum + orderBalance(order), 0),
+        creditBalance: table.orders.reduce((sum, order) => (
+          getShishaTableOrderStatus(order) === 'Credit' ? sum + orderBalance(order) : sum
+        ), 0),
+        openBalance: table.orders.reduce((sum, order) => (
+          getShishaTableOrderStatus(order) === 'Open' ? sum + orderBalance(order) : sum
+        ), 0),
+      };
+    }).sort((left, right) => (
+      new Date(right.orders[0]?.created_at || 0) - new Date(left.orders[0]?.created_at || 0)
+    ));
+  }, [groups]);
+
+  const counts = useMemo(() => ({
+    all: tableCards.length,
+    open: tableCards.filter(table => table.hasOpenOrders).length,
+    closed: tableCards.filter(table => table.isClosed).length,
+    credit: tableCards.filter(table => table.hasOutstandingCredits).length,
+    voided: tableCards.filter(table => table.hasVoided).length,
+  }), [tableCards]);
   const filters = [
-    ['all', 'All tables', groups.open.length + groups.closed.length + groups.credit.length],
-    ['open', 'Open', groups.open.length],
-    ['closed', 'Closed', groups.closed.length],
-    ['credit', 'Credit', groups.credit.length],
+    ['all', 'All', Table2],
+    ['open', 'Open', Clock3],
+    ['closed', 'Closed', CheckCircle2],
+    ['credit', 'Credits', BookOpen],
+    ['voided', 'Voided', XCircle],
   ];
-  const allOrders = [...groups.open, ...groups.closed, ...groups.credit]
-    .sort((left, right) => new Date(right.created_at).getTime() - new Date(left.created_at).getTime());
-  const visibleOrders = filter === 'all' ? allOrders : groups[filter];
+  const query = search.trim().toLowerCase();
+  const filteredTables = tableCards.filter(table => {
+    const matchesFilter = filter === 'all'
+      || (filter === 'open' && table.hasOpenOrders)
+      || (filter === 'closed' && table.isClosed)
+      || (filter === 'credit' && table.hasOutstandingCredits)
+      || (filter === 'voided' && table.hasVoided);
+    const matchesSearch = !query
+      || table.name.toLowerCase().includes(query)
+      || table.staffNames.some(name => name.toLowerCase().includes(query));
+    return matchesFilter && matchesSearch;
+  });
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredTables.length / pageSize)));
+  const visibleTables = filteredTables.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return (
-    <section className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <section className="space-y-5 pb-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-black uppercase tracking-tighter text-black">View Tables</h2>
-          <p className="mt-1 text-[11px] font-bold uppercase tracking-widest text-zinc-500">Open, closed, and credit Shisha tables</p>
+          <div className="flex items-center gap-2">
+            <Table2 size={20} className="text-yellow-600" />
+            <h1 className="text-xl font-black uppercase tracking-tight text-zinc-900">View Tables</h1>
+          </div>
+          <p className="mt-1 text-xs text-zinc-500">Read-only Shisha table and payment history.</p>
         </div>
-        <div className="inline-flex flex-wrap gap-1 rounded-full bg-zinc-100 p-1" role="group" aria-label="Filter Shisha tables">
-          {filters.map(([key, label, count]) => (
+        <button
+          type="button"
+          onClick={async () => {
+            setRefreshing(true);
+            try {
+              await onRefresh();
+            } finally {
+              setRefreshing(false);
+            }
+          }}
+          disabled={refreshing}
+          className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-[10px] font-black uppercase tracking-wide text-zinc-700 hover:border-yellow-400 disabled:opacity-50"
+        >
+          <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+          Refresh
+        </button>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          {filters.map(([key, label, Icon]) => (
             <button
-              key={key}
               type="button"
+              key={key}
+              onClick={() => {
+                setFilter(key);
+                setPage(1);
+              }}
               aria-pressed={filter === key}
-              onClick={() => setFilter(key)}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition ${filter === key ? 'bg-white text-zinc-950 shadow-sm' : 'text-zinc-500 hover:text-zinc-900'}`}
+              className={`flex min-h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 text-[10px] font-black uppercase transition-all ${
+                filter === key ? 'bg-yellow-500 text-black shadow-sm' : 'border border-gray-200 bg-white text-gray-700'
+              }`}
             >
-              {label}<span className="text-[10px] opacity-70">{count}</span>
+              <Icon size={11} />
+              <span>{label}</span>
+              <span className={`ml-0.5 rounded-full px-1.5 py-px text-[9px] ${filter === key ? 'bg-black/20' : 'bg-gray-100'}`}>
+                {counts[key]}
+              </span>
             </button>
           ))}
         </div>
+        <div className="relative">
+          <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+          <input
+            type="search"
+            value={search}
+            onChange={event => {
+              setSearch(event.target.value);
+              setPage(1);
+            }}
+            placeholder="Search table or Shisha waiter"
+            className="w-full rounded-xl border border-gray-200 bg-white py-2 pl-8 pr-3 text-[13px] font-medium outline-none transition-all focus:border-yellow-500"
+          />
+        </div>
       </div>
-      <ShishaHodOrderList
-        key={filter}
-        orders={visibleOrders}
-        category={filter === 'all' ? null : filter}
-        emptyText={filter === 'all' ? 'No Shisha tables to show.' : `No ${filter} Shisha tables.`}
-      />
+
+      {visibleTables.length ? <>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {visibleTables.map(table => <ShishaTableCard key={table.id} table={table} />)}
+        </div>
+        <Pagination
+          page={currentPage}
+          pageSize={pageSize}
+          totalRecords={filteredTables.length}
+          onPageChange={setPage}
+          onPageSizeChange={size => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
+      </> : (
+        <div className="rounded-2xl border border-dashed border-gray-300 bg-white py-16 text-center">
+          {filter === 'voided'
+            ? <XCircle size={28} className="mx-auto text-red-400" />
+            : filter === 'open'
+              ? <Clock3 size={28} className="mx-auto text-amber-500" />
+              : <CheckCircle2 size={28} className="mx-auto text-zinc-400" />}
+          <p className="mt-3 text-xs font-black uppercase tracking-widest text-zinc-500">No matching tables</p>
+          <p className="mt-1 text-[10px] text-zinc-400">Try another status filter or search term.</p>
+        </div>
+      )}
     </section>
+  );
+}
+
+function ShishaTableCard({ table }) {
+  const status = table.hasOutstandingCredits ? 'Credit' : table.hasOpenOrders ? 'Open' : 'Closed';
+  const statusIcon = status === 'Credit'
+    ? <BookOpen size={9} />
+    : status === 'Closed'
+      ? <CheckCircle2 size={9} />
+      : <Clock3 size={9} />;
+
+  return (
+    <article className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm transition-all hover:shadow-md">
+      <div className="mb-3 flex items-start justify-between gap-2 border-b border-gray-200/20 pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Crown size={16} className="shrink-0 text-yellow-500" />
+          <h2 className="truncate text-base font-black uppercase text-yellow-500">{table.name}</h2>
+        </div>
+        <span className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[8px] font-black uppercase ${shishaTableStatusClass(status)}`}>
+          {statusIcon}{status}
+        </span>
+      </div>
+
+      <div className="mb-3 flex items-center justify-between text-xs">
+        <div className="flex items-center gap-1 text-gray-500"><User size={12} /><span>Waiter:</span></div>
+        <span className="max-w-[150px] truncate text-right font-medium text-gray-800">
+          {table.staffNames.length ? table.staffNames.join(', ') : 'Staff assignment unavailable'}
+        </span>
+      </div>
+
+      <div className="mb-3 rounded-lg bg-gray-100/10 p-2">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="text-xs font-bold uppercase text-gray-500">Payment Summary</span>
+          <span className="text-[11px] text-gray-500">
+            Items: {table.orders.reduce((count, order) => count + (order.items || []).length, 0)}
+            <span className="mx-1">|</span>
+            Paid: <span className="font-bold text-yellow-500">{money(table.paid)}</span>
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-1 text-[11px]">
+          <div className="text-gray-600">Total: <span className="font-bold text-gray-800">{money(table.total)}</span></div>
+          <div className={table.openBalance > 0 ? 'text-orange-600' : 'text-gray-600'}>Unpaid: <span className="font-bold">{money(table.openBalance)}</span></div>
+          <div className={table.creditBalance > 0 ? 'text-purple-600' : 'text-gray-600'}>Credit: <span className="font-bold">{money(table.creditBalance)}</span></div>
+          <div className="text-green-600">Paid: <span className="font-bold">{money(table.paid)}</span></div>
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        {table.orders.map(order => {
+          const orderStatus = getShishaTableOrderStatus(order);
+          return (
+            <section key={order.id} className="rounded-xl border border-gray-200/70 bg-gray-50/80 p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/70 pb-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-black uppercase text-gray-700">Order #{order.id}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[8px] font-black uppercase ${shishaTableStatusClass(orderStatus)}`}>
+                    {orderStatus}
+                  </span>
+                </div>
+                <span className="text-[9px] font-medium text-gray-500">
+                  {order.created_at ? new Date(order.created_at).toLocaleString() : 'Date unavailable'}
+                </span>
+              </div>
+              {(order.items || []).length ? (
+                <div className="space-y-2">
+                  {order.items.map((item, index) => {
+                    const itemStatus = getShishaTableItemStatus(item, order);
+                    return (
+                      <div
+                        key={`${order.id}-${item.id || index}`}
+                        className={`flex items-start justify-between gap-3 rounded px-1.5 py-1.5 ${
+                          itemStatus === 'Voided' ? 'bg-gray-500/5' : itemStatus === 'Paid' ? 'bg-green-500/5' : itemStatus === 'Credited' ? 'bg-purple-500/5' : 'bg-orange-500/5'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className={`truncate text-xs font-bold ${itemStatus === 'Voided' ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
+                            {item.name || 'Item'} <span className="font-medium text-gray-500">× {item.quantity || 1}</span>
+                          </p>
+                          <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[8px] font-black uppercase ${shishaTableStatusClass(itemStatus)}`}>
+                            {itemStatus}
+                          </span>
+                        </div>
+                        <span className="shrink-0 text-[10px] font-black text-gray-700">{money(item.line_total)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-gray-500">No item details recorded · {money(order.total_amount)}</p>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </article>
   );
 }
 
