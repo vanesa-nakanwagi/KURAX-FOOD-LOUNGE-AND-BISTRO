@@ -818,7 +818,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
         onConfirm={confirmLogout}
         onCancel={() => setShowLogoutDialog(false)}
       />
-      <main className="min-h-screen bg-[#f4f3ef] text-zinc-900">
+      <main className="min-h-screen w-full min-w-0 bg-[#f4f3ef] text-zinc-900">
       {isSidebarNav && (
         <>
           <div className="fixed left-0 right-0 top-0 z-[60] flex h-16 items-center justify-between bg-transparent px-4 sm:px-6 md:hidden">
@@ -960,12 +960,12 @@ export default function ShishaDepartment({ requiredRole = null }) {
         </aside>
       )}
       <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white/90 pt-16 backdrop-blur-md md:ml-64 md:pt-0">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-4 sm:gap-4 sm:px-5 md:px-8">
-          <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-zinc-900 text-amber-300"><Flame size={21} /></span><div><p className="text-xs font-black uppercase tracking-[0.18em]">Kurax · Internal</p><p className="text-xs text-zinc-500">Shisha Department</p></div></div>
-          <div className="flex items-center gap-3"><span className="hidden text-right sm:block"><span className="block text-sm font-bold">{session.name}</span><span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{role.replaceAll('_', ' ')}</span></span><Button tone="quiet" onClick={loadData}><RefreshCw size={15} /> Refresh</Button><Button tone="quiet" onClick={signOut}><LogOut size={15} /> Sign out</Button></div>
+        <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-4 sm:gap-4 sm:px-5 md:px-8">
+          <div className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-zinc-900 text-amber-300"><Flame size={21} /></span><div className="min-w-0"><p className="text-xs font-black uppercase tracking-[0.18em]">Kurax · Internal</p><p className="text-xs text-zinc-500">Shisha Department</p></div></div>
+          <div className="flex max-w-full flex-wrap items-center gap-2 sm:gap-3"><span className="hidden text-right sm:block"><span className="block text-sm font-bold">{session.name}</span><span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{role.replaceAll('_', ' ')}</span></span><Button tone="quiet" onClick={loadData} className="min-h-10 px-2.5 text-xs sm:px-3.5 sm:text-sm"><RefreshCw size={15} /> Refresh</Button><Button tone="quiet" onClick={signOut} className="min-h-10 px-2.5 text-xs sm:px-3.5 sm:text-sm"><LogOut size={15} /> Sign out</Button></div>
         </div>
       </header>
-      <div className="mx-auto max-w-[1440px] px-3 py-5 sm:px-5 md:ml-64 md:px-8 md:py-8">
+      <div className="mx-auto w-full min-w-0 max-w-[1440px] px-3 py-5 sm:px-5 md:ml-64 md:px-8 md:py-8">
         <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div><p className="text-xs font-bold uppercase tracking-[0.18em] text-amber-700">{isHod ? 'Department control' : isWaiter ? 'Floor service' : isChef ? 'Preparation station' : 'Management visibility'}</p><h1 className="mt-1 text-2xl font-black tracking-tight sm:text-3xl">{isHod ? 'Shisha station' : isWaiter ? 'Shisha Waiter' : isChef ? 'Mixer orders' : 'Shisha sales'}</h1></div>
           <div className="text-xs font-medium text-zinc-500">Separate from restaurant orders and cashiering</div>
@@ -998,7 +998,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
           </nav>
 
           <div className="min-w-0">
-            {(error || message) && <div className={`mb-5 flex items-center justify-between rounded-lg border px-4 py-3 text-sm ${error ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`} role="status">{error || message}<button onClick={() => { setError(''); setMessage(''); }} aria-label="Dismiss" className="ml-4 font-bold">×</button></div>}
+            {(error || message) && <div className={`mb-5 flex min-w-0 items-start justify-between gap-3 rounded-lg border px-3 py-3 text-sm sm:px-4 ${error ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`} role="status"><span className="min-w-0 break-words">{error || message}</span><button onClick={() => { setError(''); setMessage(''); }} aria-label="Dismiss" className="shrink-0 font-bold">×</button></div>}
 
         {tab === 'take-order' && isWaiter && (
           <div className="min-w-0">
@@ -1083,7 +1083,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
         )}
 
         {(tab === 'station' || tab === 'my-orders') && (isHod || isWaiter || isChef) && (
-          <section>
+          <section className="min-w-0">
             {isWaiter && (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-lg font-black">Your Shisha orders</h2>
@@ -1117,7 +1117,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
                 <p className="text-sm text-zinc-500">Updates automatically every 12 seconds.</p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
-                {isHod && <label className="relative block"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" /><input aria-label="Search tables" type="search" placeholder="Search table..." value={tableSearch} onChange={event => setTableSearch(event.target.value)} className="w-full rounded-lg border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm sm:w-48" /></label>}
+                {isHod && <label className="relative block w-full sm:w-48"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" /><input aria-label="Search tables" type="search" placeholder="Search table..." value={tableSearch} onChange={event => setTableSearch(event.target.value)} className="w-full min-w-0 rounded-lg border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm" /></label>}
                 {isHod ? (
                   <div className="inline-flex rounded-full bg-zinc-100 p-1" role="group" aria-label="Filter Shisha orders">
                     {[
@@ -1134,7 +1134,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
             </div>
             {visibleOrders.length ? <div className={isWaiter
               ? 'grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
-              : 'grid gap-4 sm:grid-cols-2 xl:grid-cols-4'}>{visibleOrders.map(order => isWaiter
+              : 'grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-4'}>{visibleOrders.map(order => isWaiter
               ? <ShishaWaiterOrderCard key={order.id} order={order} token={session.token} runAction={runAction} busy={busy} />
               : <OrderCard key={order.id} order={order} role={role} staffId={session.id} token={session.token} runAction={runAction} refreshData={loadData} busy={busy} />)}</div> : <Empty text={emptyOrdersMessage} />}
           </section>
@@ -1163,7 +1163,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {(productionHistory.records || []).map(item => (
                 <article key={item.work_id} className="rounded-xl border border-zinc-200 bg-white p-4 shadow-sm">
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
                     <div>
                       <p className="text-xs font-black uppercase tracking-wide text-amber-800">Order #{item.order_id} · Table {item.table_id || '-'}</p>
                       <h3 className="mt-1 font-black">{item.item_name}</h3>
@@ -1482,8 +1482,8 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
   const displayedItems = canClaimStationItem ? openStationItems : (order.items || []);
   const total = money(order.total_amount);
   return (
-    <article className="rounded-xl border border-zinc-200 bg-white p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-widest text-amber-800">{order.reference || `SH-${String(order.id).padStart(4, '0')}`} · Table {order.table_id}</p><h3 className="mt-1 text-xl font-black">{total}</h3></div><span className="rounded-full bg-zinc-100 px-3 py-1 text-[10px] font-black uppercase tracking-wider">{String(order.order_status).replaceAll('_', ' ')}</span></div>
+    <article className="min-w-0 rounded-xl border border-zinc-200 bg-white p-4 sm:p-5">
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="break-words text-xs font-black uppercase tracking-widest text-amber-800">{order.reference || `SH-${String(order.id).padStart(4, '0')}`} · Table {order.table_id}</p><h3 className="mt-1 break-words text-xl font-black">{total}</h3></div><span className="max-w-full rounded-full bg-zinc-100 px-3 py-1 text-[10px] font-black uppercase tracking-wider">{String(order.order_status).replaceAll('_', ' ')}</span></div>
       <div className="my-4 space-y-3 border-y border-zinc-100 py-3">
         {role === 'SHISHA_HOD' && itemsAwaitingNotification.length > 1 && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
@@ -1499,7 +1499,7 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
         const approvedQuantity = Number(item.approved_void_quantity || 0);
         const pendingQuantity = Number(item.pending_void_quantity || 0);
         return <div key={item.id || index} className="border-b border-zinc-100 pb-3 last:border-0 last:pb-0">
-          <div className="flex justify-between gap-3 text-sm"><span>{item.quantity} × {item.name}</span><span className="font-semibold">{money(item.line_total)}</span></div>
+          <div className="flex min-w-0 flex-wrap justify-between gap-1 text-sm"><span className="min-w-0 flex-1 break-words">{item.quantity} × {item.name}</span><span className="shrink-0 font-semibold">{money(item.line_total)}</span></div>
           {item.production_status && <p className="mt-1 text-xs text-zinc-500">
             {item.production_status === 'Completed' ? 'Ready' : item.production_status}
             {item.production_staff_name ? ` · ${item.production_staff_name}` : ' · Unclaimed'}
@@ -1536,7 +1536,7 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
         </div>;
       })}
       </div>
-      <div className="grid gap-1 text-xs text-zinc-500"><span>Waiter: {order.waiter_name}</span>{order.chef_name && <span>Mixer: {order.chef_name}</span>}{order.notes && <span>Note: {order.notes}</span>}<span>Payment: {String(order.payment_status).replaceAll('_', ' ')} · paid {money(order.amount_paid)} · due {money(order.outstanding_amount)}</span></div>
+      <div className="grid min-w-0 gap-1 break-words text-xs text-zinc-500"><span>Waiter: {order.waiter_name}</span>{order.chef_name && <span>Mixer: {order.chef_name}</span>}{order.notes && <span>Note: {order.notes}</span>}<span>Payment: {String(order.payment_status).replaceAll('_', ' ')} · paid {money(order.amount_paid)} · due {money(order.outstanding_amount)}</span></div>
       <div className="mt-4 flex flex-wrap gap-2">
         {role === 'SHISHA_CHEF' && ((order.order_status === 'PENDING' && !order.assigned_chef_id && !hasAnyClaimedWork) || (order.order_status === 'ASSIGNED' && Number(order.assigned_chef_id) === Number(staffId))) && <form onSubmit={claimOrder} className="flex flex-wrap items-center gap-2"><input aria-label={`Mixer PIN to claim order ${order.reference || order.id}`} type="password" inputMode="numeric" pattern="[0-9]{4,8}" minLength={4} maxLength={8} required value={orderClaimPin} onChange={event => setOrderClaimPin(event.target.value.replace(/\D/g, ''))} placeholder="Mixer PIN" disabled={busy} className="w-32 rounded-lg border border-zinc-200 px-3 py-2 text-sm tracking-widest disabled:opacity-50" /><Button type="submit" tone="accent" disabled={busy}>Verify PIN</Button></form>}
         {role === 'SHISHA_CHEF' && ['ASSIGNED', 'PREPARING'].includes(order.order_status) && Number(order.assigned_chef_id) === Number(staffId) && <Button tone="accent" disabled={busy} onClick={() => doPost(`/orders/${order.id}/ready`, {}, result => result.notification_sent ? 'Shisha waiter notified; order marked ready.' : 'Order marked ready, but the waiter push was not delivered. Check that their device notifications are enabled.')}>Notify Shisha waiter</Button>}
@@ -1611,18 +1611,18 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
       : 'Payment request saved, but the Shisha HOD push could not be delivered.');
 
   return (
-    <article className={`mb-4 overflow-hidden rounded-xl border bg-white transition-all duration-300 sm:rounded-2xl ${cardStateClass}`}>
+    <article className={`mb-4 min-w-0 overflow-hidden rounded-xl border bg-white transition-all duration-300 sm:rounded-2xl ${cardStateClass}`}>
       <div className="px-3 pb-2 pt-3 sm:px-4 sm:pb-3 sm:pt-4">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <p className="font-medium text-sm uppercase text-yellow-900 sm:text-base">
+            <p className="break-words text-sm font-medium uppercase text-yellow-900 sm:text-base">
               {order.reference || `SH-${String(order.id).padStart(4, '0')}`} · Table {order.table_id}
             </p>
             <p className="text-[9px] font-bold text-zinc-900 sm:text-[10px]">
               {itemCount} items · {money(order.outstanding_amount)} due
             </p>
           </div>
-          <span className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[7px] font-black uppercase sm:rounded-xl sm:px-2.5 sm:py-1.5 sm:text-[8px] ${statusClass}`}>
+          <span className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[9px] font-black uppercase sm:rounded-xl sm:px-2.5 sm:text-[10px] ${statusClass}`}>
             <span className="hidden h-1 w-1 rounded-full bg-current sm:inline-block" />
             {status}
           </span>
@@ -1632,10 +1632,10 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded(current => !current)}
-          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-50 py-1.5 text-[8px] font-black uppercase tracking-widest text-yellow-900 transition-all sm:rounded-xl sm:py-2 sm:text-[9px]"
+          className="mt-3 flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-50 py-2 text-[10px] font-black uppercase tracking-wide text-yellow-900 transition-all sm:rounded-xl sm:tracking-widest"
         >
-          <ClipboardList size={10} /> {expanded ? 'Hide Items' : 'View Items'}
-          {expanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+          <ClipboardList size={14} /> {expanded ? 'Hide Items' : 'View Items'}
+          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
       </div>
 
@@ -1643,7 +1643,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
         <div className="space-y-2 border-t border-black/5 px-3 pb-3 pt-3 sm:px-4">
           <div className="mb-2 flex items-center gap-2">
             <CircleDollarSign size={10} className="text-yellow-500" />
-            <p className="text-[7px] font-black uppercase tracking-widest text-yellow-700 sm:text-[8px]">
+            <p className="text-[9px] font-black uppercase tracking-wide text-yellow-700 sm:text-[10px] sm:tracking-widest">
               Each unit can be sent to the HOD for payment or requested for void
             </p>
           </div>
@@ -1676,38 +1676,38 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
               <div key={item.unit_key} className="rounded-lg bg-zinc-50 p-2 sm:rounded-xl sm:p-3">
                 <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
                   <div className="min-w-0">
-                    <p className="break-words text-[10px] font-semibold leading-snug text-yellow-900 sm:text-xs">
+                    <p className="break-words text-xs font-semibold leading-snug text-yellow-900 sm:text-sm">
                       {item.name}
                     </p>
-                    <p className="text-[8px] font-bold text-zinc-600 sm:text-[9px]">
+                    <p className="text-[10px] font-bold text-zinc-600 sm:text-xs">
                       Unit {item.unit_index} of {item.order_line_quantity}
                     </p>
                     {item.production_status && (
-                      <p className="mt-0.5 break-words text-[7px] font-bold uppercase tracking-wide text-zinc-500 sm:text-[8px]">
+                      <p className="mt-0.5 break-words text-[9px] font-bold uppercase tracking-wide text-zinc-500 sm:text-[10px]">
                         {item.production_status === 'Completed' ? 'Ready' : item.production_status}
                         {item.production_staff_name ? ` · ${item.production_staff_name}` : ''}
                         {item.claimed_at ? ` · Claimed ${new Date(item.claimed_at).toLocaleString()}` : ''}
                       </p>
                     )}
                     {isServed && (
-                      <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2 py-1 text-[7px] font-black uppercase text-blue-500 sm:text-[8px]">
-                        <Check size={8} /> Served
+                      <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2 py-1 text-[9px] font-black uppercase text-blue-500 sm:text-[10px]">
+                        <Check size={10} /> Served
                       </span>
                     )}
                     {(approvedQuantity > 0 || pendingQuantity > 0) && (
-                      <p className="mt-1 text-[8px] text-zinc-500">
+                      <p className="mt-1 text-[10px] text-zinc-500">
                         {approvedQuantity > 0 ? 'Void approved' : 'Void awaiting HOD approval'}
                       </p>
                     )}
                     {item.has_pending_payment_request && (
-                      <p className="mt-1 text-[8px] font-bold text-yellow-800">Payment request awaiting HOD</p>
+                      <p className="mt-1 text-[10px] font-bold text-yellow-800">Payment request awaiting HOD</p>
                     )}
                     {item.has_credit_request && (
-                      <p className="mt-1 text-[8px] font-bold text-amber-800">Credit outstanding with HOD</p>
+                      <p className="mt-1 text-[10px] font-bold text-amber-800">Credit outstanding with HOD</p>
                     )}
                   </div>
                   <div className="flex shrink-0 flex-col items-end gap-1">
-                    <span className="text-[9px] font-bold text-zinc-700 sm:text-[10px]">
+                    <span className="text-[10px] font-bold text-zinc-700 sm:text-xs">
                       {money(item.unit_price)}
                     </span>
                     <div className="flex items-center gap-1">
@@ -1718,9 +1718,9 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
                           title="Send this unit to the HOD for payment"
                           disabled={busy}
                           onClick={() => requestUnitPayment(item)}
-                          className="rounded-lg bg-yellow-500/15 p-1.5 text-yellow-800 transition hover:bg-yellow-500/25 disabled:opacity-50"
+                          className="grid h-10 w-10 place-items-center rounded-lg bg-yellow-500/15 text-yellow-800 transition hover:bg-yellow-500/25 disabled:opacity-50"
                         >
-                          <CircleDollarSign size={12} />
+                          <CircleDollarSign size={16} />
                         </button>
                       )}
                       {canRequestVoid && (
@@ -1730,9 +1730,9 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
                           aria-expanded={voidingItemId === item.unit_key}
                           title="Request void for this unit"
                           onClick={() => setVoidingItemId(current => current === item.unit_key ? null : item.unit_key)}
-                          className="rounded-lg bg-red-500/10 p-1.5 text-red-500 transition hover:bg-red-500/20"
+                          className="grid h-10 w-10 place-items-center rounded-lg bg-red-500/10 text-red-500 transition hover:bg-red-500/20"
                         >
-                          <AlertTriangle size={11} />
+                          <AlertTriangle size={15} />
                         </button>
                       )}
                     </div>
@@ -1815,7 +1815,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
 
       <div className="border-t border-black/5 px-3 pb-3 pt-2 sm:px-4 sm:pb-4">
         <div className="flex flex-col gap-2">
-          <div className="grid gap-1 text-[9px] text-zinc-500 sm:text-xs">
+          <div className="grid gap-1 break-words text-[10px] text-zinc-500 sm:text-xs">
             <span>Waiter: {order.waiter_name}</span>
             <span>Payment: {String(order.payment_status).replaceAll('_', ' ')} · paid {money(order.amount_paid)} · due {money(order.outstanding_amount)}</span>
           </div>
@@ -1824,18 +1824,18 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
               type="button"
               disabled={busy}
               onClick={() => doPost(`/orders/${order.id}/serve`, {}, 'Order marked served.')}
-              className="w-full rounded-lg bg-emerald-500/10 py-2 text-[8px] font-black uppercase tracking-widest text-emerald-600 transition-all hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:text-[9px]"
+              className="min-h-10 w-full rounded-lg bg-emerald-500/10 py-2 text-[10px] font-black uppercase tracking-wide text-emerald-600 transition-all hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50 sm:rounded-xl sm:tracking-widest"
             >
               Serve order
             </button>
           )}
           {order.has_credit_request && Number(order.outstanding_amount) > 0 && (
-            <p className="text-[9px] font-semibold text-amber-800 sm:text-xs">
+            <p className="text-[10px] font-semibold text-amber-800 sm:text-xs">
               Credit details are with the Shisha HOD for settlement.
             </p>
           )}
           {order.has_pending_payment_request && (
-            <div className="flex w-full items-center justify-center rounded-lg border border-yellow-500/30 bg-yellow-500/20 py-2 text-center text-[8px] font-black uppercase tracking-widest text-yellow-700 sm:rounded-xl sm:text-[9px]">
+            <div className="flex min-h-10 w-full items-center justify-center rounded-lg border border-yellow-500/30 bg-yellow-500/20 px-2 py-2 text-center text-[9px] font-black uppercase tracking-wide text-yellow-700 sm:rounded-xl sm:text-[10px] sm:tracking-widest">
               One or more payment requests are awaiting HOD confirmation
             </div>
           )}
@@ -1849,7 +1849,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
               }, '');
             }}
             disabled={busy}
-            className="w-fit px-2 text-[9px] font-bold text-zinc-500 underline sm:text-xs"
+            className="min-h-10 w-fit px-2 text-[10px] font-bold text-zinc-500 underline sm:text-xs"
           >
             History
           </button>
@@ -1857,7 +1857,7 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
         {history && (
           <div className="mt-3 border-t border-black/5 pt-2">
             {history.map(item => (
-              <p key={item.id} className="py-1 text-[9px] text-zinc-500 sm:text-xs">
+              <p key={item.id} className="break-words py-1 text-[10px] text-zinc-500 sm:text-xs">
                 <strong className="text-zinc-800">{item.to_status.replaceAll('_', ' ')}</strong>
                 {' · '}{item.actor_name} · {new Date(item.created_at).toLocaleString()}
                 {item.notes ? ` · ${item.notes}` : ''}
@@ -1872,16 +1872,16 @@ function ShishaWaiterOrderCard({ order, token, runAction, busy }) {
 
 function VoidRequestsPanel({ requests, token, runAction, busy }) {
   return (
-    <section>
+    <section className="min-w-0">
       <div className="mb-4"><h2 className="text-lg font-black">Void requests</h2><p className="text-sm text-zinc-500">Review waiter requests before any Shisha item is voided or deducted from the order.</p></div>
-      {requests.length ? <div className="grid gap-3 lg:grid-cols-2">{requests.map(item => <article key={item.id} className="rounded-xl border border-zinc-200 bg-white p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-widest text-amber-800">{item.reference} · Table {item.table_id}</p><h3 className="mt-1 text-lg font-black">{item.package_name}</h3></div><span className="rounded-full bg-amber-100 px-3 py-1 text-[10px] font-black uppercase text-amber-900">Pending</span></div>
+      {requests.length ? <div className="grid min-w-0 gap-3 lg:grid-cols-2">{requests.map(item => <article key={item.id} className="min-w-0 rounded-xl border border-zinc-200 bg-white p-4 sm:p-5">
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="break-words text-xs font-black uppercase tracking-widest text-amber-800">{item.reference} · Table {item.table_id}</p><h3 className="mt-1 break-words text-lg font-black">{item.package_name}</h3></div><span className="shrink-0 rounded-full bg-amber-100 px-3 py-1 text-[10px] font-black uppercase text-amber-900">Pending</span></div>
         <p className="mt-2 text-sm text-zinc-600">
           {item.order_item_unit ? `Unit ${item.order_item_unit} · ` : ''}{item.quantity} × {money(item.unit_price)} = <strong>{money(item.amount)}</strong>
         </p>
-        <p className="mt-1 text-xs text-zinc-500">Requested by {item.waiter_name} · Order balance {money(item.outstanding_amount)}</p>
+        <p className="mt-1 break-words text-xs text-zinc-500">Requested by {item.waiter_name} · Order balance {money(item.outstanding_amount)}</p>
         <p className="mt-3 rounded-lg bg-zinc-50 p-3 text-sm">{item.reason}</p>
-        <div className="mt-4 flex gap-2">
+        <div className="mt-4 flex flex-wrap gap-2">
           <Button tone="accent" disabled={busy} onClick={() => runAction(() => request(`/void-requests/${item.id}/approve`, token, { method: 'POST', body: {} }), result => result.notification_sent
             ? 'Void approved; waiter notified. Order balance and reports updated.'
             : result.notification_no_recipients
@@ -2068,22 +2068,22 @@ function PaymentPanel({ requests, queueRequests, orders, token, inputs, setInput
             <div className="min-w-0 flex-1">
               <div className="mb-1 flex flex-wrap items-center gap-2">
                 <span className="text-[10px] font-black uppercase tracking-widest text-yellow-600">Table {item.table_id}</span>
-                <span className={`rounded-lg border px-2 py-0.5 text-[8px] font-black uppercase ${pending ? 'border-amber-200 bg-amber-100 text-amber-800' : isCredit ? 'border-purple-200 bg-purple-100 text-purple-700' : 'border-emerald-200 bg-emerald-100 text-emerald-700'}`}>{item.status}</span>
+                <span className={`rounded-lg border px-2 py-1 text-[9px] font-black uppercase ${pending ? 'border-amber-200 bg-amber-100 text-amber-800' : isCredit ? 'border-purple-200 bg-purple-100 text-purple-700' : 'border-emerald-200 bg-emerald-100 text-emerald-700'}`}>{item.status}</span>
               </div>
-              <h3 className="truncate text-base font-black uppercase tracking-tighter text-black sm:text-lg">{item.reference}{item.item_name ? ` · ${item.item_name}` : ''}</h3>
-              <p className="mt-1 truncate text-[10px] font-bold uppercase text-zinc-500">{item.waiter_name}{item.created_at ? ` · ${new Date(item.created_at).toLocaleString()}` : ''}</p>
+              <h3 className="break-words text-base font-black uppercase tracking-tighter text-black sm:text-lg">{item.reference}{item.item_name ? ` · ${item.item_name}` : ''}</h3>
+              <p className="mt-1 break-words text-[10px] font-bold uppercase text-zinc-500">{item.waiter_name}{item.created_at ? ` · ${new Date(item.created_at).toLocaleString()}` : ''}</p>
             </div>
             <div className="shrink-0 text-right">
               <p className={`mb-1 text-[10px] font-black uppercase tracking-widest ${isCredit ? 'text-purple-600' : 'text-zinc-500'}`}>
                 {pending && item.payment_method === 'PENDING' ? 'HOD selection' : item.payment_method.replaceAll('_', ' ')}
               </p>
-              <p className="whitespace-nowrap text-base font-black italic tracking-tighter text-black sm:text-xl">{money(item.amount)}</p>
+              <p className="break-words text-base font-black italic tracking-tighter text-black sm:whitespace-nowrap sm:text-xl">{money(item.amount)}</p>
             </div>
           </div>
           {item.order_item_unit && <p className="mb-2 text-sm font-semibold text-yellow-900">Item unit {item.order_item_unit}</p>}
           {isCredit && <p className="mb-2 text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}
           {isCredit && item.expected_payment_date && <p className="mb-2 text-xs text-zinc-500">Expected payment: {item.expected_payment_date}</p>}
-          <p className="mb-4 text-xs text-zinc-500">Order paid {money(item.amount_paid)} · Order balance {money(item.outstanding_amount)} · Request balance {money(due)}</p>
+          <p className="mb-4 break-words text-xs text-zinc-500">Order paid {money(item.amount_paid)} · Order balance {money(item.outstanding_amount)} · Request balance {money(due)}</p>
           {(pending || (isCredit && Number(item.outstanding_amount) > 0)) && <div className="space-y-3">
             <div className="space-y-3 rounded-2xl border border-black/10 bg-zinc-50 p-3 sm:p-4">
               {lines.map((line, index) => {
@@ -2175,27 +2175,27 @@ function CreditLedgerPanel({ requests, onSelect }) {
                   <div className="min-w-0">
                     <div className="mb-1 flex flex-wrap items-center gap-2">
                       <span className="text-[10px] font-black uppercase tracking-widest text-purple-700">Table {item.table_id}</span>
-                      <span className="rounded-lg border border-purple-200 bg-white px-2 py-0.5 text-[8px] font-black uppercase text-purple-700">
+                      <span className="rounded-lg border border-purple-200 bg-white px-2 py-1 text-[9px] font-black uppercase text-purple-700">
                         Outstanding credit
                       </span>
                     </div>
-                    <h3 className="truncate text-base font-black uppercase tracking-tighter text-black sm:text-lg">
+                    <h3 className="break-words text-base font-black uppercase tracking-tighter text-black sm:text-lg">
                       {item.reference}{item.item_name ? ` · ${item.item_name}` : ' · Table credit'}
                     </h3>
-                    <p className="mt-1 truncate text-[10px] font-bold uppercase text-zinc-500">
+                    <p className="mt-1 break-words text-[10px] font-bold uppercase text-zinc-500">
                       {item.waiter_name}{item.created_at ? ` · ${new Date(item.created_at).toLocaleString()}` : ''}
                     </p>
                   </div>
                   <div className="text-right">
                     <p className="text-[10px] font-black uppercase tracking-widest text-purple-700">Balance due</p>
-                    <p className="whitespace-nowrap text-xl font-black italic tracking-tighter text-black">{money(balance)}</p>
+                    <p className="break-words text-lg font-black italic tracking-tighter text-black sm:whitespace-nowrap sm:text-xl">{money(balance)}</p>
                   </div>
                 </div>
                 <div className="mb-4 grid gap-2 rounded-2xl border border-purple-100 bg-white/80 p-3 text-xs sm:grid-cols-2">
                   <p><span className="font-bold text-zinc-500">Credit amount:</span> {money(creditAmount)}</p>
                   <p><span className="font-bold text-zinc-500">Repaid:</span> {money(Math.max(0, creditAmount - balance))}</p>
-                  <p><span className="font-bold text-zinc-500">Client:</span> {item.client_name || 'Not recorded'}</p>
-                  <p><span className="font-bold text-zinc-500">Phone:</span> {item.client_phone || 'Not recorded'}</p>
+                  <p className="break-words"><span className="font-bold text-zinc-500">Client:</span> {item.client_name || 'Not recorded'}</p>
+                  <p className="break-words"><span className="font-bold text-zinc-500">Phone:</span> {item.client_phone || 'Not recorded'}</p>
                   {item.expected_payment_date && (
                     <p className="sm:col-span-2"><span className="font-bold text-zinc-500">Expected payment:</span> {item.expected_payment_date}</p>
                   )}
@@ -2235,17 +2235,17 @@ function PendingPaymentQueueCard({ item, isCredit, pending, onConfirm }) {
     : Math.min(Number(item.outstanding_amount ?? item.amount), Number(item.amount));
 
   return (
-    <article className={`rounded-[2.5rem] border p-4 transition-all sm:p-6 ${isCredit ? 'border-purple-200 bg-purple-50 hover:border-purple-400' : 'border-black/10 bg-white shadow-sm hover:border-yellow-500/50'}`}>
+    <article className={`min-w-0 rounded-[2.5rem] border p-4 transition-all sm:p-6 ${isCredit ? 'border-purple-200 bg-purple-50 hover:border-purple-400' : 'border-black/10 bg-white shadow-sm hover:border-yellow-500/50'}`}>
       <div className="mb-4 flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="mb-1 flex flex-wrap items-center gap-2">
             <span className="text-[10px] font-black uppercase tracking-widest text-yellow-600">Table {item.table_id}</span>
-            <span className={`rounded-lg border px-2 py-0.5 text-[8px] font-black uppercase ${pending ? 'border-amber-200 bg-amber-100 text-amber-800' : 'border-purple-200 bg-purple-100 text-purple-700'}`}>{item.status}</span>
+            <span className={`rounded-lg border px-2 py-1 text-[9px] font-black uppercase ${pending ? 'border-amber-200 bg-amber-100 text-amber-800' : 'border-purple-200 bg-purple-100 text-purple-700'}`}>{item.status}</span>
           </div>
-          <h3 className="truncate text-base font-black uppercase tracking-tighter text-black sm:text-lg">
+          <h3 className="break-words text-base font-black uppercase tracking-tighter text-black sm:text-lg">
             {item.reference}{item.item_name ? ` · ${item.item_name}` : ''}
           </h3>
-          <p className="mt-1 truncate text-[10px] font-bold uppercase text-zinc-500">
+          <p className="mt-1 break-words text-[10px] font-bold uppercase text-zinc-500">
             {item.waiter_name}{item.created_at ? ` · ${new Date(item.created_at).toLocaleString()}` : ''}
           </p>
         </div>
@@ -2253,12 +2253,12 @@ function PendingPaymentQueueCard({ item, isCredit, pending, onConfirm }) {
           <p className={`mb-1 text-[10px] font-black uppercase tracking-widest ${isCredit ? 'text-purple-600' : 'text-zinc-500'}`}>
             {pending && item.payment_method === 'PENDING' ? 'HOD selection' : item.payment_method.replaceAll('_', ' ')}
           </p>
-          <p className="whitespace-nowrap text-base font-black italic tracking-tighter text-black sm:text-xl">{money(item.amount)}</p>
+          <p className="break-words text-base font-black italic tracking-tighter text-black sm:whitespace-nowrap sm:text-xl">{money(item.amount)}</p>
         </div>
       </div>
       {item.order_item_unit && <p className="mb-2 text-sm font-semibold text-yellow-900">Item unit {item.order_item_unit}</p>}
-      {isCredit && <p className="mb-2 text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}
-      <p className="mb-4 text-xs text-zinc-500">Order paid {money(item.amount_paid)} · Order balance {money(item.outstanding_amount)} · Request balance {money(requestBalance)}</p>
+      {isCredit && <p className="mb-2 break-words text-sm font-semibold text-zinc-700">Client: {item.client_name || 'Not recorded'}{item.client_phone ? ` · ${item.client_phone}` : ''}</p>}
+      <p className="mb-4 break-words text-xs text-zinc-500">Order paid {money(item.amount_paid)} · Order balance {money(item.outstanding_amount)} · Request balance {money(requestBalance)}</p>
       <button
         type="button"
         onClick={onConfirm}
@@ -2514,7 +2514,7 @@ function ShishaTableCard({ table }) {
           <Crown size={16} className="shrink-0 text-yellow-500" />
           <h2 className="truncate text-base font-black uppercase text-yellow-500">{table.name}</h2>
         </div>
-        <span className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[8px] font-black uppercase ${shishaTableStatusClass(status)}`}>
+        <span className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[9px] font-black uppercase ${shishaTableStatusClass(status)}`}>
           {statusIcon}{status}
         </span>
       </div>
@@ -2551,7 +2551,7 @@ function ShishaTableCard({ table }) {
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/70 pb-2">
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] font-black uppercase text-gray-700">Order #{order.id}</span>
-                  <span className={`rounded-full px-2 py-0.5 text-[8px] font-black uppercase ${shishaTableStatusClass(orderStatus)}`}>
+                  <span className={`rounded-full px-2 py-1 text-[9px] font-black uppercase ${shishaTableStatusClass(orderStatus)}`}>
                     {orderStatus}
                   </span>
                 </div>
@@ -2574,7 +2574,7 @@ function ShishaTableCard({ table }) {
                           <p className={`truncate text-xs font-bold ${itemStatus === 'Voided' ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
                             {item.name || 'Item'} <span className="font-medium text-gray-500">× {item.quantity || 1}</span>
                           </p>
-                          <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[8px] font-black uppercase ${shishaTableStatusClass(itemStatus)}`}>
+                          <span className={`mt-1 inline-block rounded-full px-2 py-1 text-[9px] font-black uppercase ${shishaTableStatusClass(itemStatus)}`}>
                             {itemStatus}
                           </span>
                         </div>
@@ -2642,11 +2642,11 @@ function ShishaHodOrderCard({ order, category }) {
       : 'border-amber-200 bg-amber-100 text-amber-800';
 
   return (
-    <article className={`rounded-[2.5rem] border p-4 shadow-sm sm:p-6 ${category === 'credit' ? 'border-purple-200 bg-purple-50' : 'border-black/10 bg-white'}`}>
+    <article className={`min-w-0 rounded-[2.5rem] border p-4 shadow-sm sm:p-6 ${category === 'credit' ? 'border-purple-200 bg-purple-50' : 'border-black/10 bg-white'}`}>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[10px] font-black uppercase tracking-widest text-yellow-600">Table {order.table_id || '—'}</p>
-          <h3 className="mt-1 truncate text-base font-black uppercase tracking-tighter text-black sm:text-lg">
+          <h3 className="mt-1 break-words text-base font-black uppercase tracking-tighter text-black sm:text-lg">
             {order.reference || `SH-${String(order.id).padStart(4, '0')}`}
           </h3>
           <p className="mt-1 text-[10px] font-bold uppercase text-zinc-500">
@@ -2655,16 +2655,16 @@ function ShishaHodOrderCard({ order, category }) {
           </p>
         </div>
         <div className="shrink-0 text-right">
-          <span className={`inline-flex rounded-lg border px-2 py-1 text-[8px] font-black uppercase ${statusClass}`}>{status}</span>
-          <p className="mt-2 whitespace-nowrap text-base font-black italic tracking-tighter text-black sm:text-xl">{money(order.total_amount)}</p>
+          <span className={`inline-flex rounded-lg border px-2 py-1 text-[9px] font-black uppercase ${statusClass}`}>{status}</span>
+          <p className="mt-2 break-words text-base font-black italic tracking-tighter text-black sm:whitespace-nowrap sm:text-xl">{money(order.total_amount)}</p>
         </div>
       </div>
       {Array.isArray(order.items) && order.items.length > 0 && (
         <div className="mb-4 space-y-2 border-y border-zinc-100 py-3">
           {order.items.map((item, index) => (
-            <div key={item.id || index} className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm">
-              <span>{item.quantity} × {item.name}</span>
-              <span className="font-semibold">{money(item.line_total)}</span>
+            <div key={item.id || index} className="flex min-w-0 flex-wrap justify-between gap-x-4 gap-y-1 text-sm">
+              <span className="min-w-0 flex-1 break-words">{item.quantity} × {item.name}</span>
+              <span className="shrink-0 font-semibold">{money(item.line_total)}</span>
             </div>
           ))}
         </div>
