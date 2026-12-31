@@ -284,6 +284,16 @@ export default function ShishaDepartment({ requiredRole = null }) {
         : canReport
           ? [['production', 'Production history', ClipboardList], ['reports', 'Reports', CircleDollarSign], ...(isDirector ? [['setup', 'HOD access', Users]] : [])]
           : [];
+  const navBadgeCounts = {
+    station: orderGroups.incoming.length + orderGroups.fullyPaid.length,
+    voids: voidRequests.length,
+    payments: paymentRequests.filter(item => String(item.status || '').toUpperCase() === 'PENDING').length,
+  };
+  const navBadgeLabel = (key, label) => {
+    const count = navBadgeCounts[key] || 0;
+    if (!count) return label;
+    return `${label}, ${count} ${key === 'station' ? 'open orders' : 'pending'}`;
+  };
 
   const pathTab = getShishaTabFromPath(location.pathname, role);
   const legacyTab = new URLSearchParams(location.search).get('tab');
@@ -826,14 +836,14 @@ export default function ShishaDepartment({ requiredRole = null }) {
                   to={getShishaTabUrl(role, key)}
                   end
                   onClick={() => setIsMobileNavOpen(false)}
-                  aria-label={key === 'voids' && voidRequests.length ? `${label}, ${voidRequests.length} pending` : label}
+                  aria-label={navBadgeLabel(key, label)}
                   className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold transition-all ${tab === key ? 'bg-amber-400 text-zinc-950 shadow-sm shadow-amber-500/20' : 'text-zinc-600 hover:bg-zinc-100'}`}
                 >
                   <Icon size={18} className={tab === key ? 'text-zinc-950' : 'text-amber-600'} />
                   <span className="truncate">{label}</span>
-                  {key === 'voids' && voidRequests.length > 0 && (
-                    <span className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[8px] font-black ${tab === key ? 'bg-zinc-950 text-amber-400' : 'bg-red-600 text-white'}`}>
-                      {voidRequests.length > 99 ? '99+' : voidRequests.length}
+                  {navBadgeCounts[key] > 0 && (
+                    <span className="ml-auto shrink-0 rounded-full bg-yellow-300 px-1.5 py-0.5 text-[8px] font-black text-zinc-950">
+                      {navBadgeCounts[key] > 99 ? '99+' : navBadgeCounts[key]}
                     </span>
                   )}
                 </NavLink>
@@ -875,9 +885,22 @@ export default function ShishaDepartment({ requiredRole = null }) {
               : 'flex gap-1 overflow-x-auto border-b border-zinc-200'}`}
             aria-label="Shisha workspace"
           >
-            {navItems.map(([key, label, Icon]) => <NavLink key={key} to={getShishaTabUrl(role, key)} end onClick={() => setIsMobileNavOpen(false)} aria-label={key === 'voids' && voidRequests.length ? `${label}, ${voidRequests.length} pending` : label} className={`flex items-center gap-2 text-sm font-bold transition ${isSidebarNav
-              ? `w-full rounded-lg border-l-4 px-3 py-3 text-left ${tab === key ? 'border-amber-600 bg-amber-50 text-zinc-950' : 'border-transparent text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'}`
-              : `shrink-0 border-b-2 px-4 py-3 ${tab === key ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}`}><Icon size={16} />{label}{key === 'voids' && voidRequests.length > 0 && <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-black leading-none text-white">{voidRequests.length > 99 ? '99+' : voidRequests.length}</span>}</NavLink>)}
+            {navItems.map(([key, label, Icon]) => (
+              <NavLink
+                key={key}
+                to={getShishaTabUrl(role, key)}
+                end
+                onClick={() => setIsMobileNavOpen(false)}
+                aria-label={navBadgeLabel(key, label)}
+                className={`flex items-center gap-2 text-sm font-bold transition ${isSidebarNav
+                  ? `w-full rounded-lg border-l-4 px-3 py-3 text-left ${tab === key ? 'border-amber-600 bg-amber-50 text-zinc-950' : 'border-transparent text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'}`
+                  : `shrink-0 border-b-2 px-4 py-3 ${tab === key ? 'border-amber-600 text-zinc-950' : 'border-transparent text-zinc-500 hover:text-zinc-900'}`}
+                `}
+              >
+                <Icon size={16} />{label}
+                {navBadgeCounts[key] > 0 && <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-yellow-300 px-1.5 py-0.5 text-[10px] font-black leading-none text-zinc-950">{navBadgeCounts[key] > 99 ? '99+' : navBadgeCounts[key]}</span>}
+              </NavLink>
+            ))}
           </nav>
 
           <div className="min-w-0">
