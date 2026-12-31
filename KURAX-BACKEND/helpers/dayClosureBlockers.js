@@ -63,6 +63,7 @@ export function stationTicketOrderIsActiveSql(orderAlias) {
   return `(
     COALESCE(jsonb_array_length(${orderAlias}.original_order_ids), 0) = 0
     AND LOWER(COALESCE(${orderAlias}.status, '')) NOT IN ('cancelled', 'voided', 'closed', 'served')
+    AND NOT ${orderHasNonblockingBalanceSql(orderAlias)}
   )`;
 }
 

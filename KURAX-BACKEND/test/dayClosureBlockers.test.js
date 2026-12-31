@@ -19,11 +19,13 @@ test('day-close balance exception recognizes outstanding credit and partial-paym
   assert.match(sql, /REJECTED/);
 });
 
-test('day-close station ticket blocker ignores payment mirrors and terminal orders', () => {
+test('day-close station ticket blocker ignores payment mirrors, terminal orders, and outstanding credits', () => {
   const sql = stationTicketOrderIsActiveSql('o');
 
   assert.match(sql, /jsonb_array_length\(o\.original_order_ids\)/);
   assert.match(sql, /cancelled', 'voided', 'closed', 'served/);
+  assert.match(sql, /public\.credits/);
+  assert.match(sql, /is_partially_paid/);
 });
 
 test('day-close Shisha blocker counts active non-credit tables but skips closed and outstanding-credit tables', () => {
