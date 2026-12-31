@@ -4,6 +4,7 @@ import API_URL from "../../../config/api";
 import ReconciliationOverview from "./ReconciliationOverview";
 import PaymentReconciliationSection from "./PaymentReconciliationSection";
 import { kampalaDate } from "../utils/helpers";
+import { getExpectedClosingBalances } from "../utils/reconciliationBalances";
 
 export default function ReconciliationViewer({ userName = "Staff", dark = false, onlyReconciliation = false }) {
   const { todaySummary, dayClosed, refreshData, businessDate } = useData() || {};
@@ -114,14 +115,21 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   const physMomoAirtel = Number(physical?.airtel) || 0;
   const physCard = Number(physical?.card) || 0;
   const pettyExpenses = Number(pettyCash?.total_out) || 0;
-  const systemCash = Number(
-    summary?.cash_on_counter
-      ?? summary?.cash_closing_balance
-      ?? pettyCash?.cash_on_counter
-      ?? pettyCash?.cash_closing_balance
-      ?? (sys.cash - pettyExpenses)
-  );
-  const varCash = physCash - systemCash;
+  const expectedClosingBalances = getExpectedClosingBalances({
+    ...src,
+    cash_on_counter: src.cash_on_counter ?? pettyCash?.cash_on_counter,
+    cash_closing_balance: src.cash_closing_balance ?? pettyCash?.cash_closing_balance,
+  }, {
+    cash: sys.cash - pettyExpenses,
+    card: sys.card,
+    mtn: sys.mtn,
+    airtel: sys.airtel,
+  });
+  const reconciliationSys = {
+    ...sys,
+    ...expectedClosingBalances,
+  };
+  const varCash = physCash - expectedClosingBalances.cash;
   const paymentTransfers = Array.isArray(summary?.payment_channel_transfers)
     ? summary.payment_channel_transfers
     : [];
@@ -130,16 +138,16 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   if (onlyReconciliation) {
     return (
       <PaymentReconciliationSection
-        sys={{ ...sys, cash: systemCash }}
+        sys={reconciliationSys}
         paymentTransfers={paymentTransfers}
         physCash={physCash}
         physMomoMTN={physMomoMTN}
         physMomoAirtel={physMomoAirtel}
         physCard={physCard}
         varCash={varCash}
-        varMTN={physMomoMTN - sys.mtn}
-        varAirtel={physMomoAirtel - sys.airtel}
-        varCard={physCard - sys.card}
+        varMTN={physMomoMTN - reconciliationSys.mtn}
+        varAirtel={physMomoAirtel - reconciliationSys.airtel}
+        varCard={physCard - reconciliationSys.card}
         summaryAvailable={hasSummary}
         physicalAvailable={physicalAvailable}
         credits={credits}
@@ -151,7 +159,7 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
   return (
     <ReconciliationOverview
       dayClosed={dayClosed}
-      sys={{ ...sys, cash: systemCash }}
+      sys={reconciliationSys}
       paymentTransfers={paymentTransfers}
       physCash={physCash}
       physMomoMTN={physMomoMTN}
@@ -159,10 +167,10 @@ export default function ReconciliationViewer({ userName = "Staff", dark = false,
       physCard={physCard}
       pettyCashToday={pettyCash}
       varCash={varCash}
-      varMTN={physMomoMTN - sys.mtn}
-      varAirtel={physMomoAirtel - sys.airtel}
-      varCard={physCard - sys.card}
-      varTotal={varCash + (physMomoMTN - sys.mtn) + (physMomoAirtel - sys.airtel) + (physCard - sys.card)}
+      varMTN={physMomoMTN - reconciliationSys.mtn}
+      varAirtel={physMomoAirtel - reconciliationSys.airtel}
+      varCard={physCard - reconciliationSys.card}
+      varTotal={varCash + (physMomoMTN - reconciliationSys.mtn) + (physMomoAirtel - reconciliationSys.airtel) + (physCard - reconciliationSys.card)}
       hasPhysicalCount={physicalAvailable}
       creditsLedger={credits}
       creditsLoading={loading}

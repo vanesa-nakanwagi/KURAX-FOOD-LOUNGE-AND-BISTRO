@@ -14,6 +14,7 @@ import SideBar from "./SideBar";
 import MonthlyCosts from "./MonthlyCosts";
 import API_URL from "../../config/api";
 import ReportsPanel from "./ReportsPanel";
+import { getExpectedClosingBalances } from "./utils/reconciliationBalances";
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 
@@ -1046,17 +1047,21 @@ export default function AccountantDashboard() {
     : creditsLedger;
 
   const pettyExpenses    = Number(pettyCashToday.total_out) || 0;
-  const systemCash       = Number(
-    src.cash_on_counter
-      ?? src.cash_closing_balance
-      ?? pettyCashToday.cash_on_counter
-      ?? pettyCashToday.cash_closing_balance
-      ?? (sys.cash - pettyExpenses)
-  );
+  const expectedClosingBalances = getExpectedClosingBalances({
+    ...src,
+    cash_on_counter: src.cash_on_counter ?? pettyCashToday.cash_on_counter,
+    cash_closing_balance: src.cash_closing_balance ?? pettyCashToday.cash_closing_balance,
+  }, {
+    cash: sys.cash - pettyExpenses,
+    card: sys.card,
+    mtn: sys.mtn,
+    airtel: sys.airtel,
+  });
+  const systemCash = expectedClosingBalances.cash;
   const varCash          = physCash - systemCash;
-  const varMTN           = physMomoMTN    - sys.mtn;
-  const varAirtel        = physMomoAirtel - sys.airtel;
-  const varCard          = physCard       - sys.card;
+  const varMTN           = physMomoMTN    - expectedClosingBalances.mtn;
+  const varAirtel        = physMomoAirtel - expectedClosingBalances.airtel;
+  const varCard          = physCard       - expectedClosingBalances.card;
   const varTotal         = varCash + varMTN + varAirtel + varCard;
 
   const loggedInUser = JSON.parse(localStorage.getItem("kurax_user") || "{}");
@@ -1440,9 +1445,9 @@ export default function AccountantDashboard() {
                           physical={physCash}
                           variance={varCash}
                         />
-                        <VarianceRow label="System MTN"    system={sys.mtn}    physical={physMomoMTN}    variance={varMTN} />
-                        <VarianceRow label="System Airtel" system={sys.airtel} physical={physMomoAirtel} variance={varAirtel} />
-                        <VarianceRow label="System Card"   system={sys.card}   physical={physCard}       variance={varCard} />
+                        <VarianceRow label="System MTN"    system={expectedClosingBalances.mtn}    physical={physMomoMTN}    variance={varMTN} />
+                        <VarianceRow label="System Airtel" system={expectedClosingBalances.airtel} physical={physMomoAirtel} variance={varAirtel} />
+                        <VarianceRow label="System Card"   system={expectedClosingBalances.card}   physical={physCard}       variance={varCard} />
                       </div>
 
                       <div className={`mt-4 p-6 rounded-2xl border transition-all duration-300

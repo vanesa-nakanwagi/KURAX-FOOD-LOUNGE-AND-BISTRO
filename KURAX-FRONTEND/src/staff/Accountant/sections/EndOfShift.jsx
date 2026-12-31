@@ -41,7 +41,7 @@ export default function EndOfShift({
           Day Finalization
         </h2>
         <p className="text-zinc-600 text-[13px] font-medium mt-2 tracking-widest italic opacity-80">
-          Reconcile system data with physical collections
+          Compare system closing balances with physical counts
         </p>
       </div>
 
@@ -83,7 +83,7 @@ export default function EndOfShift({
         <div className="space-y-6 mb-8">
           {/* System Gross */}
           <div className="flex justify-between items-center border-b border-gray-100 pb-5">
-            <span className="text-gray-500 text-[11px] font-black uppercase tracking-wider">System Gross</span>
+            <span className="text-gray-500 text-[11px] font-black uppercase tracking-wider">Today's Receipts</span>
             <span className={`text-2xl font-black ${textClass}`}>
               {dayClosed ? "UGX 0" : `UGX ${fmt(sys.gross)}`}
             </span>

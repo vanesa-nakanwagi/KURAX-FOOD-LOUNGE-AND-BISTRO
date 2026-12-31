@@ -25,6 +25,7 @@ import ReopenDayModal from "./modals/ReopenDayModal";
 import StartNewDayModal from "./modals/StartNewDayModal";
 
 import { kampalaDate, fmt, toLocalDateStr, formatCurrencyCompact, getCreditStatus, forceHardRefresh } from "./utils/helpers";
+import { getExpectedClosingBalances } from "./utils/reconciliationBalances";
 import { getAccountantSectionUrl, resolveAccountantLocation } from "./accountantNavigation";
 
 function getBusinessSettingsKey() {
@@ -679,12 +680,15 @@ export default function AccountantLayout() {
 
   const totalMobileMoney = sys.mtn + sys.airtel;
   const pettyExpenses = Number(pettyCashToday.total_out) || 0;
+  const expectedClosingBalances = getExpectedClosingBalances(src, {
+    cash: sys.cash - pettyExpenses,
+    card: sys.card,
+    mtn: sys.mtn,
+    airtel: sys.airtel,
+  });
   const counterSys = {
     ...sys,
-    cash: Number(src.cash_on_counter ?? src.cash_closing_balance ?? (sys.cash - pettyExpenses)),
-    card: Number(src.card_reconciliation_expected ?? sys.card) || 0,
-    mtn: Number(src.mtn_reconciliation_expected ?? sys.mtn) || 0,
-    airtel: Number(src.airtel_reconciliation_expected ?? sys.airtel) || 0,
+    ...expectedClosingBalances,
   };
 
   const varCash = physCash - counterSys.cash;
