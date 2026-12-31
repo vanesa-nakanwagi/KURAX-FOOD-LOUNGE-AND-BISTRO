@@ -60,9 +60,16 @@ function reportSections(report) {
       rows: (report?.by_waiter || []).map(row => [row.waiter_name, row.total_orders, currency(row.total_sales), currency(row.voided_total), currency(row.gross_sales), currency(row.amount_collected), currency(row.outstanding)]),
     },
     {
-      title: 'Sales by Shisha mixer',
-      columns: ['Mixer', 'Orders', 'Net sales', 'Voided', 'Gross sales'],
-      rows: (report?.by_mixer || []).map(row => [row.mixer_name, row.total_orders, currency(row.total_sales), currency(row.voided_total), currency(row.gross_sales)]),
+      title: 'Sales by Shisha mixer and HOD',
+      columns: ['Staff', 'Role', 'Orders', 'Net sales', 'Voided', 'Gross sales'],
+      rows: (report?.by_mixer || []).map(row => [
+        row.mixer_name,
+        row.handler_role === 'SHISHA_HOD' ? 'HOD' : 'Mixer',
+        row.total_orders,
+        currency(row.total_sales),
+        currency(row.voided_total),
+        currency(row.gross_sales),
+      ]),
     },
     {
       title: 'Approved voids by item',
@@ -297,7 +304,7 @@ export default function ShishaSalesReports({ dark = false }) {
         </div>
         <div className="grid gap-5 xl:grid-cols-2">
           <DataTable title="Sales by waiter" columns={sections[1].columns} rows={sections[1].rows} dark={dark} />
-          <DataTable title="Sales by mixer" columns={sections[2].columns} rows={sections[2].rows} dark={dark} />
+          <DataTable title="Sales by mixer and HOD" columns={sections[2].columns} rows={sections[2].rows} dark={dark} />
           <DataTable title="Collected by payment method" columns={sections[4].columns} rows={sections[4].rows} dark={dark} />
           <DataTable title="Credit payments received" columns={sections[5].columns} rows={sections[5].rows} dark={dark} />
           <DataTable title="Payment status" columns={['Metric', 'Value']} rows={[

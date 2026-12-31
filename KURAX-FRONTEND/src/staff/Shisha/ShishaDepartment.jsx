@@ -670,9 +670,16 @@ export default function ShishaDepartment({ requiredRole = null }) {
           rows: (report.by_waiter || []).map(row => [row.waiter_name, row.total_orders, money(row.total_sales), money(row.voided_total), money(row.gross_sales), money(row.amount_collected), money(row.outstanding)]),
         },
         {
-          title: 'Sales by Shisha mixer',
-          columns: ['Mixer', 'Orders', 'Net sales', 'Voided', 'Gross sales'],
-          rows: (report.by_mixer || []).map(row => [row.mixer_name, row.total_orders, money(row.total_sales), money(row.voided_total), money(row.gross_sales)]),
+          title: 'Sales by Shisha mixer and HOD',
+          columns: ['Staff', 'Role', 'Orders', 'Net sales', 'Voided', 'Gross sales'],
+          rows: (report.by_mixer || []).map(row => [
+            row.mixer_name,
+            row.handler_role === 'SHISHA_HOD' ? 'HOD' : 'Mixer',
+            row.total_orders,
+            money(row.total_sales),
+            money(row.voided_total),
+            money(row.gross_sales),
+          ]),
         },
         {
           title: 'Approved voids by item',

@@ -36,6 +36,15 @@ async function requestWithRoutes(path, calls) {
     if (sql.includes('AS total_orders') && sql.includes('FROM public.orders o')) {
       return { rows: [{ total_orders: 0 }] };
     }
+    if (sql.includes('LEFT JOIN public.shisha_production_work work')) {
+      return { rows: [
+        { mixer_id: 50, mixer_name: 'Shisha HOD', handler_role: 'SHISHA_HOD', total_orders: 1, total_sales: 40000, voided_total: 0 },
+        { mixer_id: 51, mixer_name: 'Shisha Mixer', handler_role: 'SHISHA_CHEF', total_orders: 1, total_sales: 60000, voided_total: 5000 },
+      ] };
+    }
+    if (sql.includes('AS voided_quantity')) {
+      return { rows: [{ voided_total: 5000, voided_quantity: 1 }] };
+    }
     if (sql.includes('FROM public.shisha_orders') && sql.includes('AS total_orders')) {
       return { rows: [{ total_orders: 0, total_sales: 0, amount_collected: 0, outstanding_balance: 0 }] };
     }
@@ -109,6 +118,25 @@ test('Shisha production history filters by its order business date', async () =>
   );
   assert.equal(response.status, 200);
   assert.ok(calls.some(sql => sql.includes('order_row.business_date')));
+});
+
+test('Shisha sales report includes item claims by HODs and mixers', async () => {
+  const calls = [];
+  const response = await requestWithRoutes(
+    '/api/shisha/reports?from=2026-12-21&to=2026-12-21',
+    calls,
+  );
+  const result = await response.json();
+  const handlerQuery = calls.find(sql => sql.includes('LEFT JOIN public.shisha_production_work work'));
+
+  assert.equal(response.status, 200);
+  assert.ok(handlerQuery);
+  assert.match(handlerQuery, /COALESCE\(work\.staff_id, o\.assigned_chef_id\)/);
+  assert.match(handlerQuery, /c\.role AS handler_role/);
+  assert.deepEqual(
+    result.by_mixer.map(row => [row.mixer_name, row.handler_role]).sort((a, b) => a[0].localeCompare(b[0])),
+    [['Shisha HOD', 'SHISHA_HOD'], ['Shisha Mixer', 'SHISHA_CHEF']]
+  );
 });
 
 test('consolidated department Shisha metrics filter by business date', async () => {

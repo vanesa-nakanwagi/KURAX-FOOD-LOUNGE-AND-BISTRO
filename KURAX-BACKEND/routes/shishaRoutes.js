@@ -2514,14 +2514,20 @@ router.get('/reports', async (req, res) => {
          GROUP BY payment_method ORDER BY amount DESC`, [from, to]
       ),
       pool.query(
-        `SELECT c.id AS mixer_id, c.name AS mixer_name, COUNT(o.id)::int AS total_orders,
-          COALESCE(SUM(o.total_amount),0) AS total_sales,
+        `SELECT c.id AS mixer_id, c.name AS mixer_name, c.role AS handler_role,
+          COUNT(DISTINCT o.id)::int AS total_orders,
+          COALESCE(SUM(GREATEST(0, i.line_total - COALESCE((SELECT SUM(v.amount)
+            FROM public.shisha_void_requests v
+            WHERE v.order_item_id=i.id AND v.status='APPROVED'),0))),0) AS total_sales,
           COALESCE(SUM((SELECT SUM(v.amount) FROM public.shisha_void_requests v
-            WHERE v.order_id=o.id AND v.status='APPROVED')),0) AS voided_total
+            WHERE v.order_item_id=i.id AND v.status='APPROVED')),0) AS voided_total
          FROM public.shisha_orders o
-         JOIN public.shisha_staff c ON c.id=o.assigned_chef_id
+         JOIN public.shisha_order_items i ON i.order_id=o.id
+         LEFT JOIN public.shisha_production_work work ON work.order_item_id=i.id
+         JOIN public.shisha_staff c ON c.id=COALESCE(work.staff_id, o.assigned_chef_id)
          WHERE o.business_date BETWEEN $1::date AND $2::date
-         GROUP BY c.id, c.name ORDER BY total_sales DESC`, [from, to]
+           AND COALESCE(work.staff_id, o.assigned_chef_id) IS NOT NULL
+         GROUP BY c.id, c.name, c.role ORDER BY total_sales DESC`, [from, to]
       ),
       pool.query(
         `SELECT COALESCE(SUM(v.amount),0) AS voided_total,
