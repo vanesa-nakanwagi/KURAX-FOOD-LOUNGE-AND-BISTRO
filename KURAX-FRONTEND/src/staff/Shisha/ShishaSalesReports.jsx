@@ -167,13 +167,13 @@ function CreditLedgerPage({ report, dark }) {
   const [selectedStatus, setSelectedStatus] = useState('OUTSTANDING');
   const rows = report?.credit_ledger || [];
   const statusOptions = [
-    { key: 'OUTSTANDING', label: 'Outstanding', value: row => Number(row.outstanding_balance || 0), valueLabel: 'Balance due' },
-    { key: 'FULLY_SETTLED', label: 'Fully settled', value: row => Number(row.credit_amount || 0), valueLabel: 'Settled amount' },
-    { key: 'PARTIALLY_PAID', label: 'Partially paid', value: row => Number(row.amount_paid || 0), valueLabel: 'Paid so far' },
+    { key: 'OUTSTANDING', label: 'Outstanding', matches: row => Number(row.outstanding_balance || 0) > 0, value: row => Number(row.outstanding_balance || 0), valueLabel: 'Balance due' },
+    { key: 'FULLY_SETTLED', label: 'Fully settled', matches: row => row.credit_status === 'FULLY_SETTLED', value: row => Number(row.credit_amount || 0), valueLabel: 'Settled amount' },
+    { key: 'PARTIALLY_PAID', label: 'Partially paid', matches: row => row.credit_status === 'PARTIALLY_PAID', value: row => Number(row.amount_paid || 0), valueLabel: 'Paid so far' },
   ];
   const selectedOption = statusOptions.find(option => option.key === selectedStatus) || statusOptions[0];
   const visibleRows = rows
-    .filter(row => row.credit_status === selectedStatus)
+    .filter(selectedOption.matches)
     .map(row => [
       row.reference,
       row.table_id || '-',
@@ -191,12 +191,12 @@ function CreditLedgerPage({ report, dark }) {
       <div>
         <h2 className={`text-lg font-black ${dark ? 'text-white' : 'text-zinc-900'}`}>Credit accounts</h2>
         <p className={`mt-1 text-sm ${dark ? 'text-zinc-400' : 'text-zinc-500'}`}>
-          Outstanding balances, partial repayments, and fully settled Shisha credits.
+          Outstanding includes partially paid credits that still have a balance; fully settled credits are listed separately.
         </p>
       </div>
       <div className="grid gap-3 md:grid-cols-3">
         {statusOptions.map(option => {
-          const matchingRows = rows.filter(row => row.credit_status === option.key);
+          const matchingRows = rows.filter(option.matches);
           const total = matchingRows.reduce((sum, row) => sum + option.value(row), 0);
           const isSelected = selectedStatus === option.key;
           return (
