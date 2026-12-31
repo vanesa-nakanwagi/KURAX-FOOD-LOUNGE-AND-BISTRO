@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CalendarDays, CircleDollarSign, Download, FileSpreadsheet, Flame, RefreshCw } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import API_URL from '../../config/api';
+import Pagination from '../components/Pagination';
 import { downloadReportPdf } from '../reportExport';
 import { useData } from '../../customer/components/context/DataContext';
 
@@ -115,10 +116,18 @@ function reportSections(report) {
 }
 
 function DataTable({ title, columns, rows, dark }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
+  const visibleRows = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const heading = dark ? 'text-white' : 'text-zinc-900';
   const muted = dark ? 'text-zinc-400' : 'text-zinc-500';
   const border = dark ? 'border-white/10' : 'border-zinc-100';
   const minimumWidth = columns.length >= 8 ? 'min-w-[900px]' : 'min-w-[520px]';
+  useEffect(() => {
+    setPage(1);
+  }, [title]);
+
   return (
     <section className={`overflow-hidden rounded-lg border ${dark ? 'border-white/10 bg-zinc-900' : 'border-zinc-200 bg-white'}`}>
       <h2 className={`border-b px-4 py-3 text-sm font-black ${heading} ${border}`}>{title}</h2>
@@ -128,7 +137,7 @@ function DataTable({ title, columns, rows, dark }) {
             <tr>{columns.map(column => <th key={column} className="px-4 py-2.5 text-[10px] font-black uppercase tracking-wide">{column}</th>)}</tr>
           </thead>
           <tbody>
-            {rows.length ? rows.map((row, index) => (
+            {rows.length ? visibleRows.map((row, index) => (
               <tr key={`${row[0]}-${index}`} className={`border-t ${border}`}>
                 {row.map((value, cellIndex) => <td key={`${cellIndex}`} className={`px-4 py-3 ${cellIndex === 0 ? `font-semibold ${heading}` : muted}`}>{value}</td>)}
               </tr>
@@ -136,6 +145,20 @@ function DataTable({ title, columns, rows, dark }) {
           </tbody>
         </table>
       </div>
+      {rows.length > 0 && (
+        <div className="px-4">
+          <Pagination
+            page={currentPage}
+            pageSize={pageSize}
+            totalRecords={rows.length}
+            onPageChange={setPage}
+            onPageSizeChange={size => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        </div>
+      )}
     </section>
   );
 }
