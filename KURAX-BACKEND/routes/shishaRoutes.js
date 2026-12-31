@@ -2465,7 +2465,7 @@ router.get('/reports', async (req, res) => {
       SELECT SUM(v.amount) FROM public.shisha_void_requests v
       WHERE v.order_item_id=i.id AND v.status='APPROVED'
     ),0))`;
-    const [summary, waiters, methods, mixers, voided, voidedItems, creditPayments] = await Promise.all([
+    const [summary, waiters, methods, mixers, voided, voidedItems, creditPayments, creditLedger] = await Promise.all([
       pool.query(
         `SELECT COUNT(*)::int AS total_orders, COALESCE(SUM(${recognizedSalesSql}),0) AS total_sales,
           (SELECT COALESCE(SUM(p.amount),0) FROM public.shisha_payments p
@@ -2564,6 +2564,31 @@ router.get('/reports', async (req, res) => {
          ORDER BY p.confirmed_at DESC, p.id DESC`,
         [from, to]
       ),
+      pool.query(
+         `SELECT r.id AS credit_request_id, o.id AS order_id, o.table_id,
+           i.package_name AS item_name, r.order_item_unit,
+           r.client_name, r.client_phone, r.expected_payment_date,
+           w.name AS waiter_name, r.amount AS credit_amount,
+           COALESCE(SUM(p.amount),0) AS amount_paid,
+           GREATEST(0, r.amount - COALESCE(SUM(p.amount),0)) AS outstanding_balance,
+           CASE
+             WHEN COALESCE(SUM(p.amount),0) >= r.amount THEN 'FULLY_SETTLED'
+             WHEN COALESCE(SUM(p.amount),0) > 0 THEN 'PARTIALLY_PAID'
+             ELSE 'OUTSTANDING'
+           END AS credit_status,
+           r.created_at
+          FROM public.shisha_payment_requests r
+          JOIN public.shisha_orders o ON o.id=r.order_id
+          JOIN public.shisha_staff w ON w.id=o.shisha_waiter_id
+          LEFT JOIN public.shisha_order_items i ON i.id=r.order_item_id
+          LEFT JOIN public.shisha_payments p ON p.payment_request_id=r.id
+          WHERE r.payment_method='CREDIT'
+            AND r.status <> 'REJECTED'
+            AND o.business_date BETWEEN $1::date AND $2::date
+          GROUP BY r.id, o.id, w.id, i.id
+          ORDER BY r.created_at DESC, r.id DESC`,
+         [from, to]
+      ),
     ]);
     const voidedTotal = Number(voided.rows[0].voided_total || 0);
     const reportSummary = {
@@ -2585,6 +2610,7 @@ router.get('/reports', async (req, res) => {
       by_waiter: waiters.rows.map(addGrossSales),
       by_payment_method: methods.rows,
       credit_payments: creditPayments.rows.map(row => ({ ...row, reference: orderReference(row.order_id) })),
+      credit_ledger: creditLedger.rows.map(row => ({ ...row, reference: orderReference(row.order_id) })),
       by_mixer: mixers.rows.map(addGrossSales),
       by_voided_item: voidedItems.rows,
     });

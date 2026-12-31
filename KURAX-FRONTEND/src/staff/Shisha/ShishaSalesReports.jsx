@@ -95,6 +95,22 @@ function reportSections(report) {
         row.transaction_id || '-',
       ]),
     },
+    {
+      title: 'Credit account status',
+      columns: ['Order', 'Table', 'Item', 'Client', 'Phone', 'Waiter', 'Credit amount', 'Paid', 'Balance', 'Status'],
+      rows: (report?.credit_ledger || []).map(row => [
+        row.reference,
+        row.table_id || '-',
+        row.item_name || 'Whole table',
+        row.client_name || '-',
+        row.client_phone || '-',
+        row.waiter_name || '-',
+        currency(row.credit_amount),
+        currency(row.amount_paid),
+        currency(row.outstanding_balance),
+        String(row.credit_status || '').replaceAll('_', ' '),
+      ]),
+    },
   ];
 }
 
@@ -102,11 +118,12 @@ function DataTable({ title, columns, rows, dark }) {
   const heading = dark ? 'text-white' : 'text-zinc-900';
   const muted = dark ? 'text-zinc-400' : 'text-zinc-500';
   const border = dark ? 'border-white/10' : 'border-zinc-100';
+  const minimumWidth = columns.length >= 8 ? 'min-w-[900px]' : 'min-w-[520px]';
   return (
     <section className={`overflow-hidden rounded-lg border ${dark ? 'border-white/10 bg-zinc-900' : 'border-zinc-200 bg-white'}`}>
       <h2 className={`border-b px-4 py-3 text-sm font-black ${heading} ${border}`}>{title}</h2>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[520px] text-left text-sm">
+        <table className={`w-full ${minimumWidth} text-left text-sm`}>
           <thead className={dark ? 'bg-white/5 text-zinc-400' : 'bg-zinc-50 text-zinc-500'}>
             <tr>{columns.map(column => <th key={column} className="px-4 py-2.5 text-[10px] font-black uppercase tracking-wide">{column}</th>)}</tr>
           </thead>
@@ -123,6 +140,73 @@ function DataTable({ title, columns, rows, dark }) {
   );
 }
 
+function CreditLedgerPage({ report, dark }) {
+  const [selectedStatus, setSelectedStatus] = useState('OUTSTANDING');
+  const rows = report?.credit_ledger || [];
+  const statusOptions = [
+    { key: 'OUTSTANDING', label: 'Outstanding', value: row => Number(row.outstanding_balance || 0), valueLabel: 'Balance due' },
+    { key: 'FULLY_SETTLED', label: 'Fully settled', value: row => Number(row.credit_amount || 0), valueLabel: 'Settled amount' },
+    { key: 'PARTIALLY_PAID', label: 'Partially paid', value: row => Number(row.amount_paid || 0), valueLabel: 'Paid so far' },
+  ];
+  const selectedOption = statusOptions.find(option => option.key === selectedStatus) || statusOptions[0];
+  const visibleRows = rows
+    .filter(row => row.credit_status === selectedStatus)
+    .map(row => [
+      row.reference,
+      row.table_id || '-',
+      row.item_name || 'Whole table',
+      row.client_name || '-',
+      row.client_phone || '-',
+      row.waiter_name || '-',
+      currency(row.credit_amount),
+      currency(row.amount_paid),
+      currency(row.outstanding_balance),
+    ]);
+
+  return (
+    <section className="space-y-5">
+      <div>
+        <h2 className={`text-lg font-black ${dark ? 'text-white' : 'text-zinc-900'}`}>Credit accounts</h2>
+        <p className={`mt-1 text-sm ${dark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+          Outstanding balances, partial repayments, and fully settled Shisha credits.
+        </p>
+      </div>
+      <div className="grid gap-3 md:grid-cols-3">
+        {statusOptions.map(option => {
+          const matchingRows = rows.filter(row => row.credit_status === option.key);
+          const total = matchingRows.reduce((sum, row) => sum + option.value(row), 0);
+          const isSelected = selectedStatus === option.key;
+          return (
+            <button
+              key={option.key}
+              type="button"
+              onClick={() => setSelectedStatus(option.key)}
+              aria-pressed={isSelected}
+              className={`rounded-xl border p-4 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 ${
+                isSelected
+                  ? 'border-purple-500 bg-purple-50 shadow-sm'
+                  : dark ? 'border-white/10 bg-zinc-900 hover:border-purple-400' : 'border-zinc-200 bg-white hover:border-purple-300'
+              }`}
+            >
+              <span className={`text-xs font-black uppercase tracking-wide ${dark && !isSelected ? 'text-zinc-400' : 'text-zinc-500'}`}>{option.label}</span>
+              <span className={`mt-2 block text-2xl font-black ${isSelected ? 'text-purple-800' : dark ? 'text-white' : 'text-zinc-900'}`}>{matchingRows.length}</span>
+              <span className={`mt-1 block text-xs font-semibold ${isSelected ? 'text-purple-700' : dark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                {option.valueLabel}: {currency(total)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <DataTable
+        title={`${selectedOption.label} credit accounts`}
+        columns={['Order', 'Table', 'Item', 'Client', 'Phone', 'Waiter', 'Credit amount', 'Paid', 'Balance']}
+        rows={visibleRows}
+        dark={dark}
+      />
+    </section>
+  );
+}
+
 export default function ShishaSalesReports({ dark = false }) {
   const { businessDate } = useData();
   const activeBusinessDate = businessDate || todayInKampala();
@@ -130,6 +214,7 @@ export default function ShishaSalesReports({ dark = false }) {
   const [[from, to], setRange] = useState(() => rangeForPreset('Today', activeBusinessDate));
   const [preset, setPreset] = useState('Today');
   const [report, setReport] = useState(null);
+  const [activePage, setActivePage] = useState('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const heading = dark ? 'text-white' : 'text-zinc-900';
@@ -246,6 +331,21 @@ export default function ShishaSalesReports({ dark = false }) {
           row.transaction_id || '-',
         ]),
       ]],
+      ['Credit Accounts', [
+        ['Order', 'Table', 'Item', 'Client', 'Phone', 'Waiter', 'Credit amount (UGX)', 'Paid (UGX)', 'Balance (UGX)', 'Status'],
+        ...(report.credit_ledger || []).map(row => [
+          row.reference,
+          row.table_id || '-',
+          row.item_name || 'Whole table',
+          row.client_name || '-',
+          row.client_phone || '-',
+          row.waiter_name || '-',
+          Number(row.credit_amount || 0),
+          Number(row.amount_paid || 0),
+          Number(row.outstanding_balance || 0),
+          String(row.credit_status || '').replaceAll('_', ' '),
+        ]),
+      ]],
     ];
     sheets.forEach(([name, rows]) => XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), name));
     XLSX.writeFile(workbook, `shisha-sales-${from}-to-${to}.xlsx`);
@@ -260,6 +360,16 @@ export default function ShishaSalesReports({ dark = false }) {
     ['Orders', Number(summary.total_orders || 0).toLocaleString(), Flame],
   ];
   const sections = reportSections(report);
+  const reportPages = [
+    ['overview', 'Overview'],
+    ['waiters', 'Sales by waiter'],
+    ['mixers', 'Sales by mixer and HOD'],
+    ['payments', 'Payment methods'],
+    ['credits', 'Credit ledger'],
+    ['credit-settlements', 'Credit payments received'],
+    ['payment-status', 'Payment status'],
+    ['voids', 'Approved voids'],
+  ];
 
   return (
     <section className={`space-y-6 ${dark ? 'text-zinc-100' : 'text-zinc-900'}`}>
@@ -300,24 +410,62 @@ export default function ShishaSalesReports({ dark = false }) {
       {loading && <p role="status" className={`flex items-center gap-2 text-sm font-semibold ${muted}`}><RefreshCw size={15} className="animate-spin" /> Loading Shisha sales…</p>}
 
       {!loading && report && <>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
-          {cards.map(([label, value, Icon]) => <article key={label} className={`flex items-center gap-3 rounded-lg border p-4 ${dark ? 'border-white/10 bg-zinc-900' : 'border-zinc-200 bg-white'}`}>
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-amber-100 text-amber-800"><Icon size={18} /></span>
-            <div className="min-w-0"><p className={`text-xs font-bold uppercase ${muted}`}>{label}</p><p className={`mt-1 break-words text-base font-black leading-tight sm:text-lg ${heading}`}>{value}</p></div>
-          </article>)}
-        </div>
-        <div className="space-y-5">
-          <DataTable title="Sales by waiter" columns={sections[1].columns} rows={sections[1].rows} dark={dark} />
-          <DataTable title="Sales by mixer and HOD" columns={sections[2].columns} rows={sections[2].rows} dark={dark} />
-          <DataTable title="Collected by payment method" columns={sections[4].columns} rows={sections[4].rows} dark={dark} />
-          <DataTable title="Credit payments received" columns={sections[5].columns} rows={sections[5].rows} dark={dark} />
-          <DataTable title="Payment status" columns={['Metric', 'Value']} rows={[
-            ['Partially paid orders', Number(summary.partially_paid_orders || 0).toLocaleString()],
-            ['Partially paid amount', currency(summary.partially_paid_amount)],
-            ['Fully settled orders', Number(summary.fully_settled_orders || 0).toLocaleString()],
-            ['Outstanding orders', Number(summary.outstanding_orders || 0).toLocaleString()],
-          ]} dark={dark} />
-          <DataTable title="Approved voids by item" columns={sections[3].columns} rows={sections[3].rows} dark={dark} />
+        <nav className={`overflow-x-auto rounded-xl border p-1 ${dark ? 'border-white/10 bg-zinc-900' : 'border-zinc-200 bg-zinc-100'}`} role="tablist" aria-label="Shisha report pages">
+          <div className="flex min-w-max gap-1">
+            {reportPages.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={activePage === key}
+                aria-controls="shisha-report-page"
+                onClick={() => setActivePage(key)}
+                className={`rounded-lg px-3 py-2.5 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                  activePage === key
+                    ? 'bg-amber-400 text-zinc-950 shadow-sm'
+                    : dark ? 'text-zinc-300 hover:bg-white/10' : 'text-zinc-600 hover:bg-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </nav>
+
+        <div id="shisha-report-page" role="tabpanel" aria-label={reportPages.find(([key]) => key === activePage)?.[1]}>
+          {activePage === 'overview' && (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
+              {cards.map(([label, value, Icon]) => <article key={label} className={`flex items-center gap-3 rounded-lg border p-4 ${dark ? 'border-white/10 bg-zinc-900' : 'border-zinc-200 bg-white'}`}>
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-amber-100 text-amber-800"><Icon size={18} /></span>
+                <div className="min-w-0"><p className={`text-xs font-bold uppercase ${muted}`}>{label}</p><p className={`mt-1 break-words text-base font-black leading-tight sm:text-lg ${heading}`}>{value}</p></div>
+              </article>)}
+            </div>
+          )}
+          {activePage === 'waiters' && (
+            <DataTable title="Sales by waiter" columns={sections[1].columns} rows={sections[1].rows} dark={dark} />
+          )}
+          {activePage === 'mixers' && (
+            <DataTable title="Sales by mixer and HOD" columns={sections[2].columns} rows={sections[2].rows} dark={dark} />
+          )}
+          {activePage === 'payments' && (
+            <DataTable title="Collected by payment method" columns={sections[4].columns} rows={sections[4].rows} dark={dark} />
+          )}
+          {activePage === 'credits' && <CreditLedgerPage report={report} dark={dark} />}
+          {activePage === 'credit-settlements' && (
+            <DataTable title="Credit payments received" columns={sections[5].columns} rows={sections[5].rows} dark={dark} />
+          )}
+          {activePage === 'payment-status' && (
+            <DataTable title="Payment status" columns={['Metric', 'Value']} rows={[
+              ['Partially paid orders', Number(summary.partially_paid_orders || 0).toLocaleString()],
+              ['Partially paid amount received', currency(summary.partially_paid_amount)],
+              ['Fully settled orders', Number(summary.fully_settled_orders || 0).toLocaleString()],
+              ['Outstanding orders', Number(summary.outstanding_orders || 0).toLocaleString()],
+              ['Outstanding balance', currency(summary.total_outstanding)],
+            ]} dark={dark} />
+          )}
+          {activePage === 'voids' && (
+            <DataTable title="Approved voids by item" columns={sections[3].columns} rows={sections[3].rows} dark={dark} />
+          )}
         </div>
       </>}
     </section>
