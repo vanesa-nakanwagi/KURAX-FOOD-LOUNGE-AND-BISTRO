@@ -2102,6 +2102,44 @@ router.get('/production/history', requireRoles('SHISHA_CHEF', 'SHISHA_HOD', ...S
   }
 });
 
+router.get('/credit-summary', requireRoles('SHISHA_WAITER'), async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT r.id, o.id AS order_id,
+        CASE WHEN o.table_id ILIKE 'table %' THEN o.table_id ELSE 'Table ' || o.table_id END AS table_name,
+        r.client_name, r.client_phone, r.business_date, r.amount,
+        COALESCE(SUM(p.amount), 0) AS amount_paid,
+        GREATEST(r.amount - COALESCE(SUM(p.amount), 0), 0) AS balance,
+        CASE
+          WHEN r.status = 'CONFIRMED' THEN 'FullySettled'
+          WHEN COALESCE(SUM(p.amount), 0) > 0 THEN 'PartiallySettled'
+          ELSE 'Outstanding'
+        END AS status,
+        COALESCE(
+          jsonb_agg(jsonb_build_object(
+            'amount_paid', p.amount,
+            'method', p.payment_method,
+            'transaction_id', p.transaction_id,
+            'business_date', p.business_date,
+            'settled_by', p.confirmed_by_name
+          ) ORDER BY p.confirmed_at) FILTER (WHERE p.id IS NOT NULL),
+          '[]'::jsonb
+        ) AS settlements
+       FROM public.shisha_payment_requests r
+       JOIN public.shisha_orders o ON o.id = r.order_id
+       LEFT JOIN public.shisha_payments p ON p.payment_request_id = r.id
+       WHERE o.shisha_waiter_id = $1 AND r.payment_method = 'CREDIT'
+       GROUP BY r.id, o.id
+       ORDER BY r.business_date DESC, r.id DESC`,
+      [req.actor.id]
+    );
+    return res.json(result.rows);
+  } catch (error) {
+    console.error('Shisha waiter credit summary error:', error.message);
+    return fail(res, 500, 'Could not load your Shisha credit summary.');
+  }
+});
+
 router.get('/performance', requireRoles('SHISHA_WAITER'), async (req, res) => {
   const businessDate = req.businessDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date());
   const monthStart = `${businessDate.slice(0, 7)}-01`;

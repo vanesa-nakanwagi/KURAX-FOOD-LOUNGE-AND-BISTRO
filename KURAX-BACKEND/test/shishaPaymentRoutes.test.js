@@ -216,6 +216,59 @@ test('Shisha waiter can send a method-free payment request to the HOD', async ()
   }
 });
 
+test('Shisha waiter can request a void for only the selected quantity of an item', async () => {
+  const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
+  const restoreAuth = mockAuth(actor);
+  const originalConnect = pool.connect;
+  const originalNotify = notificationService.sendToRoles;
+  const calls = [];
+  pool.connect = async () => ({
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (sql.includes('SELECT * FROM public.shisha_orders WHERE id=$1 FOR UPDATE')) {
+        return { rows: [{ id: 7, shisha_waiter_id: actor.id, order_status: 'SERVED', outstanding_amount: 60000 }] };
+      }
+      if (sql.includes('SELECT * FROM public.shisha_order_items WHERE id=$1 AND order_id=$2 FOR UPDATE')) {
+        return { rows: [{ id: 25, order_id: 7, quantity: 3, unit_price: 20000, package_name: 'Monday Special' }] };
+      }
+      if (sql.includes('AS approved_quantity')) {
+        return { rows: [{ approved_quantity: 0, pending_quantity: 0, order_pending_amount: 0 }] };
+      }
+      if (sql.includes('INSERT INTO public.shisha_void_requests')) {
+        return { rows: [{ id: 31, order_id: 7, order_item_id: 25, quantity: params[3], amount: params[5] }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  });
+  notificationService.sendToRoles = async () => ({ sent: 1, failed: 0 });
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/orders/7/void-requests`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ item_id: 25, quantity: 1, reason: 'One item was damaged' }),
+      });
+      const result = await response.json();
+      const insert = calls.find(call => call.sql.includes('INSERT INTO public.shisha_void_requests'));
+
+      assert.equal(response.status, 201);
+      assert.equal(result.quantity, 1);
+      assert.equal(result.amount, 20000);
+      assert.equal(insert.params[3], 1);
+      assert.equal(insert.params[5], 20000);
+    });
+  } finally {
+    pool.connect = originalConnect;
+    notificationService.sendToRoles = originalNotify;
+    restoreAuth();
+  }
+});
+
 test('Shisha HOD can confirm a payment split across methods', async () => {
   const actor = { id: 50, name: 'Shisha HOD', email: 'hod@kurax.test', role: 'SHISHA_HOD' };
   const restoreAuth = mockAuth(actor);
@@ -369,6 +422,74 @@ test('Shisha performance endpoint denies HOD access', async () => {
       });
       assert.equal(response.status, 403);
       assert.equal(performanceQueryCalled, false);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('Shisha waiter credit summary returns their credit balances and settlement details', async () => {
+  const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
+  const originalQuery = pool.query;
+  const calls = [];
+  pool.query = async (sql, params = []) => {
+    if (sql.includes('SELECT id, name, email, role FROM public.shisha_staff WHERE id = $1 AND is_active = true')) {
+      return { rows: [{ ...actor }] };
+    }
+    calls.push({ sql, params });
+    return { rows: [{
+      id: 18,
+      order_id: 7,
+      table_name: 'Table 5',
+      client_name: 'Client One',
+      business_date: '2026-12-23',
+      amount: '5000',
+      amount_paid: '2000',
+      balance: '3000',
+      status: 'PartiallySettled',
+      settlements: [{ amount_paid: '2000', method: 'CASH', business_date: '2026-12-24' }],
+    }] };
+  };
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/credit-summary`, {
+        headers: { Authorization: `Bearer ${authToken(actor.role, actor.id)}` },
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.equal(result[0].balance, '3000');
+      assert.equal(result[0].settlements[0].method, 'CASH');
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].params, [actor.id]);
+      assert.match(calls[0].sql, /o\.shisha_waiter_id = \$1 AND r\.payment_method = 'CREDIT'/);
+      assert.match(calls[0].sql, /jsonb_agg/);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('Shisha credit summary endpoint denies HOD access', async () => {
+  const actor = { id: 50, name: 'Shisha HOD', email: 'hod@kurax.test', role: 'SHISHA_HOD' };
+  const originalQuery = pool.query;
+  let creditSummaryQueryCalled = false;
+  pool.query = async sql => {
+    if (sql.includes('SELECT id, name, email, role FROM public.shisha_staff WHERE id = $1 AND is_active = true')) {
+      return { rows: [{ ...actor }] };
+    }
+    if (sql.includes('FROM public.shisha_payment_requests r')) creditSummaryQueryCalled = true;
+    throw new Error(`Unexpected pool query: ${sql}`);
+  };
+
+  try {
+    await withServer(async url => {
+      const response = await fetch(`${url}/api/shisha/credit-summary`, {
+        headers: { Authorization: `Bearer ${authToken(actor.role, actor.id)}` },
+      });
+      assert.equal(response.status, 403);
+      assert.equal(creditSummaryQueryCalled, false);
     });
   } finally {
     pool.query = originalQuery;

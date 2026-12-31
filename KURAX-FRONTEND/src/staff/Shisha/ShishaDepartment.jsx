@@ -15,6 +15,7 @@ import { getShishaHomeUrl, getShishaTabFromPath, getShishaTabUrl } from './shish
 import { readShishaSession } from './shishaSession.js';
 import { useData } from '../../customer/components/context/DataContext';
 import { notifyStationOrder } from '../../utils/stationAlert';
+import CreditSummaryDownloadButton from '../components/CreditSummaryDownloadButton';
 
 const METHODS = [
   ['MTN_MOBILE_MONEY', 'MTN Mobile Money'],
@@ -145,6 +146,10 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [staff, setStaff] = useState([]);
   const [paymentRequests, setPaymentRequests] = useState([]);
   const [performance, setPerformance] = useState(null);
+  const [creditSummaryRecords, setCreditSummaryRecords] = useState([]);
+  const [creditSummaryPeriod, setCreditSummaryPeriod] = useState('day');
+  const [creditSummaryDate, setCreditSummaryDate] = useState(reportBusinessDate);
+  const [creditSummaryMonth, setCreditSummaryMonth] = useState(reportBusinessDate.slice(0, 7));
   const [receipt, setReceipt] = useState(null);
   const [voidRequests, setVoidRequests] = useState([]);
   const [report, setReport] = useState(null);
@@ -246,6 +251,12 @@ export default function ShishaDepartment({ requiredRole = null }) {
     : orders;
   const orderGroups = partitionShishaOrders(searchedOrders);
   const waiterOrderGroups = partitionShishaWaiterOrders(orders);
+  const creditSummaryCredits = creditSummaryRecords.filter(credit => {
+    const businessDate = String(credit.business_date || '').slice(0, 10);
+    return creditSummaryPeriod === 'month'
+      ? businessDate.slice(0, 7) === creditSummaryMonth
+      : businessDate === creditSummaryDate;
+  });
   const visibleOrders = isWaiter
     ? waiterOrderGroups[waiterOrderFilter]
     : isHod
@@ -363,7 +374,12 @@ export default function ShishaDepartment({ requiredRole = null }) {
       }));
     }
     if (tab === 'performance-hub' && isWaiter) {
-      requests.push(request('/performance', session.token).then(setPerformance));
+      requests.push(
+        request('/performance', session.token).then(setPerformance),
+        request('/credit-summary', session.token).then(data => {
+          setCreditSummaryRecords(readList(data, 'credits', 'Shisha credit summary'));
+        })
+      );
     }
     if (tab === 'production' && (isChef || isHod || canReport)) {
       const query = new URLSearchParams({ from: productionFrom, to: productionTo });
@@ -973,7 +989,20 @@ export default function ShishaDepartment({ requiredRole = null }) {
           </div>
         )}
 
-        {tab === 'performance-hub' && isWaiter && <PerformanceHubPanel performance={performance} />}
+        {tab === 'performance-hub' && isWaiter && (
+          <PerformanceHubPanel
+            performance={performance}
+            creditSummaryCredits={creditSummaryCredits}
+            creditSummaryPeriod={creditSummaryPeriod}
+            setCreditSummaryPeriod={setCreditSummaryPeriod}
+            creditSummaryDate={creditSummaryDate}
+            setCreditSummaryDate={setCreditSummaryDate}
+            creditSummaryMonth={creditSummaryMonth}
+            setCreditSummaryMonth={setCreditSummaryMonth}
+            businessDate={reportBusinessDate}
+            staffName={session.name}
+          />
+        )}
 
         {(tab === 'station' || tab === 'my-orders') && (isHod || isWaiter || isChef) && (
           <section>
@@ -1287,6 +1316,7 @@ function Empty({ text }) {
 function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }) {
   const [history, setHistory] = useState(null);
   const [voidReasons, setVoidReasons] = useState({});
+  const [voidQuantities, setVoidQuantities] = useState({});
   const [claimPin, setClaimPin] = useState('');
   const [claimingItemId, setClaimingItemId] = useState(null);
   const [orderClaimPin, setOrderClaimPin] = useState('');
@@ -1377,6 +1407,7 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
         const pendingQuantity = Number(item.pending_void_quantity || 0);
         const availableQuantity = Number(item.quantity) - approvedQuantity - pendingQuantity;
         const reason = voidReasons[item.id] || '';
+        const voidQuantity = voidQuantities[item.id] ?? '1';
         return <div key={item.id || index} className="border-b border-zinc-100 pb-3 last:border-0 last:pb-0">
           <div className="flex justify-between gap-3 text-sm"><span>{item.quantity} × {item.name}</span><span className="font-semibold">{money(item.line_total)}</span></div>
           {item.production_status && <p className="mt-1 text-xs text-zinc-500">
@@ -1416,17 +1447,31 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
             event.preventDefault();
             doPost(`/orders/${order.id}/void-requests`, {
               item_id: item.id,
-              quantity: availableQuantity,
+              quantity: Number(voidQuantity),
               reason,
             }, result => result.notification_sent
               ? 'Void request sent to the Shisha HOD.'
               : result.notification_no_recipients
                 ? 'Void request saved, but no Shisha HOD device is registered with notifications enabled.'
                 : 'Void request saved, but the Shisha HOD push could not be delivered.');
-          }} className="mt-2 grid gap-2 sm:grid-cols-[1fr_auto]">
+          }} className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_6rem_auto]">
             <input aria-label={`Void reason for ${item.name}`} required maxLength="500" value={reason} onChange={event => setVoidReasons(current => ({ ...current, [item.id]: event.target.value }))} placeholder="Reason for void" className="min-w-0 rounded-md border border-zinc-200 px-2 py-1.5 text-xs" />
+            <label className="grid gap-1 text-[10px] font-semibold text-zinc-500">
+              Units to void
+              <input
+                aria-label={`Units to void for ${item.name}`}
+                type="number"
+                min="1"
+                max={availableQuantity}
+                step="1"
+                required
+                value={voidQuantity}
+                onChange={event => setVoidQuantities(current => ({ ...current, [item.id]: event.target.value }))}
+                className="min-w-0 rounded-md border border-zinc-200 px-2 py-1.5 text-xs text-zinc-900"
+              />
+            </label>
             <Button type="submit" disabled={busy}><Ban size={14} /> Request void</Button>
-            <p className="text-[10px] text-zinc-500 sm:col-span-2">Request applies to all {availableQuantity} remaining {availableQuantity === 1 ? 'unit' : 'units'}.</p>
+            <p className="text-[10px] text-zinc-500 sm:col-span-3">Choose up to {availableQuantity} remaining {availableQuantity === 1 ? 'unit' : 'units'} for this item.</p>
           </form>}
         </div>;
       })}
@@ -1657,7 +1702,18 @@ function ReportsPanel({ report, mode, setMode, from, to, setFrom, setTo, reportM
   );
 }
 
-function PerformanceHubPanel({ performance }) {
+function PerformanceHubPanel({
+  performance,
+  creditSummaryCredits,
+  creditSummaryPeriod,
+  setCreditSummaryPeriod,
+  creditSummaryDate,
+  setCreditSummaryDate,
+  creditSummaryMonth,
+  setCreditSummaryMonth,
+  businessDate,
+  staffName,
+}) {
   const daily = performance?.daily || {};
   const monthly = performance?.monthly || {};
   const credit = performance?.credit || {};
@@ -1690,13 +1746,44 @@ function PerformanceHubPanel({ performance }) {
       <article className="rounded-xl border border-purple-200 bg-purple-50 p-5">
         <div className="mb-4">
           <h3 className="font-black text-purple-950">Credit summary</h3>
-          <p className="text-sm text-purple-800">Open credit assigned to you remains here until it is settled.</p>
+          <p className="text-sm text-purple-800">Open credit assigned to you remains here until it is settled. Download a detailed PDF for a business date or month.</p>
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           <PerformanceMetric label="Outstanding credit" value={money(credit.outstanding_amount)} />
           <PerformanceMetric label="Open credit accounts" value={credit.outstanding_count || 0} />
           <PerformanceMetric label="Credit received today" value={money(daily.credit_received)} />
           <PerformanceMetric label="Credit received this month" value={money(monthly.credit_received)} />
+        </div>
+        <div className="mt-4 rounded-lg bg-purple-800 p-3">
+          <div className="mb-2 flex gap-1">
+            {['day', 'month'].map(period => (
+              <button
+                key={period}
+                type="button"
+                aria-pressed={creditSummaryPeriod === period}
+                onClick={() => setCreditSummaryPeriod(period)}
+                className={`rounded-md px-2 py-1 text-[9px] font-bold uppercase ${creditSummaryPeriod === period ? 'bg-white text-purple-800' : 'bg-white/10 text-white/75'}`}
+              >
+                {period}
+              </button>
+            ))}
+          </div>
+          <input
+            aria-label={`Shisha credit summary ${creditSummaryPeriod}`}
+            type={creditSummaryPeriod === 'month' ? 'month' : 'date'}
+            value={creditSummaryPeriod === 'month' ? creditSummaryMonth : creditSummaryDate}
+            max={creditSummaryPeriod === 'month' ? businessDate.slice(0, 7) : businessDate}
+            onChange={event => creditSummaryPeriod === 'month'
+              ? setCreditSummaryMonth(event.target.value)
+              : setCreditSummaryDate(event.target.value)}
+            className="mb-2 block w-full min-w-0 rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[10px] font-bold text-white [color-scheme:dark]"
+          />
+          <CreditSummaryDownloadButton
+            credits={creditSummaryCredits}
+            staffName={staffName}
+            period={creditSummaryPeriod}
+            periodValue={creditSummaryPeriod === 'month' ? creditSummaryMonth : creditSummaryDate}
+          />
         </div>
       </article>
     </section>
