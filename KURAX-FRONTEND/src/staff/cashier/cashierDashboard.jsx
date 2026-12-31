@@ -368,6 +368,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
   
   const [pettyCashOutTotal,  setPettyCashOutTotal]  = useState(0);
   const [cashCounterFromSummary, setCashCounterFromSummary] = useState(null);
+  const [cashMovementFromSummary, setCashMovementFromSummary] = useState(null);
   const [bankCardBalanceFromSummary, setBankCardBalanceFromSummary] = useState(null);
   const [cashOpeningBalance, setCashOpeningBalance] = useState(null);
   const [bankCardOpeningBalance, setBankCardOpeningBalance] = useState(null);
@@ -390,6 +391,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
 
   useEffect(() => {
     setCashCounterFromSummary(null);
+    setCashMovementFromSummary(null);
     setBankCardBalanceFromSummary(null);
     setCashOpeningBalance(null);
     setBankCardOpeningBalance(null);
@@ -477,12 +479,19 @@ export default function CashierDashboard({ onCashCounterChange }) {
     + displayedCardRevenue
     + displayedMtnRevenue
     + displayedAirtelRevenue;
+  const cashMovementToday = cashMovementFromSummary
+    ?? (cashOnCounter !== null && cashOpeningBalance !== null
+      ? cashOnCounter - cashOpeningBalance
+      : cashOnCounter);
   const displayedBalanceCards = getCashierBalanceCardValues({
     dayClosed,
-    cash: closedSummaryMatchesBusinessDate ? closedCardValues.cashOnCounter : cashOnCounter,
-    card: bankCardAvailableBalance,
-    mtn: mtnAvailableBalance,
-    airtel: airtelAvailableBalance,
+    cashMovement: cashMovementToday,
+    cardOpening: bankCardOpeningBalance,
+    cardClosing: bankCardAvailableBalance,
+    mtnOpening: mtnOpeningBalance,
+    mtnClosing: mtnAvailableBalance,
+    airtelOpening: airtelOpeningBalance,
+    airtelClosing: airtelAvailableBalance,
   });
 
   useEffect(() => {
@@ -593,6 +602,13 @@ export default function CashierDashboard({ onCashCounterChange }) {
           || !Number.isFinite(serverCounterCash)
           ? null
           : serverCounterCash
+      );
+      const serverCashMovement = Number(pettyCashData.cash_on_counter_today);
+      setCashMovementFromSummary(
+        pettyCashData.cash_on_counter_today === null || pettyCashData.cash_on_counter_today === undefined
+          || !Number.isFinite(serverCashMovement)
+          ? null
+          : serverCashMovement
       );
       const serverBankCardBalance = Number(pettyCashData.bank_card_closing_balance);
       setBankCardBalanceFromSummary(
@@ -1559,12 +1575,12 @@ export default function CashierDashboard({ onCashCounterChange }) {
             <div className="space-y-8 animate-in fade-in slide-in-from-top-4 duration-700">
 
               <h2 className="text-[11px] font-black uppercase tracking-widest text-zinc-600">
-                Opening and closing balances
+                Opening balances and today's movement
               </h2>
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
                 <StatCard
                   icon={<Banknote size={18} className="text-emerald-600" />}
-                  label="Cash closing balance"
+                  label="Cash movement today"
                   value={displayedBalanceCards.cash}
                   color="text-emerald-600"
                   note={`Opening: ${cashOpeningBalance === null ? "unavailable" : formatFullAmount(cashOpeningBalance)} · Cash receipts: ${formatFullAmount(displayedCashRevenue)} · Petty expenses: ${formatFullAmount(pettyCashOutTotal)}`}
@@ -1572,7 +1588,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 />
                 <StatCard
                   icon={<CreditCard size={18} className="text-blue-600" />}
-                  label="Bank / Card closing balance"
+                  label="Bank / Card movement today"
                   value={displayedBalanceCards.card}
                   color="text-blue-600"
                   note={`Opening: ${bankCardOpeningBalance === null ? "unavailable" : formatFullAmount(bankCardOpeningBalance)} · Card receipts: ${formatFullAmount(displayedCardRevenue)}`}
@@ -1580,7 +1596,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 />
                 <StatCard
                   icon={<Smartphone size={18} className="text-yellow-600" />}
-                  label="MTN closing balance"
+                  label="MTN movement today"
                   value={displayedBalanceCards.mtn}
                   color="text-yellow-600"
                   note={`Opening: ${mtnOpeningBalance === null ? "unavailable" : formatFullAmount(mtnOpeningBalance)} · Receipts: ${formatFullAmount(displayedMtnRevenue)}`}
@@ -1588,7 +1604,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 />
                 <StatCard
                   icon={<Smartphone size={18} className="text-rose-600" />}
-                  label="Airtel closing balance"
+                  label="Airtel movement today"
                   value={displayedBalanceCards.airtel}
                   color="text-rose-600"
                   note={`Opening: ${airtelOpeningBalance === null ? "unavailable" : formatFullAmount(airtelOpeningBalance)} · Receipts: ${formatFullAmount(displayedAirtelRevenue)}`}

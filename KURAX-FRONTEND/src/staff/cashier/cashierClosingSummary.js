@@ -20,9 +20,23 @@ export function getCashierClosingCardValues(summary) {
   };
 }
 
-export function getCashierBalanceCardValues({ dayClosed, cash, card, mtn, airtel }) {
+export function getCashierBalanceCardValues({
+  dayClosed,
+  cashMovement,
+  cardOpening,
+  cardClosing,
+  mtnOpening,
+  mtnClosing,
+  airtelOpening,
+  airtelClosing,
+}) {
   if (dayClosed) {
     return { cash: 0, card: 0, mtn: 0, airtel: 0 };
   }
-  return { cash, card, mtn, airtel };
+  return {
+    cash: Number(cashMovement) || 0,
+    card: (Number(cardClosing) || 0) - (Number(cardOpening) || 0),
+    mtn: (Number(mtnClosing) || 0) - (Number(mtnOpening) || 0),
+    airtel: (Number(airtelClosing) || 0) - (Number(airtelOpening) || 0),
+  };
 }

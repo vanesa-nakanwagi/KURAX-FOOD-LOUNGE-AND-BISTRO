@@ -33,13 +33,16 @@ test("restores the cashier collection and counter figures from the closing snaps
   });
 });
 
-test("clears the cashier balance cards after close while preserving balances on an open day", () => {
+test("shows daily channel movement and clears figures after close", () => {
   assert.deepEqual(getCashierBalanceCardValues({
     dayClosed: true,
-    cash: 715000,
-    card: 95000,
-    mtn: 10000,
-    airtel: 4000,
+    cashMovement: 5000,
+    cardOpening: 90000,
+    cardClosing: 95000,
+    mtnOpening: 8000,
+    mtnClosing: 10000,
+    airtelOpening: 3000,
+    airtelClosing: 4000,
   }), {
     cash: 0,
     card: 0,
@@ -49,14 +52,33 @@ test("clears the cashier balance cards after close while preserving balances on 
 
   assert.deepEqual(getCashierBalanceCardValues({
     dayClosed: false,
-    cash: 715000,
-    card: 95000,
-    mtn: 10000,
-    airtel: 4000,
+    cashMovement: 5000,
+    cardOpening: 90000,
+    cardClosing: 95000,
+    mtnOpening: 8000,
+    mtnClosing: 10000,
+    airtelOpening: 3000,
+    airtelClosing: 4000,
   }), {
-    cash: 715000,
-    card: 95000,
-    mtn: 10000,
-    airtel: 4000,
+    cash: 5000,
+    card: 5000,
+    mtn: 2000,
+    airtel: 1000,
+  });
+
+  assert.deepEqual(getCashierBalanceCardValues({
+    dayClosed: false,
+    cashMovement: 0,
+    cardOpening: 180000,
+    cardClosing: 180000,
+    mtnOpening: 10000,
+    mtnClosing: 10000,
+    airtelOpening: 0,
+    airtelClosing: 0,
+  }), {
+    cash: 0,
+    card: 0,
+    mtn: 0,
+    airtel: 0,
   });
 });
