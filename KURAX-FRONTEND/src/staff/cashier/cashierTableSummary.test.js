@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { creditBalance, getTableSummary } from "./cashierTableSummary.js";
+import { creditBalance, getTableSummary, itemTotal } from "./cashierTableSummary.js";
+
+test("table item total remains available to the rendered card", () => {
+  assert.equal(itemTotal({ price: 2500, quantity: 2 }), 5000);
+});
 
 test("tables with valid outstanding credit are classified as credit, not open", () => {
   const summary = getTableSummary({

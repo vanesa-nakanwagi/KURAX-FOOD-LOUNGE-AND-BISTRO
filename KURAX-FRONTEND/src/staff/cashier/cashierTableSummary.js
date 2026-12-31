@@ -4,7 +4,7 @@ import {
   getOrderItemPayableAmount,
 } from "../../utils/orderItemAmounts.js";
 
-function itemTotal(item) {
+export function itemTotal(item) {
   return getOrderItemPayableAmount(item);
 }
 

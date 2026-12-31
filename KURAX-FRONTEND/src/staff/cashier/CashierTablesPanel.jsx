@@ -3,7 +3,7 @@ import { AlertCircle, BookOpen, CheckCircle2, Clock3, Crown, RefreshCw, Search, 
 import API_URL from "../../config/api";
 import { cashierAuthHeaders } from "./cashierApi";
 import Pagination from "../components/Pagination";
-import { creditBalance, getTableSummary, isVoided, itemPaymentLabel } from "./cashierTableSummary";
+import { creditBalance, getTableSummary, isVoided, itemPaymentLabel, itemTotal } from "./cashierTableSummary";
 
 const TABLE_FILTERS = ["All", "Open", "Closed", "Credits", "Voided"];
 

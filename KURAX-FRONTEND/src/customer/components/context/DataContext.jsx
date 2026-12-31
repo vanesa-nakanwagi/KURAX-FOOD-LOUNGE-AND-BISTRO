@@ -231,11 +231,16 @@ export const DataProvider = ({ children, skipInitialLoad = false }) => {
 
   const fetchPettyCash = useCallback(async (date) => {
     const d = date || businessDate;
+    if (String(currentUser?.role || '').toUpperCase() !== 'CASHIER' || !currentUser.token) return;
     try {
-      const res = await fetch(`${API_URL}/api/summaries/petty-cash?date=${d}`);
-      if (res.ok) setPettyCash(await res.json());
+      const res = await fetch(`${API_URL}/api/summaries/petty-cash?date=${d}`, {
+        headers: { Authorization: `Bearer ${currentUser.token}` },
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || `Petty cash request failed: ${res.status}`);
+      setPettyCash(result);
     } catch (err) { console.error("fetchPettyCash error:", err); }
-  }, [businessDate]);
+  }, [businessDate, currentUser]);
 
   const fetchTargets = useCallback(async () => {
     try {
