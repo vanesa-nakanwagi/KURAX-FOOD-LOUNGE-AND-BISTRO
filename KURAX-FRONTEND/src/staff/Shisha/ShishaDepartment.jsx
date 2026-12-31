@@ -900,23 +900,71 @@ export default function ShishaDepartment({ requiredRole = null }) {
           </aside>
         </>
       )}
-      <header className="border-b border-zinc-200 bg-white pt-16 md:pt-0">
+      {isSidebarNav && (
+        <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-gray-200 bg-white md:flex">
+          <div className="flex items-center gap-3 border-b border-gray-200 p-5">
+            <img src={kuraxLogo} alt="Kurax" className="h-10 w-10 shrink-0 rounded-xl border border-yellow-500/30 object-cover" />
+            <div className="min-w-0">
+              <p className="truncate text-[11px] font-black uppercase leading-none tracking-tighter text-gray-900">KURAX FOOD LOUNGE</p>
+              <p className="mt-1 text-[8px] font-bold uppercase tracking-widest text-yellow-600">SHISHA DEPARTMENT</p>
+            </div>
+          </div>
+          <div className="mx-3 mb-2 mt-4 flex items-center gap-3 rounded-xl border border-gray-200 bg-gray-50 px-3 py-3">
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-yellow-500 text-base font-black text-black">
+              {session.name?.trim()?.[0]?.toUpperCase() || 'S'}
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-black text-gray-900">{session.name}</p>
+              <p className="mt-0.5 text-[9px] font-bold uppercase tracking-widest text-gray-500">{role.replaceAll('_', ' ')}</p>
+            </div>
+          </div>
+          <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-3" aria-label="Shisha HOD navigation">
+            {navItems.map(([key, label, Icon]) => (
+              <NavLink
+                key={key}
+                to={getShishaTabUrl(role, key)}
+                end
+                aria-label={navBadgeLabel(key, label)}
+                className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold transition-all ${tab === key ? 'bg-yellow-500 text-black shadow-sm shadow-yellow-500/20' : 'text-gray-600 hover:bg-gray-100'}`}
+              >
+                <Icon size={18} className={tab === key ? 'text-black' : 'text-yellow-500'} />
+                <span className="truncate">{label}</span>
+                {navBadgeCounts[key] > 0 && (
+                  <span className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[8px] font-black ${tab === key ? 'bg-black text-yellow-500' : 'bg-yellow-500 text-black'}`}>
+                    {navBadgeCounts[key] > 9 ? '9+' : navBadgeCounts[key]}
+                  </span>
+                )}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="border-t border-gray-200 px-3 pb-5 pt-3">
+            <button
+              type="button"
+              onClick={signOut}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-bold text-gray-500 transition-all hover:bg-gray-100 hover:text-red-600"
+            >
+              <LogOut size={18} /> Sign out
+            </button>
+          </div>
+        </aside>
+      )}
+      <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white/90 pt-16 backdrop-blur-md md:ml-64 md:pt-0">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-4 sm:gap-4 sm:px-5 md:px-8">
           <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-zinc-900 text-amber-300"><Flame size={21} /></span><div><p className="text-xs font-black uppercase tracking-[0.18em]">Kurax · Internal</p><p className="text-xs text-zinc-500">Shisha Department</p></div></div>
           <div className="flex items-center gap-3"><span className="hidden text-right sm:block"><span className="block text-sm font-bold">{session.name}</span><span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{role.replaceAll('_', ' ')}</span></span><Button tone="quiet" onClick={loadData}><RefreshCw size={15} /> Refresh</Button><Button tone="quiet" onClick={signOut}><LogOut size={15} /> Sign out</Button></div>
         </div>
       </header>
-      <div className="mx-auto max-w-[1440px] px-3 py-5 sm:px-5 md:px-8 md:py-8">
+      <div className="mx-auto max-w-[1440px] px-3 py-5 sm:px-5 md:ml-64 md:px-8 md:py-8">
         <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div><p className="text-xs font-bold uppercase tracking-[0.18em] text-amber-700">{isHod ? 'Department control' : isWaiter ? 'Floor service' : isChef ? 'Preparation station' : 'Management visibility'}</p><h1 className="mt-1 text-2xl font-black tracking-tight sm:text-3xl">{isHod ? 'Shisha station' : isWaiter ? 'Shisha Waiter' : isChef ? 'Mixer orders' : 'Shisha sales'}</h1></div>
           <div className="text-xs font-medium text-zinc-500">Separate from restaurant orders and cashiering</div>
         </div>
 
-        <div className={isSidebarNav ? 'grid items-start gap-5 md:grid-cols-[200px_minmax(0,1fr)]' : ''}>
+        <div>
           <nav
             id="shisha-workspace-navigation"
             className={`mb-6 ${isSidebarNav
-              ? 'hidden border-r border-zinc-200 md:sticky md:top-4 md:mb-0 md:flex md:flex-col md:pb-0 md:pr-3'
+              ? 'hidden'
               : 'flex gap-1 overflow-x-auto border-b border-zinc-200'}`}
             aria-label="Shisha workspace"
           >
