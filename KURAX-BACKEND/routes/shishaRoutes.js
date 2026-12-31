@@ -981,11 +981,11 @@ router.post('/orders/:id/assign', requireRoles('SHISHA_HOD'), async (req, res) =
   }
 });
 
-router.post('/production/work/:workId/claim', requireRoles('SHISHA_HOD'), async (req, res) => {
+router.post('/production/work/:workId/claim', requireRoles('SHISHA_HOD', 'SHISHA_CHEF'), async (req, res) => {
   const workId = Number(req.params.workId);
   const pin = String(req.body?.pin || '').trim();
   if (!Number.isInteger(workId) || workId < 1 || !/^\d{4,8}$/.test(pin)) {
-    return fail(res, 400, 'Enter a valid 4-8 digit mixer PIN to claim this item.');
+    return fail(res, 400, 'Enter your 4-8 digit Shisha PIN to claim this item.');
   }
 
   try {
@@ -995,15 +995,13 @@ router.post('/production/work/:workId/claim', requireRoles('SHISHA_HOD'), async 
     );
     if (attempt.rows[0]?.locked) return fail(res, 429, 'Too many invalid PIN attempts. Try again later.');
 
-    const candidates = await pool.query(
+    const claimantResult = await pool.query(
       `SELECT id, name, pin_salt, pin_hash FROM public.shisha_staff
-       WHERE role='SHISHA_CHEF' AND is_active=true`
+       WHERE id=$1 AND role=$2 AND is_active=true`,
+      [req.actor.id, req.actor.role]
     );
-    const matches = [];
-    for (const person of candidates.rows) {
-      if (await verifyPin(pin, person.pin_salt, person.pin_hash)) matches.push(person);
-    }
-    if (matches.length !== 1) {
+    const claimant = claimantResult.rows[0];
+    if (!claimant || !(await verifyPin(pin, claimant.pin_salt, claimant.pin_hash))) {
       await pool.query(
         `INSERT INTO public.shisha_production_pin_attempts (staff_id, failures, locked_until)
          VALUES ($1, 1, NULL)
@@ -1020,11 +1018,10 @@ router.post('/production/work/:workId/claim', requireRoles('SHISHA_HOD'), async 
              updated_at=NOW()`,
         [req.actor.id]
       );
-      return fail(res, 401, 'Invalid mixer PIN.');
+      return fail(res, 401, 'Invalid Shisha PIN.');
     }
     await pool.query('DELETE FROM public.shisha_production_pin_attempts WHERE staff_id=$1', [req.actor.id]);
 
-    const claimant = matches[0];
     const client = await pool.connect();
     try {
       await client.query('BEGIN');

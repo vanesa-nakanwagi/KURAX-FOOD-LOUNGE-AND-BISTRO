@@ -1280,6 +1280,7 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
   };
   const hasAnyClaimedWork = (order.items || []).some(item => item.production_staff_id);
   const openStationItems = getOpenStationItems(order);
+  const canClaimStationItem = ['SHISHA_HOD', 'SHISHA_CHEF'].includes(role);
   const itemsAwaitingNotification = openStationItems.filter(item => {
     const status = String(item.production_status || '').toLowerCase();
     const notificationStatus = String(item.notification_status || '').toLowerCase();
@@ -1332,7 +1333,7 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
     }
     return notifiedCount;
   }, count => `Waiter notified for all ${count} Shisha items.`);
-  const displayedItems = role === 'SHISHA_HOD' ? openStationItems : (order.items || []);
+  const displayedItems = canClaimStationItem ? openStationItems : (order.items || []);
   const total = money(order.total_amount);
   return (
     <article className="rounded-xl border border-zinc-200 bg-white p-5">
@@ -1360,7 +1361,7 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
             {item.production_staff_name ? ` · ${item.production_staff_name}` : ' · Unclaimed'}
             {item.claimed_at ? ` · Claimed ${new Date(item.claimed_at).toLocaleString()}` : ''}
           </p>}
-          {role === 'SHISHA_HOD' && item.production_status === 'Unclaimed' && claimingItemId === item.id && (
+          {canClaimStationItem && item.production_status === 'Unclaimed' && claimingItemId === item.id && (
             <form onSubmit={async event => {
               event.preventDefault();
               const succeeded = await runAction(
@@ -1368,19 +1369,19 @@ function OrderCard({ order, role, staffId, token, runAction, refreshData, busy }
                   method: 'POST',
                   body: { pin: claimPin },
                 }),
-                `${item.name} claimed by its verified mixer.`
+                `${item.name} claimed by you.`
               );
               if (succeeded) {
                 setClaimingItemId(null);
                 setClaimPin('');
               }
             }} className="mt-2 flex flex-wrap items-center gap-2">
-              <input aria-label={`Mixer PIN for ${item.name}`} type="password" inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} required value={claimPin} onChange={event => setClaimPin(event.target.value.replace(/\D/g, ''))} placeholder="Mixer PIN" className="w-32 rounded-md border border-zinc-200 px-2 py-1.5 text-xs tracking-widest" />
+              <input aria-label={`Your Shisha PIN for ${item.name}`} type="password" inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} required value={claimPin} onChange={event => setClaimPin(event.target.value.replace(/\D/g, ''))} placeholder="Your Shisha PIN" className="w-32 rounded-md border border-zinc-200 px-2 py-1.5 text-xs tracking-widest" />
               <Button type="submit" tone="accent" disabled={busy}>Verify PIN</Button>
               <Button type="button" tone="quiet" disabled={busy} onClick={() => { setClaimingItemId(null); setClaimPin(''); }}>Cancel</Button>
             </form>
           )}
-          {role === 'SHISHA_HOD' && item.production_status === 'Unclaimed' && claimingItemId !== item.id && (
+          {canClaimStationItem && item.production_status === 'Unclaimed' && claimingItemId !== item.id && (
             <div className="mt-2"><Button tone="quiet" disabled={busy} onClick={() => setClaimingItemId(item.id)}>Claim item</Button></div>
           )}
           {role === 'SHISHA_HOD' && ['Claimed', 'Preparing', 'Completed'].includes(item.production_status) && !item.notified_at && (

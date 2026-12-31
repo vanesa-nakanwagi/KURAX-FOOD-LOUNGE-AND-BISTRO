@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { scryptSync } from 'node:crypto';
 import express from 'express';
 import { once } from 'node:events';
 
@@ -50,6 +51,86 @@ function mockAuth(actor) {
   };
   return () => { pool.query = originalQuery; };
 }
+
+test('Shisha HODs and mixers can claim items using their own PIN', async () => {
+  for (const actor of [
+    { id: 50, name: 'Shisha HOD', email: 'hod@kurax.test', role: 'SHISHA_HOD' },
+    { id: 51, name: 'Shisha Mixer', email: 'mixer@kurax.test', role: 'SHISHA_CHEF' },
+  ]) {
+    const restoreAuth = mockAuth(actor);
+    const authQuery = pool.query;
+    const originalConnect = pool.connect;
+    const poolCalls = [];
+    const clientCalls = [];
+    const pin = '4826';
+    const pinSalt = `shisha-pin-test-salt-${actor.id}`;
+    const work = { id: actor.id + 37, order_id: 7, status: 'Unclaimed', staff_id: null };
+    const claimed = {
+      ...work,
+      status: 'Claimed',
+      staff_id: actor.id,
+      staff_name: actor.name,
+    };
+    pool.query = async (sql, params = []) => {
+      poolCalls.push({ sql, params });
+      if (sql.includes('SELECT locked_until > NOW() AS locked')) return { rows: [{ locked: false }] };
+      if (sql.includes('WHERE id=$1 AND role=$2 AND is_active=true')) {
+        return {
+          rows: [{
+            id: actor.id,
+            name: actor.name,
+            pin_salt: pinSalt,
+            pin_hash: scryptSync(pin, pinSalt, 64).toString('hex'),
+          }],
+        };
+      }
+      if (sql.includes('DELETE FROM public.shisha_production_pin_attempts')) return { rows: [] };
+      return authQuery(sql, params);
+    };
+    pool.connect = async () => ({
+      async query(sql, params = []) {
+        clientCalls.push({ sql, params });
+        if (sql.includes('SELECT order_id FROM public.shisha_production_work')) {
+          return { rows: [{ order_id: work.order_id }] };
+        }
+        if (sql.includes('SELECT * FROM public.shisha_production_work')) return { rows: [work] };
+        if (sql.includes('UPDATE public.shisha_production_work')) return { rows: [claimed] };
+        return { rows: [] };
+      },
+      release() {},
+    });
+
+    try {
+      await withServer(async url => {
+        const response = await fetch(`${url}/api/shisha/production/work/${work.id}/claim`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${authToken(actor.role, actor.id)}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ pin }),
+        });
+        const result = await response.json();
+
+        assert.equal(response.status, 200);
+        assert.equal(result.claimant_id, actor.id);
+        assert.equal(result.staff_id, actor.id);
+        assert.equal(result.staff_name, actor.name);
+        assert.ok(poolCalls.some(({ sql, params }) =>
+          sql.includes('WHERE id=$1 AND role=$2') && params[0] === actor.id && params[1] === actor.role
+        ));
+        assert.ok(clientCalls.some(({ sql, params }) =>
+          sql.includes('UPDATE public.shisha_production_work')
+            && params[0] === actor.id
+            && params[1] === actor.name
+        ));
+      });
+    } finally {
+      pool.connect = originalConnect;
+      restoreAuth();
+    }
+  }
+});
 
 test('Shisha waiter cannot submit a payment method in a payment request', async () => {
   const actor = { id: 21, name: 'Shisha Waiter', email: 'waiter@kurax.test', role: 'SHISHA_WAITER' };
