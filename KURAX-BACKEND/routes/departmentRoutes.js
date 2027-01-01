@@ -159,6 +159,8 @@ export async function departmentOrderSalesSummary(department, from, to) {
        COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_sales,
        COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_order_value,
        COALESCE(SUM(${netSalesAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS payable_amount,
+       COALESCE(SUM(GREATEST(COALESCE(NULLIF(${source.item}->>'complimentaryWaivedAmount','')::numeric,0),0))
+         FILTER (WHERE ${source.recognizedItem}),0) AS complimentary_waived_amount,
        COALESCE(SUM(${collectedAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS amount_collected,
        COALESCE(SUM(${collectedAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS actual_revenue_collected
      ${source.fromWhere}`,

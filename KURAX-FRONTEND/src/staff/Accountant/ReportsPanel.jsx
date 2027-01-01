@@ -41,10 +41,11 @@ function buildReportSections(reportType, data) {
         rows: [...revenueRows, ["Gross Sales", Number(data.grossSales || 0)]],
       },
       {
-        title: "Less: Discounts and Approved Voids",
+        title: "Less: Discounts, Complimentary Waivers and Approved Voids",
         columns: ["Adjustment", "Amount (UGX)"],
         rows: [
-          ["Discounts and complimentary waivers", Number(data.totalDiscounts || 0)],
+          ["Discounts", Number(data.totalDiscounts || 0)],
+          ["Complimentary waivers", Number(data.complimentaryWaived || 0)],
           ["Approved voids", Number(data.voidedSales || 0)],
           ["Net Sales", Number(data.netSales ?? data.totalRevenue ?? 0)],
         ],

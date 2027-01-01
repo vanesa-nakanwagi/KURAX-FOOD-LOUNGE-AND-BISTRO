@@ -1568,6 +1568,7 @@ export async function getTrialBalance(startDate, endDate, startTime = null, endT
 export function calculateIncomeStatementTotals({
   salesByCode = {},
   voidsByCode = {},
+  complimentaryWaived = 0,
   inventoryOpening = 0,
   openingInventoryAdditions = 0,
   inventoryPurchases = 0,
@@ -1583,15 +1584,17 @@ export function calculateIncomeStatementTotals({
     return [code, Number(sales.gross || 0) + Number(voids.gross || 0)];
   }));
   const grossSales = Object.values(revenue).reduce((sum, amount) => sum + amount, 0);
-  const totalDiscounts = revenueCodes.reduce((sum, code) => {
+  const totalSalesAdjustments = revenueCodes.reduce((sum, code) => {
     const sales = salesByCode[code] || {};
     const voids = voidsByCode[code] || {};
     return sum
       + Math.max(0, Number(sales.gross || 0) - Number(sales.net || 0))
       + Math.max(0, Number(voids.gross || 0) - Number(voids.net || 0));
   }, 0);
+  const complimentaryWaivedAmount = Math.max(0, Number(complimentaryWaived) || 0);
+  const totalDiscounts = Math.max(0, totalSalesAdjustments - complimentaryWaivedAmount);
   const voidedSales = revenueCodes.reduce((sum, code) => sum + Number(voidsByCode[code]?.net || 0), 0);
-  const netSales = grossSales - totalDiscounts - voidedSales;
+  const netSales = grossSales - totalDiscounts - complimentaryWaivedAmount - voidedSales;
   const openingInventoryValue = Number(inventoryOpening || 0)
     + Number(openingInventoryAdditions || 0);
   const formulaCostOfGoodsSold = openingInventoryValue
@@ -1614,6 +1617,7 @@ export function calculateIncomeStatementTotals({
     revenue,
     grossSales,
     totalDiscounts,
+    complimentaryWaived: complimentaryWaivedAmount,
     voidedSales,
     netSales,
     costOfGoodsSold,
@@ -1708,7 +1712,11 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
                 THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) END AS menu_discount_amount,
               CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
                         OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-                THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) END AS special_discount_amount
+                THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) END AS special_discount_amount,
+              CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
+                        OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
+                THEN 0 ELSE GREATEST(COALESCE(NULLIF(item->>'complimentaryWaivedAmount', '')::numeric, 0), 0)
+              END AS complimentary_waived_amount
        FROM public.orders o
        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) AS order_items(item)
        LEFT JOIN LATERAL (
@@ -1845,6 +1853,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   const getSummary = (summary) => ({
     gross: Number(summary.total_sales || 0),
     net: Number(summary.payable_amount || 0),
+    complimentaryWaived: Number(summary.complimentary_waived_amount || 0),
   });
   const salesByCode = {
     '4001': getSummary(kitchenSales),
@@ -1852,12 +1861,16 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     '4003': getSummary(baristaSales),
     '4005': { gross: 0, net: 0 },
   };
+  let complimentaryWaived = salesByCode['4001'].complimentaryWaived
+    + salesByCode['4002'].complimentaryWaived
+    + salesByCode['4003'].complimentaryWaived;
   const otherSalesRows = salesResult.rows.filter((row) =>
     resolveIncomeStatementRevenueCode(row.station, row.category) === '4005'
   );
   for (const row of otherSalesRows) {
     salesByCode['4005'].gross += Number(row.gross_amount ?? row.amount ?? 0);
     salesByCode['4005'].net += Number(row.amount || 0);
+    complimentaryWaived += Number(row.complimentary_waived_amount || 0);
   }
   const voidsByCode = {};
   for (const row of refundsResult.rows) {
@@ -1886,6 +1899,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   const totals = calculateIncomeStatementTotals({
     salesByCode,
     voidsByCode,
+    complimentaryWaived,
     inventoryOpening,
     openingInventoryAdditions,
     inventoryPurchases: purchases,

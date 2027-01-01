@@ -225,7 +225,7 @@ test('income statement reconciles departmental sales and posted inventory roll-f
         { code: '5011', name: 'Sundry', category: 'Expense', credit_total: '0', debit_total: '20' },
       ] };
     }
-    if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
+    if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
       const summaries = [
         { total_sales: '100', payable_amount: '90' },
         { total_sales: '50', payable_amount: '50' },
@@ -366,7 +366,7 @@ test('income statement excludes source orders that have cashier payment copies',
         ],
       };
     }
-    if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
+    if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
       const summaries = [
         { total_sales: '35000', payable_amount: '35000' },
         {},
@@ -424,10 +424,14 @@ test('income statement excludes fully waived items and reports voids separately'
         ],
       };
     }
-    if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
+    if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
       const current = salesRows[0] || {};
-      const summary = departmentSummaryIndex++ % 3 === 0
-        ? { total_sales: current.gross_amount || '0', payable_amount: current.amount || '0' }
+      const summary = departmentSummaryIndex++ % 3 === 0 && current.station !== 'Other'
+        ? {
+          total_sales: current.gross_amount || '0',
+          payable_amount: current.amount || '0',
+          complimentary_waived_amount: current.complimentary_waived_amount || '0',
+        }
         : {};
       return { rows: [summary] };
     }
@@ -436,20 +440,47 @@ test('income statement excludes fully waived items and reports voids separately'
     return { rows: [] };
   });
 
-  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '5000' }];
+  salesRows = [{
+    station: 'Kitchen',
+    category: 'Food',
+    amount: '0',
+    gross_amount: '5000',
+    complimentary_waived_amount: '5000',
+  }];
   const fullComp = await getIncomeStatement('2026-12-26', '2026-12-26');
   assert.equal(fullComp.totalRevenue, 0);
   assert.equal(fullComp.grossSales, 5000);
+  assert.equal(fullComp.totalDiscounts, 0);
+  assert.equal(fullComp.complimentaryWaived, 5000);
 
   salesRows = [{ station: 'Kitchen', category: 'Food', amount: '4000', gross_amount: '4000' }];
   const partialComp = await getIncomeStatement('2026-12-26', '2026-12-26');
   assert.equal(partialComp.totalRevenue, 4000);
 
-  salesRows = [{ station: 'Kitchen', category: 'Food', amount: '10000', gross_amount: '15000' }];
+  salesRows = [{
+    station: 'Kitchen',
+    category: 'Food',
+    amount: '9000',
+    gross_amount: '15000',
+    complimentary_waived_amount: '5000',
+  }];
   const partlyPaidAndWaived = await getIncomeStatement('2026-12-26', '2026-12-26');
-  assert.equal(partlyPaidAndWaived.totalRevenue, 10000);
+  assert.equal(partlyPaidAndWaived.totalRevenue, 9000);
   assert.equal(partlyPaidAndWaived.grossSales, 15000);
-  assert.equal(partlyPaidAndWaived.totalDiscounts, 5000);
+  assert.equal(partlyPaidAndWaived.totalDiscounts, 1000);
+  assert.equal(partlyPaidAndWaived.complimentaryWaived, 5000);
+
+  salesRows = [{
+    station: 'Other',
+    category: 'Other',
+    amount: '3000',
+    gross_amount: '5000',
+    complimentary_waived_amount: '2000',
+  }];
+  const otherComp = await getIncomeStatement('2026-12-26', '2026-12-26');
+  assert.equal(otherComp.totalRevenue, 3000);
+  assert.equal(otherComp.totalDiscounts, 0);
+  assert.equal(otherComp.complimentaryWaived, 2000);
 
   salesRows = [{ station: 'Kitchen', category: 'Food', amount: '0', gross_amount: '0' }];
   refundRows = [{ station: 'Kitchen', category: 'Food', amount: '4000', gross_amount: '4000' }];
@@ -463,7 +494,7 @@ test('income statement excludes fully waived items and reports voids separately'
   assert.match(refundProjection, /GREATEST\(/);
   assert.match(refundProjection, /complimentaryWaivedAmount/);
   const salesQuery = queries.find((sql) => sql.includes('FROM public.orders o'));
-  const departmentSalesQuery = queries.find((sql) => sql.includes('COUNT(DISTINCT o.id) FILTER'));
+  const departmentSalesQuery = queries.find((sql) => sql.includes('AS total_orders') && sql.includes('AS payable_amount'));
   assert.match(salesQuery, /complimentaryWaivedAmount/);
   assert.match(departmentSalesQuery, /UPPER\(COALESCE\(order_items\.item->>'payment_method', ''\)\) = 'COMPLIMENTARY'/);
   assert.match(departmentSalesQuery, /complimentaryWaivedAmount/);
@@ -481,7 +512,7 @@ test('income statement includes approved voids in gross sales and nets them exac
         ],
       };
     }
-    if (sql.includes('COUNT(DISTINCT o.id) FILTER')) {
+    if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
       const summaries = [
         { total_sales: '60000', payable_amount: '55000' },
         { total_sales: '90000', payable_amount: '90000' },
