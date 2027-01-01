@@ -498,7 +498,12 @@ router.get("/staff-sales-performance", async (req, res) => {
       staffFilters.push(`s.role = $${staffParams.length}`);
     }
     const staffResult = await pool.query(`
-      SELECT s.id AS staff_id, s.name AS staff_name, s.role
+      SELECT
+        s.id AS staff_id,
+        s.name AS staff_name,
+        s.role,
+        COALESCE(s.monthly_income_target, 0) AS monthly_target,
+        COALESCE(s.daily_order_target, 0) AS daily_order_goal
       FROM staff s
       WHERE ${staffFilters.join(' AND ')}
       ORDER BY s.name ASC
@@ -509,6 +514,7 @@ router.get("/staff-sales-performance", async (req, res) => {
       orders_count: 0,
       items_count: 0,
       total_sales: 0,
+      settled_credits: 0,
       payment_breakdown: {}
     }]));
     const dailyMap = new Map();
@@ -524,6 +530,9 @@ router.get("/staff-sales-performance", async (req, res) => {
           orders_count: 0,
           items_count: 0,
           total_sales: 0,
+          settled_credits: 0,
+          monthly_target: 0,
+          daily_order_goal: 0,
           payment_breakdown: {}
         });
       }
@@ -554,9 +563,66 @@ router.get("/staff-sales-performance", async (req, res) => {
       dailyMap.set(day, dayRow);
     });
 
+    const creditParams = [];
+    const addCreditParam = value => {
+      creditParams.push(value);
+      return `$${creditParams.length}`;
+    };
+    const creditConditions = ["c.status IN ('FullySettled', 'PartiallySettled')"];
+    const creditBusinessDate = "COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi'))";
+    if (startDate) creditConditions.push(`${creditBusinessDate} >= ${addCreditParam(startDate)}`);
+    if (endDate) creditConditions.push(`${creditBusinessDate} <= ${addCreditParam(endDate)}`);
+    if (startTime) {
+      creditConditions.push(`(cs.created_at AT TIME ZONE 'Africa/Nairobi')::time >= ${addCreditParam(startTime)}::time`);
+    }
+    if (endTime) {
+      creditConditions.push(`(cs.created_at AT TIME ZONE 'Africa/Nairobi')::time <= ${addCreditParam(endTime)}::time`);
+    }
+    const creditRows = await pool.query(`
+      SELECT
+        COALESCE(c.waiter_name, c.forwarded_by, 'Unknown') AS staff_name,
+        COALESCE(SUM(cs.amount_paid), 0) AS settled_credits
+      FROM credits c
+      JOIN credit_settlements cs ON cs.credit_id = c.id
+      WHERE ${creditConditions.join(' AND ')}
+      GROUP BY COALESCE(c.waiter_name, c.forwarded_by, 'Unknown')
+    `, creditParams);
+
+    const normalizeStaffName = name => String(name || '').trim().toLowerCase();
+    creditRows.rows.forEach(credit => {
+      const matchingStaff = Array.from(staffMap.values()).find(
+        row => normalizeStaffName(row.staff_name) === normalizeStaffName(credit.staff_name)
+      );
+      if (matchingStaff) {
+        matchingStaff.settled_credits += Number(credit.settled_credits) || 0;
+      } else if (!staffId && (!role || role.toUpperCase() === 'WAITER')) {
+        const key = `credit:${normalizeStaffName(credit.staff_name)}`;
+        staffMap.set(key, {
+          staff_id: null,
+          staff_name: credit.staff_name,
+          role: 'WAITER',
+          orders_count: 0,
+          items_count: 0,
+          total_sales: 0,
+          settled_credits: Number(credit.settled_credits) || 0,
+          monthly_target: 0,
+          daily_order_goal: 0,
+          payment_breakdown: {}
+        });
+      }
+    });
+
     const staff = Array.from(staffMap.values()).map(row => ({
       ...row,
       total_sales: Number(row.total_sales.toFixed(2)),
+      gross_revenue: Number(row.total_sales.toFixed(2)),
+      settled_credits: Number(row.settled_credits.toFixed(2)),
+      total_collected: Number((row.total_sales + row.settled_credits).toFixed(2)),
+      monthly_target: Number(row.monthly_target) || 0,
+      daily_order_goal: Number(row.daily_order_goal) || 0,
+      progress: Number(row.monthly_target) > 0
+        ? Number(((row.total_sales / Number(row.monthly_target)) * 100).toFixed(1))
+        : 0,
       average_sales_per_day: startDate && endDate
         ? Number((row.total_sales / Math.max(1, Math.ceil((new Date(endDate) - new Date(startDate)) / 86400000) + 1)).toFixed(2))
         : Number(row.total_sales.toFixed(2))
@@ -565,6 +631,10 @@ router.get("/staff-sales-performance", async (req, res) => {
     const totalOrders = staff.reduce((sum, row) => sum + row.orders_count, 0);
     const totalItems = staff.reduce((sum, row) => sum + row.items_count, 0);
     const totalSales = staff.reduce((sum, row) => sum + row.total_sales, 0);
+    const totalSettledCredits = staff.reduce((sum, row) => sum + row.settled_credits, 0);
+    const totalMonthlyTarget = staff.reduce((sum, row) => sum + row.monthly_target, 0);
+    const totalDailyOrderGoal = staff.reduce((sum, row) => sum + row.daily_order_goal, 0);
+    const totalRevenue = totalSales + totalSettledCredits;
 
     res.json({
       staff,
@@ -574,6 +644,13 @@ router.get("/staff-sales-performance", async (req, res) => {
         total_orders: totalOrders,
         total_items: totalItems,
         total_sales: Number(totalSales.toFixed(2)),
+        total_gross: Number(totalSales.toFixed(2)),
+        total_credit_settled: Number(totalSettledCredits.toFixed(2)),
+        total_revenue: Number(totalRevenue.toFixed(2)),
+        total_collected: Number(totalRevenue.toFixed(2)),
+        monthly_target: Number(totalMonthlyTarget.toFixed(2)),
+        daily_order_goal: Number(totalDailyOrderGoal.toFixed(2)),
+        progress: totalMonthlyTarget > 0 ? Number(((totalSales / totalMonthlyTarget) * 100).toFixed(1)) : 0,
         active_staff: staff.filter(row => row.orders_count > 0).length
       },
       filters: { startDate: startDate || null, endDate: endDate || null, staffId: staffId || null, role: role || null, paymentStatus }
@@ -1778,7 +1855,7 @@ router.get('/export-staff-pdf', async (req, res) => {
     currentY += 20;
     const summaryHeaders = ['Metric', 'Value'];
     const summaryData = [
-      ['Collected Before Expenses',     `UGX ${totalRevenue.toLocaleString()}`],
+      ['Total Revenue Made by All Staff', `UGX ${totalRevenue.toLocaleString()}`],
       ['Gross Sales',                    `UGX ${totalGross.toLocaleString()}`],
       ['Credit Settlements',             `UGX ${totalSettledCredits.toLocaleString()}`],
     ];
@@ -1812,8 +1889,8 @@ router.get('/export-staff-pdf', async (req, res) => {
       doc.font('Helvetica-Bold').fontSize(12).fillColor('#000000').text('STAFF BREAKDOWN', margin, currentY);
       currentY += 20;
 
-      const headers   = ['Staff Name', 'Role', 'Orders', 'Gross Sales', 'Credits Settled', 'Collected', 'Monthly Target', 'Daily Order Goal', 'Progress'];
-      const colWidths = [60, 35, 30, 55, 55, 60, 65, 45, 45];
+      const headers   = ['Staff Name', 'Role', 'Orders', 'Gross Sales', 'Credits Settled', 'Credit Collected/Paid', 'Monthly Target', 'Daily Order Goal', 'Progress'];
+      const colWidths = [60, 35, 30, 55, 55, 75, 65, 45, 45];
       const tableWidth = colWidths.reduce((a, b) => a + b, 0);
       const startX = margin;
 
@@ -1857,6 +1934,32 @@ router.get('/export-staff-pdf', async (req, res) => {
         row.forEach((cell, i) => { doc.text(cell, rx + 2, currentY + 4); rx += colWidths[i]; });
         currentY += 16;
       });
+
+      if (currentY > 750) {
+        doc.addPage();
+        currentY = 50;
+        doc.font('Helvetica-Bold').fontSize(12).fillColor('#000000').text('STAFF BREAKDOWN TOTALS', margin, currentY);
+        currentY += 20;
+      }
+      const totalMonthlyTarget = staffData.reduce((sum, staff) => sum + staff.monthly_target, 0);
+      const totalDailyOrderGoal = staffData.reduce((sum, staff) => sum + staff.daily_order_goal, 0);
+      const totalOrders = staffData.reduce((sum, staff) => sum + staff.orders_count, 0);
+      const totalProgress = totalMonthlyTarget > 0 ? (totalGross / totalMonthlyTarget) * 100 : 0;
+      doc.rect(startX, currentY, tableWidth, 18).fill('#E5E5E5').stroke('#808080');
+      doc.font('Helvetica-Bold').fontSize(6).fillColor('#111111');
+      const totalRow = [
+        'ALL STAFF TOTAL',
+        '—',
+        totalOrders.toString(),
+        `UGX ${totalGross.toLocaleString()}`,
+        `UGX ${totalSettledCredits.toLocaleString()}`,
+        `UGX ${totalRevenue.toLocaleString()}`,
+        `UGX ${totalMonthlyTarget.toLocaleString()}`,
+        totalDailyOrderGoal.toString(),
+        `${totalProgress.toFixed(1)}%`
+      ];
+      let totalX = startX;
+      totalRow.forEach((cell, i) => { doc.text(cell, totalX + 2, currentY + 5); totalX += colWidths[i]; });
     }
 
     const totalPages = doc.bufferedPageRange().count;

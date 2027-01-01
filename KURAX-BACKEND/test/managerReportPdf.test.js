@@ -203,7 +203,72 @@ test('staff performance PDF uses the staff performance order totals', async () =
     const pdfText = extractPdfText(pdf);
     assert.match(pdfText, /UGX 110,000/);
     assert.match(pdfText, /UGX 115,000/);
+    assert.match(pdfText, /T\s*otal Re\s*v\s*en\s*ue Made b\s*y All Staff/);
     assert.match(pdfText, /Credits Settled/);
+    assert.match(pdfText, /Credit Collected\/P\s*aid/);
+  } finally {
+    pool.query = originalQuery;
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test('staff sales performance includes credit collections, targets, and all-staff totals', async () => {
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    if (sql.includes('FROM orders o') && sql.includes('o.items')) {
+      return {
+        rows: [{
+          id: 1,
+          staff_id: 7,
+          staff_name: 'Waiter',
+          role: 'WAITER',
+          total: '100000',
+          status: 'paid',
+          payment_method: 'Cash',
+          payment_confirmed: true,
+          order_date: new Date('2026-12-26T10:00:00Z'),
+          items: [{ name: 'Meal', price: 100000, quantity: 1, payment_method: 'Cash', status: 'PAID' }],
+        }],
+      };
+    }
+    if (sql.includes('FROM staff s') && sql.includes('monthly_income_target')) {
+      return {
+        rows: [{
+          staff_id: 7,
+          staff_name: 'Waiter',
+          role: 'WAITER',
+          monthly_target: '200000',
+          daily_order_goal: '5',
+        }],
+      };
+    }
+    if (sql.includes('FROM credits c') && sql.includes('JOIN credit_settlements cs')) {
+      return { rows: [{ staff_name: 'Waiter', settled_credits: '25000' }] };
+    }
+    throw new Error(`Unexpected staff sales performance query: ${sql}`);
+  };
+
+  const app = express();
+  app.use('/api/manager', managerRoutes);
+  const server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/manager/staff-sales-performance?startDate=2026-12-26&endDate=2026-12-26`
+    );
+    const data = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(data.staff[0].staff_name, 'Waiter');
+    assert.equal(data.staff[0].orders_count, 1);
+    assert.equal(data.staff[0].gross_revenue, 100000);
+    assert.equal(data.staff[0].settled_credits, 25000);
+    assert.equal(data.staff[0].total_collected, 125000);
+    assert.equal(data.staff[0].monthly_target, 200000);
+    assert.equal(data.staff[0].daily_order_goal, 5);
+    assert.equal(data.staff[0].progress, 50);
+    assert.equal(data.summary.total_revenue, 125000);
+    assert.equal(data.summary.total_credit_settled, 25000);
   } finally {
     pool.query = originalQuery;
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

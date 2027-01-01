@@ -53,15 +53,6 @@ function formatMoney(value) {
   return `UGX ${Number(value || 0).toLocaleString()}`;
 }
 
-function MetricCard({ label, value, accent }) {
-  return (
-    <div className={`rounded-2xl border p-5 ${accent}`}>
-      <p className="text-[10px] font-black uppercase tracking-[0.18em] opacity-60">{label}</p>
-      <p className="mt-3 text-2xl font-black tracking-tight">{value}</p>
-    </div>
-  );
-}
-
 function BarList({ title, rows, valueKey, formatter }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(5);
@@ -123,7 +114,6 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
   const [staffPageSize, setStaffPageSize] = useState(20);
   const [staffDirectory, setStaffDirectory] = useState([]);
   const [report, setReport] = useState(null);
-  const [today, setToday] = useState(null);
   const [monthlyReport, setMonthlyReport] = useState(null);
   const [hubDailyStaffRows, setHubDailyStaffRows] = useState([]);
   const [hubMonthlyStaffRows, setHubMonthlyStaffRows] = useState([]);
@@ -213,20 +203,17 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
         const selectedFilters = { ...range, staffId, role: staffRole, paymentStatus };
         if (timeRange.start) selectedFilters.startTime = timeRange.start;
         if (timeRange.end) selectedFilters.endTime = timeRange.end;
-        const [selectedResponse, todayResponse, monthResponse] = await Promise.all([
+        const [selectedResponse, monthResponse] = await Promise.all([
           fetch(`${API_URL}/api/manager/staff-sales-performance?${query(selectedFilters)}`),
-          historicalMode ? Promise.resolve(null) : fetch(`${API_URL}/api/manager/staff-sales-performance?${query({ ...getRange("today", selectedBusinessDate), paymentStatus })}`),
           historicalMode ? Promise.resolve(null) : fetch(`${API_URL}/api/manager/staff-sales-performance?${query({ ...selectedMonthRange, paymentStatus })}`)
         ]);
-        if (!selectedResponse.ok || (todayResponse && !todayResponse.ok) || (monthResponse && !monthResponse.ok)) throw new Error("Unable to load performance data");
-        const [selectedData, todayData, monthData] = await Promise.all([
+        if (!selectedResponse.ok || (monthResponse && !monthResponse.ok)) throw new Error("Unable to load performance data");
+        const [selectedData, monthData] = await Promise.all([
           selectedResponse.json(),
-          todayResponse ? todayResponse.json() : Promise.resolve(null),
           monthResponse ? monthResponse.json() : Promise.resolve(null),
         ]);
         if (!cancelled) {
           setReport(selectedData);
-          setToday(historicalMode ? selectedData : todayData);
           setMonthlyReport(monthData);
         }
       } catch (loadError) {
@@ -294,7 +281,6 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
     currentStaffPage * staffPageSize,
   );
   const dailyRows = report?.daily || [];
-  const selectedDateLabel = "Selected date's";
   const historicalDailyStaffRows = useMemo(() => {
     const totals = new Map();
     dailyRows.forEach(day => Object.entries(day.staff || {}).forEach(([name, sales]) => {
@@ -338,18 +324,6 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
       {loading && <div className="rounded-2xl border border-zinc-200 bg-white p-8 text-center text-sm text-zinc-500">Loading staff performance...</div>}
 
       {!loading && report && <>
-        <section className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${historicalMode ? "lg:grid-cols-2" : "lg:grid-cols-4"}`}>
-          {historicalMode ? <>
-            <MetricCard label="Items in selected period" value={report?.summary?.total_items || 0} accent="border-yellow-200 bg-yellow-50 text-yellow-950" />
-            <MetricCard label="Sales in selected period" value={formatMoney(report?.summary?.total_sales)} accent="border-emerald-200 bg-emerald-50 text-emerald-950" />
-          </> : <>
-          <MetricCard label={`${selectedDateLabel} orders`} value={today?.summary?.total_orders || 0} accent="border-yellow-200 bg-yellow-50 text-yellow-950" />
-          <MetricCard label={`${selectedDateLabel} sales`} value={formatMoney(today?.summary?.total_sales)} accent="border-emerald-200 bg-emerald-50 text-emerald-950" />
-          <MetricCard label="Monthly orders" value={monthlyReport?.summary?.total_orders || 0} accent="border-blue-200 bg-blue-50 text-blue-950" />
-          <MetricCard label="Monthly sales" value={formatMoney(monthlyReport?.summary?.total_sales)} accent="border-orange-200 bg-orange-50 text-orange-950" />
-          </>}
-        </section>
-
         <section className="grid grid-cols-1 gap-3 rounded-2xl border border-black/5 bg-white p-4 shadow-sm md:grid-cols-2 xl:grid-cols-6">
           <label className="text-[10px] font-black uppercase tracking-widest text-zinc-500">{historicalMode ? "Selected business range" : "Period"}
             <select disabled={historicalMode} value={preset} onChange={event => setPreset(event.target.value)} className="mt-2 w-full rounded-xl border border-zinc-200 p-2.5 text-sm font-semibold normal-case tracking-normal outline-none focus:border-yellow-500 disabled:bg-zinc-50">
@@ -381,12 +355,48 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
 
         <section className="overflow-hidden rounded-2xl border border-black/5 bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-zinc-100 p-5">
-            <div><h2 className="flex items-center gap-2 text-sm font-black uppercase tracking-[0.14em] text-zinc-800"><Users size={16} className="text-yellow-600" /> Staff performance</h2><p className="mt-1 text-xs text-zinc-500">{range.startDate} to {range.endDate} · {report.summary.total_items} items · {formatMoney(report.summary.total_sales)}</p></div>
+            <div><h2 className="flex items-center gap-2 text-sm font-black uppercase tracking-[0.14em] text-zinc-800"><Users size={16} className="text-yellow-600" /> Staff performance</h2><p className="mt-1 text-xs text-zinc-500">{range.startDate} to {range.endDate} · {report.summary.total_orders} orders</p></div>
             <CalendarDays size={18} className="text-zinc-400" />
           </div>
+          <div className="border-b border-zinc-100 bg-yellow-50/70 px-5 py-3 text-sm font-bold text-zinc-800">
+            Total revenue made by all staff: <span className="font-black text-yellow-800">{formatMoney(report.summary.total_revenue)}</span>
+          </div>
           <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm"><thead className="bg-zinc-50 text-[10px] uppercase tracking-widest text-zinc-500"><tr><th className="px-5 py-3">Staff</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Orders</th><th className="px-5 py-3">Items</th><th className="px-5 py-3">Total sales</th><th className="px-5 py-3">Average/day</th><th className="px-5 py-3">Payment breakdown</th></tr></thead>
-              <tbody className="divide-y divide-zinc-100">{paginatedStaffRows.map(row => <tr key={row.staff_id || row.staff_name} className="hover:bg-yellow-50/40"><td className="px-5 py-4 font-bold text-zinc-800">{row.staff_name}</td><td className="px-5 py-4 text-xs font-semibold text-zinc-500">{row.role}</td><td className="px-5 py-4 font-bold">{row.orders_count}</td><td className="px-5 py-4 font-bold">{row.items_count}</td><td className="px-5 py-4 font-black text-yellow-700">{formatMoney(row.total_sales)}</td><td className="px-5 py-4 text-zinc-600">{formatMoney(row.average_sales_per_day)}</td><td className="px-5 py-4 text-xs text-zinc-500">{Object.entries(row.payment_breakdown).map(([method, count]) => `${method}: ${count}`).join(" · ") || "No items"}</td></tr>)}{selectedRows.length === 0 && <tr><td colSpan="7" className="px-5 py-10 text-center text-zinc-400">No staff sales found for the selected filters.</td></tr>}</tbody>
+            <table className="min-w-full text-left text-sm">
+              <thead className="bg-zinc-50 text-[10px] uppercase tracking-widest text-zinc-500">
+                <tr>
+                  <th className="px-5 py-3">Staff Name</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Orders</th>
+                  <th className="px-5 py-3">Gross Sales</th><th className="px-5 py-3">Credits Settled</th><th className="px-5 py-3">Credit Collected/Paid</th>
+                  <th className="px-5 py-3">Monthly Target</th><th className="px-5 py-3">Daily Order Goal</th><th className="px-5 py-3">Progress</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {paginatedStaffRows.map(row => <tr key={row.staff_id || row.staff_name} className="hover:bg-yellow-50/40">
+                  <td className="px-5 py-4 font-bold text-zinc-800">{row.staff_name}</td>
+                  <td className="px-5 py-4 text-xs font-semibold text-zinc-500">{row.role}</td>
+                  <td className="px-5 py-4 font-bold">{row.orders_count}</td>
+                  <td className="px-5 py-4 font-black text-yellow-700">{formatMoney(row.gross_revenue)}</td>
+                  <td className="px-5 py-4 text-zinc-700">{formatMoney(row.settled_credits)}</td>
+                  <td className="px-5 py-4 font-bold text-emerald-700">{formatMoney(row.total_collected)}</td>
+                  <td className="px-5 py-4 text-zinc-700">{row.monthly_target > 0 ? formatMoney(row.monthly_target) : "Not set"}</td>
+                  <td className="px-5 py-4 text-zinc-700">{row.daily_order_goal > 0 ? row.daily_order_goal : "Not set"}</td>
+                  <td className="px-5 py-4 font-bold text-zinc-700">{Number(row.progress || 0).toFixed(1)}%</td>
+                </tr>)}
+                {selectedRows.length === 0 && <tr><td colSpan="9" className="px-5 py-10 text-center text-zinc-400">No staff sales found for the selected filters.</td></tr>}
+              </tbody>
+              {selectedRows.length > 0 && <tfoot className="border-t-2 border-zinc-200 bg-zinc-50 text-xs font-black text-zinc-800">
+                <tr>
+                  <td className="px-5 py-4">All staff total</td>
+                  <td className="px-5 py-4">—</td>
+                  <td className="px-5 py-4">{report.summary.total_orders}</td>
+                  <td className="px-5 py-4">{formatMoney(report.summary.total_gross)}</td>
+                  <td className="px-5 py-4">{formatMoney(report.summary.total_credit_settled)}</td>
+                  <td className="px-5 py-4 text-emerald-700">{formatMoney(report.summary.total_revenue)}</td>
+                  <td className="px-5 py-4">{formatMoney(report.summary.monthly_target)}</td>
+                  <td className="px-5 py-4">{report.summary.daily_order_goal}</td>
+                  <td className="px-5 py-4">{Number(report.summary.progress || 0).toFixed(1)}%</td>
+                </tr>
+              </tfoot>}
             </table>
           </div>
           {selectedRows.length > 0 && <div className="px-5">
