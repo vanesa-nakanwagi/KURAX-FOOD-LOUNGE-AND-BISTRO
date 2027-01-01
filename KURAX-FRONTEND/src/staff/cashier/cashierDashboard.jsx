@@ -26,6 +26,7 @@ import {
   findCashierClosingSummary,
   getCashierBalanceCardValues,
   getCashierClosingCardValues,
+  getCashierCreditSettlementValues,
 } from "./cashierClosingSummary";
 import { getOrderItemPayableAmount } from "../../utils/orderItemAmounts";
 import { formatKampalaDateTime } from "../../utils/kampalaDateTime";
@@ -435,6 +436,10 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const closedSummaryMatchesBusinessDate =
     dayClosed && String(closedDaySummary?.closing_date || "").slice(0, 10) === activeBusinessDate;
   const closedCardValues = getCashierClosingCardValues(closedSummaryMatchesBusinessDate ? closedDaySummary : null);
+  const displayedCreditSettlements = getCashierCreditSettlementValues({
+    dailySummary: summaryForBusinessDate,
+    closedSummary: closedSummaryMatchesBusinessDate ? closedDaySummary : null,
+  });
   const cashRevenue = Number(summaryForBusinessDate?.total_cash ?? 0);
   const cardRevenue = Number(summaryForBusinessDate?.total_card ?? 0);
   const momoMTN = Number(summaryForBusinessDate?.total_mtn ?? 0);
@@ -1583,7 +1588,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   label="Cash movement today"
                   value={displayedBalanceCards.cash}
                   color="text-emerald-600"
-                  note={`Opening: ${cashOpeningBalance === null ? "unavailable" : formatFullAmount(cashOpeningBalance)} · Cash receipts: ${formatFullAmount(displayedCashRevenue)} · Petty expenses: ${formatFullAmount(pettyCashOutTotal)}`}
+                  note={`Opening: ${cashOpeningBalance === null ? "unavailable" : formatFullAmount(cashOpeningBalance)} · Cash receipts: ${formatFullAmount(displayedCashRevenue)} · Credit paid: ${formatFullAmount(displayedCreditSettlements.cash)} · Petty expenses: ${formatFullAmount(pettyCashOutTotal)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
@@ -1591,7 +1596,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   label="Bank / Card movement today"
                   value={displayedBalanceCards.card}
                   color="text-blue-600"
-                  note={`Opening: ${bankCardOpeningBalance === null ? "unavailable" : formatFullAmount(bankCardOpeningBalance)} · Card receipts: ${formatFullAmount(displayedCardRevenue)}`}
+                  note={`Opening: ${bankCardOpeningBalance === null ? "unavailable" : formatFullAmount(bankCardOpeningBalance)} · Card receipts: ${formatFullAmount(displayedCardRevenue)} · Credit paid: ${formatFullAmount(displayedCreditSettlements.card)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
@@ -1599,7 +1604,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   label="MTN movement today"
                   value={displayedBalanceCards.mtn}
                   color="text-yellow-600"
-                  note={`Opening: ${mtnOpeningBalance === null ? "unavailable" : formatFullAmount(mtnOpeningBalance)} · Receipts: ${formatFullAmount(displayedMtnRevenue)}`}
+                  note={`Opening: ${mtnOpeningBalance === null ? "unavailable" : formatFullAmount(mtnOpeningBalance)} · Receipts: ${formatFullAmount(displayedMtnRevenue)} · Credit paid: ${formatFullAmount(displayedCreditSettlements.mtn)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard
@@ -1607,7 +1612,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   label="Airtel movement today"
                   value={displayedBalanceCards.airtel}
                   color="text-rose-600"
-                  note={`Opening: ${airtelOpeningBalance === null ? "unavailable" : formatFullAmount(airtelOpeningBalance)} · Receipts: ${formatFullAmount(displayedAirtelRevenue)}`}
+                  note={`Opening: ${airtelOpeningBalance === null ? "unavailable" : formatFullAmount(airtelOpeningBalance)} · Receipts: ${formatFullAmount(displayedAirtelRevenue)} · Credit paid: ${formatFullAmount(displayedCreditSettlements.airtel)}`}
                   dateLabel={businessDateLabel}
                 />
                 <StatCard

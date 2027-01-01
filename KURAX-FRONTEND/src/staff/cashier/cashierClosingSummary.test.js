@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   getCashierBalanceCardValues,
+  getCashierCreditSettlementValues,
   findCashierClosingSummary,
   getCashierClosingCardValues,
 } from "./cashierClosingSummary.js";
@@ -30,6 +31,38 @@ test("restores the cashier collection and counter figures from the closing snaps
     mtnRevenue: 10000,
     airtelRevenue: 4000,
     grossRevenue: 609000,
+  });
+});
+
+test("separates credit repayments from sales receipts by payment channel", () => {
+  assert.deepEqual(getCashierCreditSettlementValues({
+    dailySummary: {
+      credit_settlements_breakdown: {
+        cash: "1000",
+        card: "2000",
+        mtn: "0",
+        airtel: "3000",
+      },
+    },
+  }), {
+    cash: 1000,
+    card: 2000,
+    mtn: 0,
+    airtel: 3000,
+  });
+
+  assert.deepEqual(getCashierCreditSettlementValues({
+    closedSummary: {
+      credit_paid_cash: "400",
+      credit_paid_card: "500",
+      credit_paid_mtn: "600",
+      credit_paid_airtel: "700",
+    },
+  }), {
+    cash: 400,
+    card: 500,
+    mtn: 600,
+    airtel: 700,
   });
 });
 

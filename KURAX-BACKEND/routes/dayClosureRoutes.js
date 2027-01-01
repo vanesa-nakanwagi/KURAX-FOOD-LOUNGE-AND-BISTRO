@@ -658,11 +658,24 @@ router.get('/closing-history', async (req, res) => {
   try {
     let query = `
       SELECT 
-        id, closing_date, recorded_by,
-        gross, cash, cash_on_counter, mtn, airtel, card, credit, order_count,
-        final_cash, final_card, final_mtn, final_airtel, final_gross,
-        notes, closed_at
-      FROM day_closings
+        dc.id, dc.closing_date, dc.recorded_by,
+        dc.gross, dc.cash, dc.cash_on_counter, dc.mtn, dc.airtel, dc.card, dc.credit, dc.order_count,
+        dc.final_cash, dc.final_card, dc.final_mtn, dc.final_airtel, dc.final_gross,
+        COALESCE(settlements.cash, 0) AS credit_paid_cash,
+        COALESCE(settlements.card, 0) AS credit_paid_card,
+        COALESCE(settlements.mtn, 0) AS credit_paid_mtn,
+        COALESCE(settlements.airtel, 0) AS credit_paid_airtel,
+        dc.notes, dc.closed_at
+      FROM day_closings dc
+      LEFT JOIN LATERAL (
+        SELECT
+          COALESCE(SUM(cs.amount_paid) FILTER (WHERE LOWER(TRIM(cs.method)) = 'cash'), 0) AS cash,
+          COALESCE(SUM(cs.amount_paid) FILTER (WHERE LOWER(TRIM(cs.method)) IN ('card', 'visa', 'pos')), 0) AS card,
+          COALESCE(SUM(cs.amount_paid) FILTER (WHERE LOWER(TRIM(cs.method)) IN ('mtn', 'momo', 'momo-mtn')), 0) AS mtn,
+          COALESCE(SUM(cs.amount_paid) FILTER (WHERE LOWER(TRIM(cs.method)) IN ('airtel', 'momo-airtel')), 0) AS airtel
+        FROM public.credit_settlements cs
+        WHERE COALESCE(cs.business_date, (cs.created_at AT TIME ZONE 'Africa/Nairobi')::date) = dc.closing_date
+      ) settlements ON TRUE
       WHERE 1=1
     `;
     const params = [];

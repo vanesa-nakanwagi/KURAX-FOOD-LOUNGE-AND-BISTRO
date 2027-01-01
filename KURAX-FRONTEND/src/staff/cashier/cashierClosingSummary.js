@@ -20,6 +20,24 @@ export function getCashierClosingCardValues(summary) {
   };
 }
 
+export function getCashierCreditSettlementValues({ dailySummary, closedSummary } = {}) {
+  const breakdown = closedSummary
+    ? {
+        cash: closedSummary.credit_paid_cash,
+        card: closedSummary.credit_paid_card,
+        mtn: closedSummary.credit_paid_mtn,
+        airtel: closedSummary.credit_paid_airtel,
+      }
+    : dailySummary?.credit_settlements_breakdown;
+
+  return {
+    cash: Number(breakdown?.cash) || 0,
+    card: Number(breakdown?.card) || 0,
+    mtn: Number(breakdown?.mtn) || 0,
+    airtel: Number(breakdown?.airtel) || 0,
+  };
+}
+
 export function getCashierBalanceCardValues({
   dayClosed,
   cashMovement,
