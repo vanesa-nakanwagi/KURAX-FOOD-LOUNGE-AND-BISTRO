@@ -122,7 +122,7 @@ test('weekly manager report PDF exports without querying nonexistent credit requ
   }
 });
 
-test('staff performance PDF uses the staff performance order totals', async () => {
+test('staff performance PDF matches monthly cashier income and excludes unassigned orders', async () => {
   const originalQuery = pool.query;
   pool.query = async (sql) => {
     if (sql.includes('FROM orders o') && sql.includes('o.items')) {
@@ -167,11 +167,56 @@ test('staff performance PDF uses the staff performance order totals', async () =
               payment_method: 'Credit',
             }],
           },
+          {
+            id: 3,
+            staff_id: null,
+            staff_name: 'Public Webs',
+            role: 'WAITER',
+            total: '45000',
+            status: 'paid',
+            payment_method: 'Cash',
+            payment_confirmed: true,
+            order_date: new Date('2026-12-26T12:00:00Z'),
+            items: [{ name: 'Web order', price: 45000, quantity: 1, payment_method: 'Cash', status: 'PAID' }],
+          },
         ],
       };
     }
-    if (sql.includes('JOIN credit_settlements cs')) {
-      return { rows: [{ staff_name: 'Waiter', settled_credits: '5000' }] };
+    if (sql.includes('FROM cashier_queue cq') && sql.includes("cq.method = 'Credit'")) {
+      return {
+        rows: [{
+          total: '0',
+          transaction_count: '0',
+          cash_amount: '0',
+          card_amount: '0',
+          mtn_amount: '0',
+          airtel_amount: '0',
+        }],
+      };
+    }
+    if (sql.includes('FROM cashier_queue cq')) {
+      return {
+        rows: [{
+          total: '150000',
+          transaction_count: '1',
+          cash_amount: '150000',
+          card_amount: '0',
+          mtn_amount: '0',
+          airtel_amount: '0',
+        }],
+      };
+    }
+    if (sql.includes('FROM credit_settlements cs')) {
+      return {
+        rows: [{
+          total: '5000',
+          settlement_count: '1',
+          cash_amount: '5000',
+          card_amount: '0',
+          mtn_amount: '0',
+          airtel_amount: '0',
+        }],
+      };
     }
     if (sql.includes('FROM staff s') && sql.includes('monthly_income_target')) {
       return {
@@ -201,8 +246,9 @@ test('staff performance PDF uses the staff performance order totals', async () =
     assert.equal(response.status, 200);
     assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
     const pdfText = extractPdfText(pdf);
-    assert.match(pdfText, /UGX 110,000/);
-    assert.match(pdfText, /UGX 115,000/);
+    assert.match(pdfText, /UGX 150,000/);
+    assert.match(pdfText, /UGX 155,000/);
+    assert.doesNotMatch(pdfText, /Public Webs/);
     assert.match(pdfText, /T\s*otal Re\s*v\s*en\s*ue Made b\s*y All Staff/);
     assert.match(pdfText, /Credits Settled/);
     assert.match(pdfText, /Credit Collected\/P\s*aid/);

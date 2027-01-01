@@ -23,6 +23,7 @@ import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups }
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 import requireCashier from '../middleware/cashierAuth.js';
 import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
+import { getStaffMonthlyIncomeForId } from '../helpers/staffMonthlyIncome.js';
 
 const router = express.Router();
 
@@ -772,115 +773,11 @@ router.get('/staff-monthly-income', async (req, res) => {
       if (staffInfo.rows.length) staffDetails = staffInfo.rows[0];
       const staffMemberName = staffDetails?.name || '';
 
-      const queuePayments = await pool.query(`
-        SELECT
-          COALESCE(SUM(cq.amount), 0) AS total,
-          COUNT(*) AS transaction_count,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) = 'cash' THEN cq.amount ELSE 0 END), 0) AS cash_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('card', 'visa', 'pos') THEN cq.amount ELSE 0 END), 0) AS card_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('mtn', 'momo-mtn', 'momo') THEN cq.amount ELSE 0 END), 0) AS mtn_amount,
-          COALESCE(SUM(CASE WHEN LOWER(COALESCE(cq.method, '')) IN ('airtel', 'momo-airtel') THEN cq.amount ELSE 0 END), 0) AS airtel_amount
-        FROM cashier_queue cq
-        WHERE cq.status = 'Confirmed'
-          AND (
-            cq.staff_id = $1
-            OR (
-              $3 <> ''
-              AND UPPER(TRIM(COALESCE(cq.requested_by, ''))) = UPPER(TRIM($3))
-            )
-          )
-          AND TO_CHAR(COALESCE(cq.business_date, (COALESCE(cq.confirmed_at, cq.created_at) AT TIME ZONE 'Africa/Nairobi')::date)::timestamp, 'YYYY-MM') = $2
-      `, [staffId, targetMonth, staffMemberName]);
-
-      const partialCreditPayments = await pool.query(`
-        SELECT
-          COALESCE(SUM((tender.value->>'amount')::numeric), 0) AS total,
-          COUNT(DISTINCT cq.id) AS transaction_count,
-          COALESCE(SUM((tender.value->>'amount')::numeric) FILTER (
-            WHERE LOWER(TRIM(COALESCE(tender.value->>'method', ''))) = 'cash'
-          ), 0) AS cash_amount,
-          COALESCE(SUM((tender.value->>'amount')::numeric) FILTER (
-            WHERE LOWER(TRIM(COALESCE(tender.value->>'method', ''))) IN ('card', 'visa', 'pos')
-          ), 0) AS card_amount,
-          COALESCE(SUM((tender.value->>'amount')::numeric) FILTER (
-            WHERE LOWER(TRIM(COALESCE(tender.value->>'method', ''))) IN ('mtn', 'momo-mtn', 'momo')
-          ), 0) AS mtn_amount,
-          COALESCE(SUM((tender.value->>'amount')::numeric) FILTER (
-            WHERE LOWER(TRIM(COALESCE(tender.value->>'method', ''))) IN ('airtel', 'momo-airtel')
-          ), 0) AS airtel_amount
-        FROM cashier_queue cq
-        CROSS JOIN LATERAL jsonb_array_elements(
-          CASE
-            WHEN jsonb_typeof(cq.payment_details) = 'array' THEN cq.payment_details
-            ELSE '[]'::jsonb
-          END
-        ) AS tender(value)
-        WHERE cq.method = 'Credit'
-          AND cq.status IN ('PendingManagerApproval', 'Approved', 'Rejected')
-          AND LOWER(TRIM(COALESCE(tender.value->>'method', ''))) <> 'credit'
-          AND (
-            cq.staff_id = $1
-            OR (
-              $3 <> ''
-              AND UPPER(TRIM(COALESCE(cq.requested_by, ''))) = UPPER(TRIM($3))
-            )
-          )
-          AND TO_CHAR(COALESCE(cq.business_date, (COALESCE(cq.confirmed_at, cq.created_at) AT TIME ZONE 'Africa/Nairobi')::date)::timestamp, 'YYYY-MM') = $2
-      `, [staffId, targetMonth, staffMemberName]);
-
-      queueTotal = Number(queuePayments.rows[0].total)
-        + Number(partialCreditPayments.rows[0].total);
-      queueBreakdown = {
-        cash: Number(queuePayments.rows[0].cash_amount)
-          + Number(partialCreditPayments.rows[0].cash_amount),
-        card: Number(queuePayments.rows[0].card_amount)
-          + Number(partialCreditPayments.rows[0].card_amount),
-        mtn: Number(queuePayments.rows[0].mtn_amount)
-          + Number(partialCreditPayments.rows[0].mtn_amount),
-        airtel: Number(queuePayments.rows[0].airtel_amount)
-          + Number(partialCreditPayments.rows[0].airtel_amount),
-        transaction_count: Number(queuePayments.rows[0].transaction_count)
-          + Number(partialCreditPayments.rows[0].transaction_count),
-      };
-
-      const creditSettlements = await pool.query(`
-        SELECT
-          COALESCE(SUM(cs.amount_paid), 0) AS total,
-          COUNT(cs.id) AS settlement_count,
-          COALESCE(SUM(CASE WHEN LOWER(cs.method) = 'cash' THEN cs.amount_paid ELSE 0 END), 0) AS cash_amount,
-          COALESCE(SUM(CASE WHEN LOWER(cs.method) IN ('card', 'visa', 'pos') THEN cs.amount_paid ELSE 0 END), 0) AS card_amount,
-          COALESCE(SUM(CASE WHEN LOWER(cs.method) IN ('mtn', 'momo', 'momo-mtn') THEN cs.amount_paid ELSE 0 END), 0) AS mtn_amount,
-          COALESCE(SUM(CASE WHEN LOWER(cs.method) IN ('airtel', 'momo-airtel') THEN cs.amount_paid ELSE 0 END), 0) AS airtel_amount
-        FROM credit_settlements cs
-        JOIN credits c ON c.id = cs.credit_id
-        LEFT JOIN cashier_queue cq ON cq.id = c.cashier_queue_id
-        WHERE (
-          (
-            c.cashier_queue_id IS NOT NULL
-            AND (
-              cq.staff_id = $3
-              OR (
-                $4 <> ''
-                AND UPPER(TRIM(COALESCE(cq.requested_by, ''))) = UPPER(TRIM($4))
-              )
-            )
-          )
-          OR (
-            c.cashier_queue_id IS NULL
-            AND UPPER(TRIM(COALESCE(c.waiter_name, c.requested_by, ''))) = UPPER(TRIM($1))
-          )
-        )
-          AND TO_CHAR(COALESCE(cs.business_date, (cs.created_at AT TIME ZONE 'Africa/Nairobi')::date)::timestamp, 'YYYY-MM') = $2
-      `, [staffMemberName, targetMonth, staffId, staffMemberName]);
-
-      creditTotal     = Number(creditSettlements.rows[0].total);
-      creditBreakdown = {
-        cash:             Number(creditSettlements.rows[0].cash_amount),
-        card:             Number(creditSettlements.rows[0].card_amount),
-        mtn:              Number(creditSettlements.rows[0].mtn_amount),
-        airtel:           Number(creditSettlements.rows[0].airtel_amount),
-        settlement_count: Number(creditSettlements.rows[0].settlement_count),
-      };
+      const monthlyIncomeData = await getStaffMonthlyIncomeForId(pool, staffId, staffMemberName, targetMonth);
+      queueTotal = monthlyIncomeData.queueTotal;
+      creditTotal = monthlyIncomeData.creditTotal;
+      queueBreakdown = monthlyIncomeData.queueBreakdown;
+      creditBreakdown = monthlyIncomeData.creditBreakdown;
 
     } else if (staffName) {
       const queuePayments = await pool.query(`

@@ -1,6 +1,6 @@
 import express from 'express';
 import pool from '../db.js';
-import { buildSalesRevenueBreakdown, createSalesJournalEntry } from '../helpers/accounting.js';
+import { buildSalesRevenueBreakdown, createSalesJournalEntry, getIncomeStatement } from '../helpers/accounting.js';
 import PDFDocument from 'pdfkit';
 import { getCounterCash } from '../helpers/pettyCash.js';
 import {
@@ -20,6 +20,7 @@ import {
 } from '../helpers/complimentaryItems.js';
 import { applyApprovedCreditToItems } from '../helpers/approvedCreditItems.js';
 import { getStaffPerformanceOrderSummary } from '../helpers/staffSalesPerformance.js';
+import { getStaffMonthlyIncomeForId } from '../helpers/staffMonthlyIncome.js';
 import { consumeSoldOrderItems } from '../helpers/recipeConsumption.js';
 import notificationService from '../helpers/notificationService.js';
 
@@ -129,15 +130,23 @@ router.get('/target-progress', async (req, res) => {
     const financials = dayKey
       ? await getDailyFinancials(pool, dayKey)
       : await getMonthlyFinancials(pool, monthKey);
+    const incomeStatementStart = dayKey || `${monthKey}-01`;
+    const incomeStatementEnd = dayKey || new Date(Date.UTC(
+      Number(monthKey.slice(0, 4)),
+      Number(monthKey.slice(5, 7)),
+      0
+    )).toISOString().slice(0, 10);
+    const incomeStatement = await getIncomeStatement(incomeStatementStart, incomeStatementEnd);
 
     const targetResult = await pool.query(
       `SELECT revenue_goal FROM business_targets WHERE month_key = $1`, [monthKey]
     );
     const targetGoal = parseFloat(targetResult.rows[0]?.revenue_goal || 7000000);
+    const grossSales = Number(incomeStatement.grossSales) || 0;
     const percentage = targetGoal > 0
-      ? Math.min(parseFloat(((financials.grossSales / targetGoal) * 100).toFixed(2)), 100)
+      ? Math.min(parseFloat(((grossSales / targetGoal) * 100).toFixed(2)), 100)
       : 0;
-    const remaining = Math.max(targetGoal - financials.grossSales, 0);
+    const remaining = Math.max(targetGoal - grossSales, 0);
 
     const todayResult = await pool.query(`
       SELECT COALESCE(SUM(today_items.collected_total),0) AS cash_revenue
@@ -175,6 +184,11 @@ router.get('/target-progress', async (req, res) => {
     res.json({
       target: targetGoal,
       ...financials,
+      grossSales,
+      netSales: Number(incomeStatement.netSales) || 0,
+      totalDiscounts: Number(incomeStatement.totalDiscounts) || 0,
+      complimentaryWaived: Number(incomeStatement.complimentaryWaived) || 0,
+      voidedSales: Number(incomeStatement.voidedSales) || 0,
       total_collected: financials.totalCollected,
       remaining,
       percentage,
@@ -1726,19 +1740,6 @@ router.get('/export-staff-pdf', async (req, res) => {
       ORDER BY order_date DESC
     `, [month]);
 
-    const settlementTimeFilter = applyTimeFilter('cs.created_at', start_time, end_time);
-    const creditsResult = await pool.query(`
-      SELECT 
-        COALESCE(c.waiter_name, c.forwarded_by, 'Unknown') AS staff_name,
-        COALESCE(SUM(cs.amount_paid), 0) AS settled_credits
-      FROM credits c
-      JOIN credit_settlements cs ON cs.credit_id = c.id
-      WHERE TO_CHAR(COALESCE(cs.business_date, DATE(cs.created_at AT TIME ZONE 'Africa/Nairobi'))::timestamp, 'YYYY-MM') = $1
-        AND c.status IN ('FullySettled', 'PartiallySettled')
-        ${settlementTimeFilter}
-      GROUP BY COALESCE(c.waiter_name, c.forwarded_by, 'Unknown')
-    `, [month]);
-
     const targetsResult = await pool.query(`
       SELECT 
         s.id AS staff_id,
@@ -1754,6 +1755,7 @@ router.get('/export-staff-pdf', async (req, res) => {
     const staffKey = (staffId, staffName) => staffId != null
       ? `staff:${staffId}`
       : `name:${String(staffName || 'Unknown').trim().toLowerCase()}`;
+    const normalizeStaffName = name => String(name || '').trim().toLowerCase();
     targetsResult.rows.forEach(row => {
       staffMap.set(staffKey(row.staff_id, row.staff_name), {
         staff_name:       row.staff_name,
@@ -1767,52 +1769,35 @@ router.get('/export-staff-pdf', async (req, res) => {
       });
     });
     ordersResult.rows.forEach(order => {
-      const key = staffKey(order.staff_id, order.staff_name);
-      if (!staffMap.has(key)) {
-        staffMap.set(key, {
-          staff_name: order.staff_name,
-          staff_id: order.staff_id,
-          role: order.role,
-          orders_count: 0,
-          gross_revenue: 0,
-          settled_credits: 0,
-          daily_order_goal: 0,
-          monthly_target: 0,
-        });
-      }
-      const staff = staffMap.get(key);
+      const staff = staffMap.get(staffKey(order.staff_id, order.staff_name))
+        || Array.from(staffMap.values()).find(
+          row => normalizeStaffName(row.staff_name) === normalizeStaffName(order.staff_name)
+        );
+      if (!staff) return;
       const summary = getStaffPerformanceOrderSummary(order, normalizedPaymentStatus);
       staff.orders_count += summary.orders_count;
-      staff.gross_revenue += summary.total_sales;
-    });
-    creditsResult.rows.forEach(row => {
-      const name = row.staff_name;
-      const normalizedName = String(name || '').trim().toLowerCase();
-      const staff = Array.from(staffMap.values()).find(
-        entry => String(entry.staff_name || '').trim().toLowerCase() === normalizedName
-      );
-      if (staff) {
-        staff.settled_credits = Number(row.settled_credits) || 0;
-      } else {
-        staffMap.set(staffKey(null, name), {
-          staff_name: name, staff_id: null, role: 'WAITER',
-          orders_count: 0, gross_revenue: 0,
-          settled_credits: Number(row.settled_credits) || 0,
-          daily_order_goal: 0, monthly_target: 0,
-        });
-      }
     });
 
-    let staffData = Array.from(staffMap.values()).map(staff => {
-      staff.gross_revenue = Number(staff.gross_revenue.toFixed(2));
-      const total_collected = staff.gross_revenue + staff.settled_credits;
+    const staffData = await Promise.all(targetsResult.rows.map(async targetStaff => {
+      const staff = staffMap.get(staffKey(targetStaff.staff_id, targetStaff.staff_name));
+      const income = await getStaffMonthlyIncomeForId(
+        pool,
+        targetStaff.staff_id,
+        targetStaff.staff_name,
+        month
+      );
+      const grossRevenue = Number(income.queueTotal.toFixed(2));
+      const settledCredits = Number(income.creditTotal.toFixed(2));
+      const totalCollected = Number(income.monthlyIncome.toFixed(2));
       return {
         ...staff,
-        total_collected,
-        progress: staff.monthly_target > 0 ? (staff.gross_revenue / staff.monthly_target) * 100 : 0,
+        gross_revenue: grossRevenue,
+        settled_credits: settledCredits,
+        total_collected: totalCollected,
+        progress: staff.monthly_target > 0 ? (totalCollected / staff.monthly_target) * 100 : 0,
       };
-    });
-    staffData.sort((a, b) => b.gross_revenue - a.gross_revenue);
+    }));
+    staffData.sort((a, b) => b.total_collected - a.total_collected);
 
     let totalGross = 0, totalSettledCredits = 0;
     staffData.forEach(s => {
