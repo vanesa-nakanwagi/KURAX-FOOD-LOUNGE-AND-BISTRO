@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   orderItemGrossAmountSql,
   orderItemGrossSalesAmountSql,
+  orderItemDiscountAmountSql,
   orderItemNetSalesAmountSql,
   orderItemNetAmountSql,
   orderItemPayableAmountSql,
@@ -18,6 +19,17 @@ test('gross sales SQL uses the original price snapshot before any discount', () 
   assert.match(expression, /order_items\.item->>'originalLineAmount'/);
   assert.match(expression, /order_items\.item->>'originalUnitPrice'/);
   assert.match(expression, /order_items\.item->>'price'/);
+});
+
+test('combo sales SQL uses the combo regular total and package price for bundle discount', () => {
+  const gross = orderItemGrossAmountSql('order_items.item');
+  const discounts = orderItemDiscountAmountSql('order_items.item');
+
+  assert.match(gross, /FROM public\.combos combo/);
+  assert.match(gross, /combo\.regular_total/);
+  assert.match(discounts, /combo\.regular_total/);
+  assert.match(discounts, /combo\.price/);
+  assert.match(discounts, /order_items\.item->>'combo_id'/);
 });
 
 test('gross sales SQL includes fully complimentary items while net sales SQL excludes them', () => {
@@ -114,7 +126,7 @@ test('payable sales SQL subtracts the waived amount without inflating collected 
   assert.match(expression, /GREATEST\(\s*0,/);
 });
 
-test('net sales SQL applies only recorded item discounts to the original item price', () => {
+test('net sales SQL applies recorded and inferred combo discounts to the original item price', () => {
   const expression = orderItemNetAmountSql('order_items.item');
 
   assert.match(expression, /order_items\.item->>'originalLineAmount'/);
@@ -122,6 +134,7 @@ test('net sales SQL applies only recorded item discounts to the original item pr
   assert.match(expression, /order_items\.item->>'specialBillDiscountAmount'/);
   assert.match(expression, /order_items\.item->>'complimentaryWaivedAmount'/);
   assert.match(expression, /order_items\.item->>'payableAmount'/);
+  assert.match(expression, /FROM public\.combos combo/);
   assert.doesNotMatch(expression, /line_total/);
 });
 

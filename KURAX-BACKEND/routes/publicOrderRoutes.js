@@ -35,7 +35,8 @@ router.post('/payment-requests', async (req, res) => {
     items = await buildPublicOrderItems(req.body?.items, async (type, id) => {
       const result = await pool.query(
         type === 'combo'
-          ? `SELECT id, name, price + COALESCE(website_extra_fee, 0) AS price, category, station
+          ? `SELECT id, name, price, COALESCE(website_extra_fee, 0) AS website_extra_fee,
+                    regular_total, category, station
              FROM public.combos
              WHERE id = $1 AND website_published = true
                AND COALESCE(is_available, true) = true`

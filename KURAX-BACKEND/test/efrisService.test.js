@@ -17,6 +17,7 @@ import {
   buildT109Payload,
   createEfrisService,
   eatTimestamp,
+  expandComboFiscalItem,
   extractFiscalMetadata,
   resolveFiscalizationItems,
 } from '../services/efrisService.js';
@@ -230,6 +231,44 @@ test('T109 payload prefixes the local reference and maps paid POS lines', () => 
     ],
   }, {});
   assert.deepEqual(sequencedPayload.goodsDetails.map((item) => item.orderNumber), [0, 1]);
+});
+
+test('combo fiscalization expands to the registered menu components and preserves the combo total', () => {
+  const items = expandComboFiscalItem({
+    id: 2,
+    combo_id: 2,
+    type: 'combo',
+    name: 'CHICKEN CHIPS COMBO',
+    price: 45000,
+    quantity: 1,
+    payment_method: 'Cash',
+  }, [
+    { menu_item_id: 7, name: 'Chicken', category: 'Food', station: 'Kitchen', unit_price: 30000, quantity: 1 },
+    { menu_item_id: 8, name: 'Chips', category: 'Food', station: 'Kitchen', unit_price: 15000, quantity: 1 },
+  ]);
+  const payload = buildT109Payload({
+    id: 42,
+    staff_name: 'Cashier',
+    payment_method: 'Cash',
+    items: items.map((item) => ({
+      ...item,
+      efris_goods_code: `KURAX-HOSP-${item.menu_item_id}`,
+      efris_commodity_category_code: '90101501',
+      efris_measure_unit: '102',
+      efris_tax_category: '01',
+      efris_tax_rate: 0.18,
+    })),
+  }, {});
+
+  assert.deepEqual(payload.goodsDetails.map(({ item, itemCode }) => ({ item, itemCode })), [
+    { item: 'Chicken', itemCode: 'KURAX-HOSP-7' },
+    { item: 'Chips', itemCode: 'KURAX-HOSP-8' },
+  ]);
+  assert.equal(payload.goodsDetails.reduce((sum, item) => sum + Number(item.total), 0), 45000);
+  assert.throws(
+    () => expandComboFiscalItem({ name: 'Empty combo' }, []),
+    { code: 'EFRIS_COMBO_COMPONENTS_REQUIRED' },
+  );
 });
 
 test('T109 tax summaries include the rounded tax from every goods line', () => {

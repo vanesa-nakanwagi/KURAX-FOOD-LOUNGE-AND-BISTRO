@@ -48,6 +48,26 @@ test('menu items and combos share the same catalog-priced order flow', async () 
   assert.equal(calculatePublicOrderTotal(items), 49000);
 });
 
+test('public combo checkout snapshots bundle savings as an item discount', async () => {
+  const [combo] = await buildPublicOrderItems(
+    [{ id: 'combo-7', combo_id: 7, type: 'combo', quantity: 1, price: 70000 }],
+    async () => ({
+      id: 7,
+      name: 'Lunch Combo',
+      price: 45000,
+      regular_total: 70000,
+      category: 'Combos',
+      station: 'Kitchen',
+    })
+  );
+
+  assert.equal(combo.price, 45000);
+  assert.equal(combo.originalLineAmount, 70000);
+  assert.equal(combo.payableAmount, 45000);
+  assert.equal(combo.menuDiscountAmount, 25000);
+  assert.equal(calculatePublicOrderTotal([combo]), 45000);
+});
+
 test('pastry website orders are always routed to the kitchen', async () => {
   const [pastry] = await buildPublicOrderItems(
     [{ id: 8, quantity: 1 }],

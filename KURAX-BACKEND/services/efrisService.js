@@ -176,6 +176,94 @@ function roundAmount(amount) {
   return Number(formatAmount(amount));
 }
 
+export function expandComboFiscalItem(item, components) {
+  const comboName = String(item?.name || item?.menu_name || item?.combo_id || item?.id || 'Combo');
+  if (!Array.isArray(components) || components.length === 0) {
+    throw new EfrisError(`Combo "${comboName}" has no fiscalizable menu components.`, {
+      statusCode: 409,
+      code: 'EFRIS_COMBO_COMPONENTS_REQUIRED',
+    });
+  }
+
+  const quantity = Number(item.quantity ?? item.qty ?? 1);
+  const unitPrice = Number(item.unitPrice ?? item.price ?? item.unit_price);
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    throw new EfrisError(`Combo "${comboName}" has an invalid quantity.`, {
+      statusCode: 400,
+      code: 'EFRIS_INVALID_ORDER',
+    });
+  }
+  const explicitTotal = item.payableAmount ?? item.total;
+  const rawTotal = explicitTotal == null || String(explicitTotal).trim() === ''
+    ? unitPrice * quantity
+    : Number(explicitTotal);
+  if (!Number.isFinite(rawTotal) || rawTotal < 0) {
+    throw new EfrisError(`Combo "${comboName}" has an invalid total.`, {
+      statusCode: 400,
+      code: 'EFRIS_INVALID_ORDER',
+    });
+  }
+
+  const normalizedComponents = components.map((component) => {
+    const menuItemId = Number(component.menu_item_id ?? component.id);
+    const componentQuantity = Number(component.component_quantity ?? component.quantity);
+    const componentPrice = Number(component.unit_price ?? component.price);
+    if (!Number.isInteger(menuItemId) || menuItemId <= 0
+      || !Number.isFinite(componentQuantity) || componentQuantity <= 0
+      || !Number.isFinite(componentPrice) || componentPrice < 0
+      || !String(component.name || component.menu_name || '').trim()) {
+      throw new EfrisError(`Combo "${comboName}" contains an invalid menu component.`, {
+        statusCode: 409,
+        code: 'EFRIS_INVALID_COMBO_COMPONENT',
+      });
+    }
+    return {
+      menuItemId,
+      quantity: componentQuantity,
+      unitPrice: componentPrice,
+      weight: componentQuantity * componentPrice,
+      name: String(component.name || component.menu_name).trim(),
+      category: component.category,
+      station: component.station,
+    };
+  });
+  const totalWeight = normalizedComponents.reduce((sum, component) => sum + component.weight, 0);
+  if (totalWeight <= 0) {
+    throw new EfrisError(`Combo "${comboName}" has no positive-priced menu components.`, {
+      statusCode: 409,
+      code: 'EFRIS_INVALID_COMBO_COMPONENT',
+    });
+  }
+
+  const comboTotal = roundAmount(rawTotal);
+  let allocatedTotal = 0;
+  return normalizedComponents.map((component, index) => {
+    const payableAmount = index === normalizedComponents.length - 1
+      ? roundAmount(comboTotal - allocatedTotal)
+      : roundAmount(comboTotal * component.weight / totalWeight);
+    allocatedTotal = roundAmount(allocatedTotal + payableAmount);
+    const fiscalItem = { ...item };
+    delete fiscalItem.combo_id;
+    delete fiscalItem.components;
+    return {
+      ...fiscalItem,
+      type: 'menu',
+      id: component.menuItemId,
+      menu_item_id: component.menuItemId,
+      name: component.name,
+      menu_name: component.name,
+      category: component.category,
+      station: component.station,
+      quantity: component.quantity * quantity,
+      unitPrice: component.unitPrice,
+      price: component.unitPrice,
+      total: payableAmount,
+      payableAmount,
+      line_total: payableAmount,
+    };
+  });
+}
+
 function finitePositive(value, label, context = 'Cannot fiscalize order') {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) {

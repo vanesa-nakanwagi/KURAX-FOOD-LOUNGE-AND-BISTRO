@@ -84,7 +84,12 @@ export async function buildPublicOrderItems(items, findCatalogItem, { neededBy }
     if (!isCombo && !pricing) {
       throw Object.assign(new Error(`The promotional price for ${catalogItem.name} is invalid.`), { statusCode: 400 });
     }
-    const price = pricing?.effectivePrice ?? listPrice;
+    const comboWebsiteFee = isCombo ? Number(catalogItem.website_extra_fee || 0) : 0;
+    const price = pricing?.effectivePrice ?? listPrice + comboWebsiteFee;
+    const comboRegularTotal = isCombo
+      ? Math.max(listPrice, Number(catalogItem.regular_total) || listPrice)
+      : listPrice;
+    const comboDiscount = isCombo ? Math.max(0, comboRegularTotal - listPrice) : 0;
     const category = String(catalogItem.category || '').trim();
     const isPastry = ['pastry', 'pastries'].includes(category.toLowerCase());
     let neededByAt = null;
@@ -110,6 +115,15 @@ export async function buildPublicOrderItems(items, findCatalogItem, { neededBy }
       ...(neededByAt ? { needed_by: neededByAt } : {}),
       instructions: String(item?.instructions || '').trim().slice(0, 500),
       status: 'Pending',
+      ...(isCombo && comboDiscount > 0 ? {
+        originalUnitPrice: comboRegularTotal + comboWebsiteFee,
+        originalLineAmount: (comboRegularTotal + comboWebsiteFee) * quantity,
+        pricingSnapshot: true,
+        line_total: price * quantity,
+        lineTotal: price * quantity,
+        payableAmount: price * quantity,
+        menuDiscountAmount: comboDiscount * quantity,
+      } : {}),
     };
     pricedItems.push(isCombo
       ? pricedItem

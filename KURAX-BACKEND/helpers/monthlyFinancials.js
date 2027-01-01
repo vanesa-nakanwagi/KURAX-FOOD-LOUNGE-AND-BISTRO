@@ -1,5 +1,6 @@
 import {
   orderItemCollectedAmountSql,
+  orderItemDiscountAmountSql,
   orderItemGrossAmountSql,
   orderItemNetAmountSql,
   orderItemNetSalesAmountSql,
@@ -450,10 +451,8 @@ export async function getDailyFinancials(pool, date) {
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}), 0) AS collected_total,
           COALESCE(SUM(${orderItemGrossAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS gross_total,
           COALESCE(SUM(${orderItemNetSalesAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS net_total,
-          COALESCE(SUM(
-            COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0)
-              + COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0)
-          ) FILTER (WHERE ${recognizedItem}), 0) AS discounts,
+          COALESCE(SUM(${orderItemDiscountAmountSql('item')})
+            FILTER (WHERE ${recognizedItem}), 0) AS discounts,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}
             AND LOWER(COALESCE(item->>'payment_method', o.payment_method, '')) = 'cash'), 0) AS cash,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}

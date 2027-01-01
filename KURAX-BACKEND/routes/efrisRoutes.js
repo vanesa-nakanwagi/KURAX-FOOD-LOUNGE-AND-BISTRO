@@ -11,6 +11,7 @@ import {
   buildT109Payload,
   createEfrisService,
   EfrisError,
+  expandComboFiscalItem,
   resolveFiscalizationItems,
 } from '../services/efrisService.js';
 
@@ -79,27 +80,7 @@ async function backfillLegacyFullPaymentSnapshot(order) {
 
 async function getOrderTaxDetails(order) {
   const items = parseOrderItems(order.items);
-  const itemIds = [...new Set(items
-    .map((item) => Number(item?.menu_item_id ?? item?.id))
-    .filter((id) => Number.isInteger(id) && id > 0))];
-  const names = [...new Set(items
-    .map((item) => String(item?.menu_name || item?.name || '').trim().toLowerCase())
-    .filter(Boolean))];
-  const catalogResult = itemIds.length || names.length
-    ? await pool.query(
-      `SELECT * FROM public.menus
-       WHERE id = ANY($1::int[]) OR LOWER(TRIM(name)) = ANY($2::text[])`,
-      [itemIds, names],
-    )
-    : { rows: [] };
-  const mappedItems = items.map((item) => {
-    const itemId = Number(item?.menu_item_id ?? item?.id);
-    const itemName = String(item?.menu_name || item?.name || '').trim().toLowerCase();
-    const menu = catalogResult.rows.find((row) => (
-      Number.isInteger(itemId) && Number(row.id) === itemId
-    ) || (itemName && String(row.name).trim().toLowerCase() === itemName));
-    return menu ? { ...item, ...getEfrisMenuMappings(menu) } : item;
-  });
+  const mappedItems = await prepareOrderMenuItems(items);
   return buildT109Payload({ ...order, items: mappedItems }, {}).taxDetails;
 }
 
@@ -309,11 +290,55 @@ async function syncMenuRecord(menu) {
   return { menu: marked.rows[0], synced: true, alreadySynced: false };
 }
 
+async function expandComboOrderItems(orderItems) {
+  const combos = orderItems.filter((item) => item?.type === 'combo' || item?.combo_id != null);
+  if (!combos.length) return orderItems;
+
+  const comboIds = [...new Set(combos.map((item) => Number(item.combo_id ?? item.id)))];
+  if (comboIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+    throw new EfrisError('A combo in the order has an invalid catalog ID.', {
+      statusCode: 409,
+      code: 'EFRIS_INVALID_COMBO_COMPONENT',
+    });
+  }
+  const componentResult = await pool.query(
+    `SELECT c.id AS combo_id, ci.menu_item_id, ci.quantity AS component_quantity, m.*
+     FROM public.combos c
+     JOIN public.combo_items ci ON ci.combo_id = c.id
+     JOIN public.menus m ON m.id = ci.menu_item_id
+     WHERE c.id = ANY($1::int[])
+     ORDER BY c.id, ci.id`,
+    [comboIds],
+  );
+  const componentsByComboId = new Map();
+  for (const component of componentResult.rows) {
+    const components = componentsByComboId.get(Number(component.combo_id)) || [];
+    components.push({
+      ...component,
+      quantity: component.component_quantity,
+      unit_price: component.price,
+    });
+    componentsByComboId.set(Number(component.combo_id), components);
+  }
+
+  const expandedItems = [];
+  for (const item of orderItems) {
+    if (item?.type !== 'combo' && item?.combo_id == null) {
+      expandedItems.push(item);
+      continue;
+    }
+    const comboId = Number(item.combo_id ?? item.id);
+    expandedItems.push(...expandComboFiscalItem(item, componentsByComboId.get(comboId) || []));
+  }
+  return expandedItems;
+}
+
 async function prepareOrderMenuItems(orderItems) {
-  const itemIds = [...new Set(orderItems
+  const fiscalItems = await expandComboOrderItems(orderItems);
+  const itemIds = [...new Set(fiscalItems
     .map((item) => Number(item?.menu_item_id ?? item?.id))
     .filter((id) => Number.isInteger(id) && id > 0))];
-  const names = [...new Set(orderItems
+  const names = [...new Set(fiscalItems
     .map((item) => String(item?.menu_name || item?.name || '').trim().toLowerCase())
     .filter(Boolean))];
   const catalogResult = itemIds.length || names.length
@@ -326,7 +351,7 @@ async function prepareOrderMenuItems(orderItems) {
   const syncedMenus = new Map();
   const mappedItems = [];
 
-  for (const item of orderItems) {
+  for (const item of fiscalItems) {
     const itemId = Number(item?.menu_item_id ?? item?.id);
     const itemName = String(item?.menu_name || item?.name || '').trim().toLowerCase();
     const menu = catalogResult.rows.find((row) => (

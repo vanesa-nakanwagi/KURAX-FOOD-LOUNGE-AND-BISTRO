@@ -6,6 +6,7 @@ import { assertOpeningInventoryJournalCanReverse } from './openingInventory.js';
 import { DEPARTMENTS, departmentOrderSalesSummary } from '../routes/departmentRoutes.js';
 import {
   orderItemGrossAmountSql,
+  orderItemMenuDiscountAmountSql,
   orderItemNetSalesAmountSql,
   orderItemSalesRecognizedSql,
 } from './orderItemSalesAmounts.js';
@@ -1709,7 +1710,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
                 THEN 0 ELSE ${grossSalesAmount} END AS gross_amount,
               CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
                         OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
-                THEN 0 ELSE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) END AS menu_discount_amount,
+                THEN 0 ELSE ${orderItemMenuDiscountAmountSql('item')} END AS menu_discount_amount,
               CASE WHEN COALESCE(item->>'voidProcessed', 'false') = 'true'
                         OR UPPER(COALESCE(item->>'status', '')) = 'VOIDED'
                 THEN 0 ELSE COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) END AS special_discount_amount,

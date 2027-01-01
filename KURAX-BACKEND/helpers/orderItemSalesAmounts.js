@@ -52,6 +52,48 @@ export function orderItemCashierAdjustedUnitPriceSql(item = 'item') {
   END`;
 }
 
+function comboCatalogIdSql(item) {
+  return `(CASE
+    WHEN COALESCE(${item}->>'combo_id', '') ~ '^[0-9]+$'
+    THEN (${item}->>'combo_id')::int
+    WHEN COALESCE(${item}->>'id', '') ~ '^[0-9]+$'
+    THEN (${item}->>'id')::int
+  END)`;
+}
+
+function comboOriginalAmountSql(item) {
+  return `CASE
+    WHEN LOWER(COALESCE(${item}->>'type', '')) = 'combo' OR ${item}->>'combo_id' IS NOT NULL
+    THEN (
+      SELECT (
+        COALESCE(NULLIF(combo.regular_total, 0), combo.price)
+          + GREATEST(0, ${orderItemUnitPriceSql(item)} - combo.price)
+      ) * COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1)
+      FROM public.combos combo
+      WHERE combo.id = ${comboCatalogIdSql(item)}
+    )
+  END`;
+}
+
+function comboDiscountAmountSql(item) {
+  return `COALESCE((
+    SELECT GREATEST(0, COALESCE(NULLIF(combo.regular_total, 0), combo.price) - combo.price)
+      * COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1)
+    FROM public.combos combo
+    WHERE combo.id = ${comboCatalogIdSql(item)}
+  ), 0)`;
+}
+
+export function orderItemMenuDiscountAmountSql(item = 'item') {
+  return `GREATEST(
+    COALESCE(NULLIF(${item}->>'menuDiscountAmount', '')::numeric, 0),
+    CASE WHEN NULLIF(${item}->>'originalLineAmount', '') IS NULL
+      THEN ${comboDiscountAmountSql(item)}
+      ELSE 0
+    END
+  ) + COALESCE(NULLIF(${item}->>'specialBillDiscountAmount', '')::numeric, 0)`;
+}
+
 function servingLineAmountSql(item) {
   const unitPrice = orderItemUnitPriceSql(item);
   const isMeasuredServing = hasMeasuredServingSql(item);
@@ -107,12 +149,18 @@ function originalAmountSql(item) {
       THEN NULLIF(${item}->>'payableAmount', '')::numeric
         + COALESCE(NULLIF(${item}->>'complimentaryWaivedAmount', '')::numeric, 0)
     END,
+    ${comboOriginalAmountSql(item)},
     COALESCE(
       NULLIF(${item}->>'price', '')::numeric,
       NULLIF(${item}->>'unit_price', '')::numeric,
       0
     ) * COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1)
   )`;
+}
+
+function itemDiscountAmountSql(item) {
+  return `${orderItemMenuDiscountAmountSql(item)}
+    + COALESCE(NULLIF(${item}->>'specialBillDiscountAmount', '')::numeric, 0)`;
 }
 
 function storedLineAmountSql(item) {
@@ -214,10 +262,13 @@ export function orderItemNetAmountSql(item = 'item') {
   return `GREATEST(
     0,
     ${originalAmountSql(item)}
-      - COALESCE(NULLIF(${item}->>'menuDiscountAmount', '')::numeric, 0)
-      - COALESCE(NULLIF(${item}->>'specialBillDiscountAmount', '')::numeric, 0)
+      - ${itemDiscountAmountSql(item)}
       - COALESCE(NULLIF(${item}->>'complimentaryWaivedAmount', '')::numeric, 0)
   )`;
+}
+
+export function orderItemDiscountAmountSql(item = 'item') {
+  return itemDiscountAmountSql(item);
 }
 
 export function orderItemPayableAmountSql(item = 'item') {

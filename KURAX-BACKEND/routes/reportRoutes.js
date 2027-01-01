@@ -3,6 +3,7 @@ import pool from '../db.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import {
   orderItemGrossAmountSql,
+  orderItemMenuDiscountAmountSql,
   orderItemNetAmountSql,
   orderItemPayableAmountSql,
   orderItemSalesRecognizedSql,
@@ -108,7 +109,7 @@ async function getSalesRows(startDate, endDate, category, menuName, search) {
                ${orderItemGrossAmountSql('item')} - ${orderItemNetAmountSql('item')}
              )
            ) AS discounts,
-           SUM(COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0)) AS menu_discounts,
+           SUM(${orderItemMenuDiscountAmountSql('item')}) AS menu_discounts,
            SUM(COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0)) AS special_discounts,
            BOOL_OR(EXISTS (
              SELECT 1
@@ -500,13 +501,10 @@ router.get('/discount-audit', async (req, res) => {
     const [salesResult, specialResult, menuResult, voidResult] = await Promise.all([
       pool.query(
         `SELECT
-           COALESCE(SUM(COALESCE(NULLIF(item->>'originalLineAmount', '')::numeric,
-             COALESCE(NULLIF(item->>'originalUnitPrice', '')::numeric,
-               NULLIF(item->>'price', '')::numeric, NULLIF(item->>'unit_price', '')::numeric, 0)
-               * COALESCE(NULLIF(item->>'quantity', '')::numeric, 1))), 0) AS gross_sales,
+           COALESCE(SUM(${orderItemGrossAmountSql('item')}), 0) AS gross_sales,
            COALESCE(SUM(CASE WHEN COALESCE(item->>'voidProcessed', 'false') <> 'true'
                                   AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
-             THEN COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) ELSE 0 END), 0) AS menu_discounts,
+             THEN ${orderItemMenuDiscountAmountSql('item')} ELSE 0 END), 0) AS menu_discounts,
            COALESCE(SUM(CASE WHEN COALESCE(item->>'voidProcessed', 'false') <> 'true'
                                   AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
              THEN COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0) ELSE 0 END), 0) AS special_discounts
@@ -538,14 +536,17 @@ router.get('/discount-audit', async (req, res) => {
       pool.query(
         `SELECT o.id AS order_id, o.table_name,
                 item->>'name' AS menu_name,
-                COALESCE(NULLIF(item->>'menuPromotionType', ''), 'percentage') AS discount_type,
-                COALESCE(NULLIF(item->>'menuPromotionValue', '')::numeric,
-                         NULLIF(item->>'menuPromotionPercent', '')::numeric, 0) AS discount_value,
-                COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) AS discount_amount,
+                CASE WHEN LOWER(COALESCE(item->>'type', '')) = 'combo'
+                  THEN 'bundle' ELSE COALESCE(NULLIF(item->>'menuPromotionType', ''), 'percentage') END AS discount_type,
+                CASE WHEN LOWER(COALESCE(item->>'type', '')) = 'combo'
+                  THEN ${orderItemMenuDiscountAmountSql('item')}
+                  ELSE COALESCE(NULLIF(item->>'menuPromotionValue', '')::numeric,
+                                NULLIF(item->>'menuPromotionPercent', '')::numeric, 0) END AS discount_value,
+                ${orderItemMenuDiscountAmountSql('item')} AS discount_amount,
                 COALESCE(NULLIF(item->>'paid_at', '')::timestamptz, o.paid_at, o.created_at) AS sold_at
          FROM public.orders o
          CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items, '[]'::jsonb)) order_items(item)
-         WHERE COALESCE(NULLIF(item->>'menuDiscountAmount', '')::numeric, 0) > 0
+         WHERE ${orderItemMenuDiscountAmountSql('item')} > 0
            AND (${orderItemSalesRecognizedSql('item')}
                 OR (o.public_order_ref IS NOT NULL AND o.payment_confirmed = true))
            AND COALESCE(item->>'voidProcessed', 'false') <> 'true'
