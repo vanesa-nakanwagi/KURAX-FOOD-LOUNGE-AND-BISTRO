@@ -46,7 +46,7 @@ import { normalizeInventoryUnit } from '../helpers/inventoryUnits.js';
 import { getLiveBusinessDate } from '../helpers/businessDateFormat.js';
 import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
 import {
-  lockTableForWaiter,
+  lockTableForStaff,
   releaseTableOwnershipIfSettled,
 } from '../helpers/tableOwnership.js';
 import requireCashier from '../middleware/cashierAuth.js';
@@ -787,12 +787,11 @@ router.post('/', async (req, res) => {
     try {
       await orderClient.query('BEGIN');
       if (
-        actorRole === 'WAITER'
-        && normalizedTableName
+        normalizedTableName
         && normalizedTableName !== 'WALK-IN'
         && !isHistoricalBusinessDate(req.businessDate, req.businessDateMode)
       ) {
-        const tableOwnership = await lockTableForWaiter(orderClient, {
+        const tableOwnership = await lockTableForStaff(orderClient, {
           tableName: normalizedTableName,
           staffId: actor.id,
         });
@@ -802,7 +801,7 @@ router.post('/', async (req, res) => {
             code: 'TABLE_ASSIGNED',
             table_name: normalizedTableName,
             owner_name: tableOwnership.ownerName,
-            error: `${normalizedTableName} is currently assigned to ${tableOwnership.ownerName}. Please use another table or ask a manager for help.`,
+            error: `${normalizedTableName} is currently assigned to ${tableOwnership.ownerName}. Please use another table or ask the assigned staff member to release it.`,
           });
         }
       }

@@ -1,7 +1,7 @@
-export async function lockTableForWaiter(queryable, { tableName, staffId }) {
+export async function lockTableForStaff(queryable, { tableName, staffId }) {
   const normalizedTableName = String(tableName || '').trim().toUpperCase();
   if (!normalizedTableName || normalizedTableName === 'WALK-IN') {
-    throw new Error('A named dining table is required to acquire waiter ownership.');
+    throw new Error('A named dining table is required to acquire staff ownership.');
   }
 
   await queryable.query(
@@ -58,11 +58,11 @@ export async function lockTableForWaiter(queryable, { tableName, staffId }) {
        FROM public.orders o
        LEFT JOIN public.staff s ON s.id = o.staff_id
        WHERE UPPER(TRIM(COALESCE(o.table_name, ''))) = UPPER(TRIM($1))
-         AND UPPER(TRIM(COALESCE(NULLIF(o.staff_role, ''), s.role, ''))) = 'WAITER'
          AND LOWER(COALESCE(o.status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
          AND COALESCE(o.shift_cleared, false) = false
          AND COALESCE(o.day_cleared, false) = false
          AND COALESCE(o.is_archived, false) = false
+         AND o.staff_id IS NOT NULL
        ORDER BY COALESCE(o.created_at, o.timestamp) ASC, o.id ASC
        LIMIT 1`,
       [normalizedTableName]
@@ -73,8 +73,8 @@ export async function lockTableForWaiter(queryable, { tableName, staffId }) {
     ownerName = activeWaiterResult.rows[0]?.staff_name || null;
   }
 
-  if (hasActiveOrders && ownerId != null && ownerId !== Number(staffId)) {
-    return { allowed: false, ownerName: ownerName || 'another waiter' };
+  if (hasActiveOrders && ownerId !== Number(staffId)) {
+    return { allowed: false, ownerName: ownerName || 'another staff member' };
   }
 
   const nextOwnerId = hasActiveOrders && ownerId != null ? ownerId : Number(staffId);
