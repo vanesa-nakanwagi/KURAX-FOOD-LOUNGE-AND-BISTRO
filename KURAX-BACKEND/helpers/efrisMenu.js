@@ -131,3 +131,21 @@ export function getEfrisMenuMappings(menu, env = process.env) {
     efris_tax_category_code: taxCategory,
   };
 }
+
+export function getEfrisComboMappings(combo, env = process.env) {
+  const comboId = Number(combo.id);
+  if (!Number.isInteger(comboId) || comboId <= 0) {
+    throw new Error('Combo needs a valid ID before EFRIS goods sync.');
+  }
+
+  return getEfrisMenuMappings({
+    ...combo,
+    id: comboId,
+    category: 'Combos',
+    station: 'Kitchen',
+    efris_goods_code: combo.efris_goods_code || `KURAX-COMBO-${comboId}`,
+    efris_commodity_category_code: combo.efris_commodity_category_code || '90101501',
+    efris_measure_unit: combo.efris_measure_unit || '102',
+    efris_goods_type_code: '102',
+  }, env);
+}

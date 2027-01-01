@@ -532,7 +532,7 @@ export default function Home() {
         </motion.div>
       </section>
 
-      <section id="combos" className="pt-8 pb-8 px-6 bg-[#f4f3ef] border-b border-zinc-200">
+      <section id="offers" className="pt-8 pb-8 px-6 bg-[#f4f3ef] border-b border-zinc-200">
         <motion.div
           className="max-w-7xl mx-auto px-5 md:px-12"
           initial="hidden"
@@ -541,13 +541,13 @@ export default function Home() {
         >
           <motion.header variants={fadeInUp} className="mobile-motion-stable mb-16 flex flex-row items-center justify-between gap-4">
             <div className="space-y-2 flex-1">
-              <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">Made to Share</span>
+              <span className="text-yellow-600 font-bold uppercase tracking-[0.3em] text-xs">Something special for the table</span>
               <div className="flex items-center gap-2 md:gap-3">
                 <div className="w-1.5 h-6 md:h-8 bg-yellow-500 rounded-full" />
                 <h2 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-serif leading-[0.85] tracking-tighter">
                   Our{" "}
                   <span className="bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-600 bg-clip-text text-transparent">
-                    Combos
+                    Special Offers
                   </span>
                 </h2>
               </div>
@@ -555,40 +555,51 @@ export default function Home() {
           </motion.header>
 
           <motion.div variants={staggerContainer} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-start gap-6 md:gap-8">
-            {loadingCombos ? (
+            {loadingMenus || loadingCombos ? (
               [...Array(4)].map((_, index) => (
                 <div key={index} className="h-[400px] bg-zinc-100 rounded-3xl animate-pulse" />
               ))
-            ) : dbCombos.length > 0 ? (
-              dbCombos.map((combo) => {
-                const comboItem = {
-                  ...combo,
-                  id: `combo-${combo.id}`,
-                  combo_id: combo.id,
-                  type: 'combo',
-                };
-                return (
+            ) : dbDiscounts.length > 0 || dbCombos.length > 0 ? (
+              <>
+                {dbDiscounts.slice(0, 2).map((item) => (
                   <HomeMenuCard
-                    key={comboItem.id}
-                    item={comboItem}
-                    badge="Combo"
+                    key={`discount-${item.id}`}
+                    item={item}
+                    badge="Special offer"
                     onOrder={handleOrder}
-                    onViewImage={() => setSelectedImage({ src: getImageSrc(combo.image_url), alt: combo.name })}
+                    onViewImage={() => setSelectedImage({ src: getImageSrc(item.image_url), alt: item.name })}
                   />
-                );
-              })
+                ))}
+                {dbCombos.slice(0, 2).map((combo) => {
+                  const comboItem = {
+                    ...combo,
+                    id: `combo-${combo.id}`,
+                    combo_id: combo.id,
+                    type: 'combo',
+                  };
+                  return (
+                    <HomeMenuCard
+                      key={comboItem.id}
+                      item={comboItem}
+                      badge="Combo"
+                      onOrder={handleOrder}
+                      onViewImage={() => setSelectedImage({ src: getImageSrc(combo.image_url), alt: combo.name })}
+                    />
+                  );
+                })}
+              </>
             ) : (
               <p className="col-span-full py-12 text-center italic text-zinc-500">
-                Our chefs are preparing new combo offers.
+                New offers are coming soon.
               </p>
             )}
           </motion.div>
 
           <Link
-            to="/combos"
+            to="/offers"
             className="mt-8 inline-flex items-center gap-3 bg-yellow-400 px-6 py-4 text-xs uppercase tracking-[0.2em] text-black transition-colors hover:bg-yellow-500 sm:text-sm"
           >
-            View Combos <ArrowRight size={18} />
+            View Offers <ArrowRight size={18} />
           </Link>
         </motion.div>
       </section>

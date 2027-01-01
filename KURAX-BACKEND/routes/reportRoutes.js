@@ -111,6 +111,7 @@ async function getSalesRows(startDate, endDate, category, menuName, search) {
            ) AS discounts,
            SUM(${orderItemMenuDiscountAmountSql('item')}) AS menu_discounts,
            SUM(COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0)) AS special_discounts,
+           SUM(COALESCE(NULLIF(item->>'complimentaryWaivedAmount', '')::numeric, 0)) AS complimentary_waived,
            BOOL_OR(EXISTS (
              SELECT 1
              FROM public.inventory_recipes ir
@@ -149,10 +150,103 @@ async function getSalesRows(startDate, endDate, category, menuName, search) {
     discounts: normalizeMoney(row.discounts),
     menu_discounts: normalizeMoney(row.menu_discounts),
     special_discounts: normalizeMoney(row.special_discounts),
+    complimentary_waived: normalizeMoney(row.complimentary_waived),
     net_sales: normalizeMoney(row.net_sales),
     selling_price: Number(row.quantity_sold || 0) > 0 ? normalizeMoney(row.gross_sales) / Number(row.quantity_sold || 1) : 0,
     is_recipe_based: row.is_recipe_based === true,
   }));
+}
+
+async function getApprovedVoidSalesRows(startDate, endDate, category, menuName, search) {
+  const voidGrossSalesAmount = orderItemGrossAmountSql('void_item.item');
+  const result = await pool.query(
+    `SELECT void_item.item->>'name' AS menu_name,
+            COALESCE(NULLIF(BTRIM(void_item.item->>'category'), ''), '') AS category,
+            SUM(COALESCE(
+              NULLIF(vr.original_price, 0),
+              ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(void_item.item->>'quantity', '')::numeric, 1), 1)
+            ) * COALESCE(NULLIF(vr.original_quantity, 0), 1)) AS voided_sales
+     FROM public.void_requests vr
+     JOIN public.orders o ON o.id = vr.order_id
+     CROSS JOIN LATERAL (
+       SELECT order_items.item
+       FROM jsonb_array_elements(COALESCE(o.items, '[]'::jsonb))
+         WITH ORDINALITY AS order_items(item, item_index)
+       WHERE order_items.item->>'voidRequestId' = vr.id::text
+         OR EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements(CASE
+             WHEN jsonb_typeof(order_items.item->'unitStates') = 'array' THEN order_items.item->'unitStates'
+             ELSE '[]'::jsonb
+           END) AS unit_state(value)
+           WHERE unit_state.value->>'voidRequestId' = vr.id::text
+         )
+         OR LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(vr.item_name))
+         OR LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(
+           REGEXP_REPLACE(vr.item_name, ' · Unit [0-9]+$', '')
+         ))
+       ORDER BY CASE
+         WHEN order_items.item->>'voidRequestId' = vr.id::text THEN 0
+         WHEN EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements(CASE
+             WHEN jsonb_typeof(order_items.item->'unitStates') = 'array' THEN order_items.item->'unitStates'
+             ELSE '[]'::jsonb
+           END) AS unit_state(value)
+           WHERE unit_state.value->>'voidRequestId' = vr.id::text
+         ) THEN 0
+         ELSE 1
+       END, order_items.item_index
+       LIMIT 1
+     ) void_item
+     WHERE UPPER(COALESCE(vr.status, '')) = 'APPROVED'
+       AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')
+       AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
+       AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+             BETWEEN $1::date AND $2::date
+       AND ($3::text = '' OR LOWER(COALESCE(void_item.item->>'category', '')) = LOWER($3))
+       AND ($4::text = '' OR
+            LOWER(REGEXP_REPLACE(BTRIM(COALESCE(void_item.item->>'name', '')), '[[:space:]]+', ' ', 'g'))
+              = LOWER(REGEXP_REPLACE(BTRIM($4), '[[:space:]]+', ' ', 'g')))
+       AND ($5::text = '' OR LOWER(COALESCE(void_item.item->>'name', '')) LIKE LOWER('%' || $5 || '%'))
+     GROUP BY LOWER(REGEXP_REPLACE(BTRIM(COALESCE(void_item.item->>'name', '')), '[[:space:]]+', ' ', 'g')),
+              void_item.item->>'name', void_item.item->>'category'`,
+    [startDate, endDate, category, menuName, search]
+  );
+  return result.rows.map((row) => ({
+    menu_name: row.menu_name || 'Unknown menu item',
+    category: row.category || 'Uncategorized',
+    voided_sales: normalizeMoney(row.voided_sales),
+  }));
+}
+
+function includeApprovedVoidsInGrossSales(salesRows, voidRows) {
+  const rowsByName = new Map(salesRows.map((row) => [normalizeMenuName(row.menu_name), row]));
+  for (const voidRow of voidRows) {
+    const key = normalizeMenuName(voidRow.menu_name);
+    if (!key) continue;
+    let row = rowsByName.get(key);
+    if (!row) {
+      row = {
+        menu_name: voidRow.menu_name,
+        category: voidRow.category,
+        quantity_sold: 0,
+        gross_sales: 0,
+        discounts: 0,
+        menu_discounts: 0,
+        special_discounts: 0,
+        complimentary_waived: 0,
+        net_sales: 0,
+        selling_price: 0,
+        is_recipe_based: false,
+        voided_sales: 0,
+      };
+      rowsByName.set(key, row);
+    }
+    row.voided_sales = normalizeMoney(row.voided_sales) + voidRow.voided_sales;
+    row.gross_sales = normalizeMoney(row.gross_sales) + voidRow.voided_sales;
+  }
+  return [...rowsByName.values()];
 }
 
 async function getCogsRows(startDate, endDate, menuName, category, salesRows = []) {
@@ -878,7 +972,11 @@ router.get('/menu-profitability', async (req, res) => {
       return res.status(400).json({ error: 'The start date must be before or equal to the end date.' });
     }
 
-    const salesRows = await getSalesRows(startDate, endDate, selectedCategory, menuName, search);
+    const [activeSalesRows, voidRows] = await Promise.all([
+      getSalesRows(startDate, endDate, selectedCategory, menuName, search),
+      getApprovedVoidSalesRows(startDate, endDate, selectedCategory, menuName, search),
+    ]);
+    const salesRows = includeApprovedVoidsInGrossSales(activeSalesRows, voidRows);
     const cogsRows = await getCogsRows(startDate, endDate, menuName, selectedCategory, salesRows);
     const rows = mergeMenuRows(salesRows, cogsRows)
       .filter((row) => {
@@ -891,7 +989,16 @@ router.get('/menu-profitability', async (req, res) => {
         gross_profit_margin: Number.isFinite(row.gross_profit_margin) ? row.gross_profit_margin : null,
       }));
 
-    const summary = buildMenuProfitabilitySummary(rows);
+    const summary = {
+      ...buildMenuProfitabilitySummary(rows),
+      totalGrossSales: rows.reduce((sum, row) => sum + normalizeMoney(row.gross_sales), 0),
+      totalApprovedVoids: rows.reduce((sum, row) => sum + normalizeMoney(row.voided_sales), 0),
+      totalComplimentaryWaived: rows.reduce((sum, row) => sum + normalizeMoney(row.complimentary_waived), 0),
+      totalDiscounts: rows.reduce(
+        (sum, row) => sum + normalizeMoney(row.menu_discounts) + normalizeMoney(row.special_discounts),
+        0
+      ),
+    };
     const categories = [...new Set([...DEFAULT_MENU_CATEGORIES, ...rows.map((row) => row.category).filter(Boolean)])].sort();
     const sortedRows = sortMenuRows(rows, sortBy, sortDir);
 

@@ -155,8 +155,10 @@ function buildMenuProfitabilitySections(report) {
         ? Number(row.unit_purchase_cost)
         : 'COST MISSING',
     Number(row.gross_sales || 0),
+    Number(row.voided_sales || 0),
     Number(row.menu_discounts || 0),
     Number(row.special_discounts || 0),
+    Number(row.complimentary_waived || 0),
     Number(row.net_sales || 0),
     row.has_cost_data
       ? Number(row.total_cogs ?? (Number(row.cogs || 0) + Number(row.direct_purchase_cost || 0)))
@@ -173,8 +175,10 @@ function buildMenuProfitabilitySections(report) {
       columns: ['Metric', 'Value'],
       rows: [
         ['Gross sales (UGX)', Number(summary.totalGrossSales || 0)],
+        ['Approved voids (UGX)', Number(summary.totalApprovedVoids || 0)],
         ['Menu promotional discounts (UGX)', Number(summary.totalMenuDiscounts || 0)],
         ['Special bill discounts (UGX)', Number(summary.totalSpecialDiscounts || 0)],
+        ['Complimentary waivers (UGX)', Number(summary.totalComplimentaryWaived || 0)],
         ['Total discounts (UGX)', Number(summary.totalDiscounts || 0)],
         ['Total net sales (UGX)', Number(summary.totalNetSales || 0)],
         ['Recipe COGS (UGX)', Number(summary.totalCogs || 0)],
@@ -187,7 +191,7 @@ function buildMenuProfitabilitySections(report) {
     },
     {
       title: 'Menu Item Profitability',
-      columns: ['Menu item', 'Category', 'Qty sold', 'Selling price (UGX)', 'Unit Purchase Cost (UGX)', 'Gross sales (UGX)', 'Menu discount (UGX)', 'Special bill discount (UGX)', 'Net sales (UGX)', 'Total cost of goods sold (UGX)', 'Gross profit (UGX)', 'Margin (%)', 'Contribution (UGX)', 'Status'],
+      columns: ['Menu item', 'Category', 'Qty sold', 'Selling price (UGX)', 'Unit Purchase Cost (UGX)', 'Gross sales (UGX)', 'Approved voids (UGX)', 'Menu discount (UGX)', 'Special bill discount (UGX)', 'Complimentary waiver (UGX)', 'Net sales (UGX)', 'Total cost of goods sold (UGX)', 'Gross profit (UGX)', 'Margin (%)', 'Contribution (UGX)', 'Status'],
       rows,
     },
   ];
@@ -791,8 +795,11 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 {[
                   ['Gross sales', menuProfitability.summary.totalGrossSales],
+                  ['Approved voids', menuProfitability.summary.totalApprovedVoids],
                   ['Menu promotions', menuProfitability.summary.totalMenuDiscounts],
                   ['Special bill discounts', menuProfitability.summary.totalSpecialDiscounts],
+                  ['Complimentary waivers', menuProfitability.summary.totalComplimentaryWaived],
+                  ['Total discounts', menuProfitability.summary.totalDiscounts],
                   ['Net sales', menuProfitability.summary.totalNetSales],
                   ['Recipe COGS', menuProfitability.summary.totalCogs],
                   ['Direct purchase costs', menuProfitability.summary.totalDirectPurchaseCosts],
@@ -815,7 +822,7 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                 Scroll horizontally to view all report columns. Menu item names stay visible on the left.
               </p>
               <div ref={menuTableRef} tabIndex={0} aria-label="Menu profitability table" className="w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain">
-                <table className="w-full min-w-[1800px] border-collapse whitespace-nowrap text-left text-sm text-gray-800 dark:text-gray-100">
+                <table className="w-full min-w-[2050px] border-collapse whitespace-nowrap text-left text-sm text-gray-800 dark:text-gray-100">
                   <thead>
                     <tr className="border-b border-gray-200">
                       <th className="sticky left-0 z-20 min-w-[200px] bg-white px-3 py-2 text-gray-700 dark:bg-zinc-900 dark:text-gray-200">Menu item</th>
@@ -824,8 +831,10 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                       <th className="px-2 py-2">Selling price</th>
                       <th className="px-2 py-2">Unit Purchase Cost</th>
                       <th className="px-2 py-2">Gross sales</th>
+                      <th className="px-2 py-2">Approved voids</th>
                       <th className="px-2 py-2">Menu discount</th>
                       <th className="px-2 py-2">Special discount</th>
+                      <th className="px-2 py-2">Complimentary waiver</th>
                       <th className="px-2 py-2">Net sales</th>
                       <th className="px-2 py-2">Total cost of goods sold</th>
                       <th className="px-2 py-2">Gross profit</th>
@@ -847,8 +856,10 @@ export default function ReportsPanel({ dark = false, initialDateRange, timeRange
                             ? formatUGX(row.unit_purchase_cost)
                             : <span className="font-bold text-amber-700">COST MISSING</span>}</td>
                         <td className="px-2 py-2">{formatUGX(row.gross_sales || 0)}</td>
+                        <td className="px-2 py-2">{formatUGX(row.voided_sales || 0)}</td>
                         <td className="px-2 py-2">{formatUGX(row.menu_discounts || 0)}</td>
                         <td className="px-2 py-2">{formatUGX(row.special_discounts || 0)}</td>
+                        <td className="px-2 py-2">{formatUGX(row.complimentary_waived || 0)}</td>
                         <td className="px-2 py-2">{formatUGX(row.net_sales || 0)}</td>
                         <td className="px-2 py-2">{row.has_cost_data
                           ? formatUGX(row.total_cogs ?? (Number(row.cogs || 0) + Number(row.direct_purchase_cost || 0)))

@@ -82,6 +82,72 @@ test('menu profitability uses source order items instead of payment-copy snapsho
   assert.match(directCostQuery, /menu_ref\.inventory_item_id/);
 });
 
+test('menu profitability gross sales include approved voids separately from discounts', async () => {
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    if (sql.includes('SELECT id, name, role, is_active FROM public.staff')) {
+      return { rows: [accountant] };
+    }
+    if (sql.includes('AS quantity_sold') && sql.includes('FROM public.orders o')) {
+      return {
+        rows: [
+          {
+            menu_name: 'Chicken Chips Combo',
+            category: 'Food',
+            quantity_sold: '1',
+            gross_sales: '70000',
+            net_sales: '45000',
+            discounts: '25000',
+            menu_discounts: '25000',
+            special_discounts: '0',
+            is_recipe_based: false,
+          },
+          {
+            menu_name: 'Other item',
+            category: 'Food',
+            quantity_sold: '1',
+            gross_sales: '225000',
+            net_sales: '155000',
+            discounts: '70000',
+            menu_discounts: '0',
+            special_discounts: '0',
+            complimentary_waived: '70000',
+            is_recipe_based: false,
+          },
+        ],
+      };
+    }
+    if (sql.includes('FROM public.void_requests vr') && sql.includes('AS voided_sales')) {
+      return { rows: [{ menu_name: 'Other item', category: 'Food', voided_sales: '45000' }] };
+    }
+    return { rows: [] };
+  };
+
+  try {
+    const app = express();
+    app.use('/api/reports', reportRoutes);
+    const token = createSessionToken({ ...accountant, scope: 'restaurant' });
+
+    await withServer(app, async (url) => {
+      const response = await fetch(`${url}/api/reports/menu-profitability?startDate=2026-12-01&endDate=2026-12-31`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.equal(result.summary.totalGrossSales, 340000);
+      assert.equal(result.summary.totalApprovedVoids, 45000);
+      assert.equal(result.summary.totalDiscounts, 25000);
+      assert.equal(result.summary.totalComplimentaryWaived, 70000);
+      assert.equal(result.summary.totalNetSales, 200000);
+      assert.equal(result.rows.find((row) => row.menu_name === 'Other item').gross_sales, 270000);
+      assert.equal(result.rows.find((row) => row.menu_name === 'Other item').voided_sales, 45000);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
 test('menu profitability defaults its end date to the active business date', async () => {
   const originalQuery = pool.query;
   pool.query = async (sql) => {

@@ -295,6 +295,18 @@ router.put('/:id', upload.single('image'), async (req, res) => {
           total_cost = $15,
           gross_profit = $16,
           margin_percentage = $17,
+          efris_synced = CASE
+            WHEN name IS DISTINCT FROM $1
+              OR description IS DISTINCT FROM $2
+              OR price IS DISTINCT FROM $3
+            THEN false ELSE efris_synced
+          END,
+          efris_synced_at = CASE
+            WHEN name IS DISTINCT FROM $1
+              OR description IS DISTINCT FROM $2
+              OR price IS DISTINCT FROM $3
+            THEN NULL ELSE efris_synced_at
+          END,
           updated_at = NOW()
       WHERE id = $18
       RETURNING *

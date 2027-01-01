@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
+import { getEfrisComboMappings, getEfrisMenuMappings } from '../helpers/efrisMenu.js';
 
 test('EFRIS menu defaults generate stable codes and food/beverage categories', () => {
   const food = getEfrisMenuMappings({ id: 12, name: 'Chicken Caesar Salad', category: 'Fast Foods' }, {});
@@ -52,4 +52,31 @@ test('EFRIS menu defaults reject invalid configuration and malformed commodity c
     id: 16,
     efris_commodity_category_code: '9010',
   }, {}), /8-digit EFRIS commodity category code/);
+});
+
+test('EFRIS combo mappings register each bundle as a stable hospitality good', () => {
+  const mappings = getEfrisComboMappings({
+    id: 21,
+    name: 'Chicken Chips Combo',
+    price: 45000,
+  }, {});
+
+  assert.equal(mappings.efris_goods_code, 'KURAX-COMBO-21');
+  assert.equal(mappings.efris_commodity_category_code, '90101501');
+  assert.equal(mappings.efris_measure_unit, '102');
+  assert.equal(mappings.efris_goods_type_code, '102');
+});
+
+test('EFRIS combo mappings preserve a saved code and tax configuration', () => {
+  const mappings = getEfrisComboMappings({
+    id: 22,
+    name: 'Kurax Special',
+    efris_goods_code: 'SPECIAL-COMBO-22',
+    efris_tax_category: '02',
+    efris_tax_rate: 0,
+  }, {});
+
+  assert.equal(mappings.efris_goods_code, 'SPECIAL-COMBO-22');
+  assert.equal(mappings.efris_tax_category, '02');
+  assert.equal(mappings.efris_tax_rate, 0);
 });

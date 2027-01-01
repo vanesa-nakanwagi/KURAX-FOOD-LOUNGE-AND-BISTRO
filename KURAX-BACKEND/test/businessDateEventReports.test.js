@@ -85,6 +85,22 @@ test('department void and production performance reports retain source business 
   assert.equal(departmentResponse.status, 200);
   assert.ok(departmentCalls.some(sql => sql.includes('report_order.business_date')));
   assert.ok(departmentCalls.some(sql => sql.includes('source_order.business_date')));
+  const departmentVoidQuery = departmentCalls.find(sql => (
+    sql.includes('FROM public.void_requests vr')
+    && sql.includes("ticket_items.item->>'voidRequestId'")
+  ));
+  assert.ok(departmentVoidQuery);
+  assert.match(departmentVoidQuery, /ticket_items\.item->>'voidRequestId'/);
+  assert.match(departmentVoidQuery, /unit_state\.value->>'voidRequestId'/);
+  assert.doesNotMatch(departmentVoidQuery, /COALESCE\(ticket_items\.item->>'station'/);
+
+  const productionVoidQuery = departmentCalls.find(sql => (
+    sql.includes('FROM public.void_requests vr') && sql.includes('approved_voids')
+  ));
+  assert.ok(productionVoidQuery);
+  assert.match(productionVoidQuery, /approved_voids\.voided_total/);
+  assert.match(productionVoidQuery, /work\.item_index/);
+  assert.match(productionVoidQuery, /unit_state\.value->>'voidRequestId'/);
 
   const productionCalls = [];
   const productionResponse = await requestWithRoutes(

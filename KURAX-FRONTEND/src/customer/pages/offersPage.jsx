@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import { Link } from "react-router-dom";
-import { ArrowRight } from "lucide-react";
 import { MenuCard } from "../components/menu/menu.jsx";
 import TopSection from "../components/common/topSection.jsx";
 import CartModal from "../components/menu/cart/CartModal.jsx";
@@ -12,9 +10,9 @@ import { getImageSrc } from "../../utils/imageHelper.js";
 import { getNextMenuPromotionBoundaryDelay, isMenuItemDiscounted } from "../../utils/menuPromotions.js";
 import API_URL from "../../config/api";
 
-function OfferSectionHeading({ eyebrow, title, action, to }) {
+function OfferSectionHeading({ eyebrow, title }) {
   return (
-    <header className="mb-8 flex items-center justify-between gap-4 border-b border-zinc-200 pb-6">
+    <header className="mb-8 border-b border-zinc-200 pb-6">
       <div className="space-y-2">
         <p className="text-[9px] font-bold uppercase tracking-[0.25em] text-yellow-600">{eyebrow}</p>
         <div className="flex items-center gap-3">
@@ -22,14 +20,6 @@ function OfferSectionHeading({ eyebrow, title, action, to }) {
           <h2 className="font-serif text-2xl tracking-tight sm:text-3xl md:text-4xl">{title}</h2>
         </div>
       </div>
-      {action && (
-        <Link
-          to={to}
-          className="flex shrink-0 items-center gap-2 text-[10px] uppercase tracking-widest text-yellow-700 transition-colors hover:text-yellow-500 sm:text-xs"
-        >
-          {action} <ArrowRight size={16} />
-        </Link>
-      )}
     </header>
   );
 }
@@ -150,20 +140,31 @@ function OffersCatalog({ discountsOnly = false }) {
     () => combos.filter(filterByQuery),
     [combos, searchQuery]
   );
+  const visibleOffers = useMemo(() => {
+    if (discountsOnly) return visibleDiscounts;
+
+    const offers = [];
+    const itemCount = Math.max(visibleDiscounts.length, visibleCombos.length);
+    for (let index = 0; index < itemCount; index += 1) {
+      if (visibleDiscounts[index]) offers.push(visibleDiscounts[index]);
+      if (visibleCombos[index]) offers.push(visibleCombos[index]);
+    }
+    return offers;
+  }, [discountsOnly, visibleDiscounts, visibleCombos]);
 
   const handleOrder = (item) => {
     setActiveDish({ ...item, image: getImageSrc(item.image_url), quantity: 1, instructions: "" });
     setIsCartOpen(true);
   };
 
-  const renderGrid = (items, badgeLabel) => (
+  const renderGrid = (items) => (
     <div className="grid grid-cols-1 items-stretch gap-6 sm:grid-cols-2 lg:grid-cols-4">
       {items.map((item) => (
         <MenuCard
           key={item.id}
           item={item}
           isNew
-          badgeLabel={badgeLabel}
+          badgeLabel={item.type === "combo" ? "Combo" : "Special offer"}
           onOrder={handleOrder}
           onViewImage={() => setSelectedImage({ src: getImageSrc(item.image_url), alt: item.name })}
         />
@@ -175,53 +176,39 @@ function OffersCatalog({ discountsOnly = false }) {
     <div className="flex min-h-screen flex-col bg-[#f4f3ef] font-['Outfit'] text-zinc-900">
       <TopSection searchPlaceholder={discountsOnly ? "Search discounts..." : "Search offers..."} />
       <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-10 md:px-12 md:py-14">
-        <section className="mb-16">
-          {!discountsOnly && (
-            <OfferSectionHeading
-              eyebrow="Limited-time savings"
-              title="Our Discounts"
-              action="View Our Discounts"
-              to="/discounts"
-            />
-          )}
-          {discountsLoading ? (
+        <section>
+          <OfferSectionHeading
+            eyebrow={discountsOnly ? "Limited-time savings" : "Discounts and combos"}
+            title={discountsOnly ? "Our Discounts" : "Our Offers"}
+          />
+          {discountsLoading || (!discountsOnly && combosLoading) ? (
             <LoadingGrid />
-          ) : discountsError ? (
-            <p role="status" className="rounded-2xl border border-dashed border-zinc-300 py-12 text-center text-sm text-zinc-600">
-              Discounts are temporarily unavailable. Please try again shortly.
-            </p>
-          ) : visibleDiscounts.length ? (
-            renderGrid(discountsOnly ? visibleDiscounts : visibleDiscounts.slice(0, 4), "Special offer")
           ) : (
-            <p className="rounded-2xl border border-dashed border-zinc-300 py-12 text-center text-sm text-zinc-600">
-              {searchQuery ? "No discounts match your search." : "No discounted dishes are available right now."}
-            </p>
+            <>
+              {discountsError && (
+                <p role="status" className="mb-4 rounded-2xl border border-dashed border-zinc-300 py-4 text-center text-sm text-zinc-600">
+                  Discounts are temporarily unavailable. Please try again shortly.
+                </p>
+              )}
+              {!discountsOnly && combosError && (
+                <p role="status" className="mb-4 rounded-2xl border border-dashed border-zinc-300 py-4 text-center text-sm text-zinc-600">
+                  Combos are temporarily unavailable. Please try again shortly.
+                </p>
+              )}
+              {visibleOffers.length ? (
+                renderGrid(visibleOffers)
+              ) : (
+                <p className="rounded-2xl border border-dashed border-zinc-300 py-12 text-center text-sm text-zinc-600">
+                  {searchQuery
+                    ? `No ${discountsOnly ? "discounts" : "offers"} match your search.`
+                    : discountsOnly
+                      ? "No discounted dishes are available right now."
+                      : "No offers are available right now."}
+                </p>
+              )}
+            </>
           )}
         </section>
-
-        {!discountsOnly && (
-          <section>
-            <OfferSectionHeading
-              eyebrow="Made to share"
-              title="Our Combos"
-              action="View Our Combos"
-              to="/combos"
-            />
-            {combosLoading ? (
-              <LoadingGrid />
-            ) : combosError ? (
-              <p role="status" className="rounded-2xl border border-dashed border-zinc-300 py-12 text-center text-sm text-zinc-600">
-                Combos are temporarily unavailable. Please try again shortly.
-              </p>
-            ) : visibleCombos.length ? (
-              renderGrid(visibleCombos, "Combo")
-            ) : (
-              <p className="rounded-2xl border border-dashed border-zinc-300 py-12 text-center text-sm text-zinc-600">
-                {searchQuery ? "No combos match your search." : "Our chefs are preparing new combos."}
-              </p>
-            )}
-          </section>
-        )}
       </main>
 
       {(activeDish || isCartOpen) && (

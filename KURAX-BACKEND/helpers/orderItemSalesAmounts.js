@@ -91,7 +91,7 @@ export function orderItemMenuDiscountAmountSql(item = 'item') {
       THEN ${comboDiscountAmountSql(item)}
       ELSE 0
     END
-  ) + COALESCE(NULLIF(${item}->>'specialBillDiscountAmount', '')::numeric, 0)`;
+  )`;
 }
 
 function servingLineAmountSql(item) {

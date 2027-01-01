@@ -93,9 +93,11 @@ export function buildMenuProfitabilityRow(sale, cost = {}) {
   const grossProfit = hasCostData ? netSales - cogs - directPurchaseCost : null;
   const quantitySold = normalizeMoney(sale.quantity_sold);
   const grossSales = normalizeMoney(sale.gross_sales);
-  const sellingPrice = quantitySold > 0 && sale.gross_sales !== null && sale.gross_sales !== undefined
-    ? grossSales / quantitySold
-    : normalizeMoney(sale.selling_price);
+  const sellingPrice = sale.selling_price !== null && sale.selling_price !== undefined
+    ? normalizeMoney(sale.selling_price)
+    : quantitySold > 0 && sale.gross_sales !== null && sale.gross_sales !== undefined
+      ? grossSales / quantitySold
+      : 0;
 
   return {
     menu_name: sale.menu_name,
@@ -103,9 +105,11 @@ export function buildMenuProfitabilityRow(sale, cost = {}) {
     quantity_sold: quantitySold,
     selling_price: sellingPrice,
     gross_sales: grossSales,
+    voided_sales: normalizeMoney(sale.voided_sales),
     discounts: normalizeMoney(sale.discounts),
     menu_discounts: normalizeMoney(sale.menu_discounts),
     special_discounts: normalizeMoney(sale.special_discounts),
+    complimentary_waived: normalizeMoney(sale.complimentary_waived),
     net_sales: netSales,
     unit_purchase_cost: isRecipeBased ? null : (
       cost.unit_purchase_cost === null || cost.unit_purchase_cost === undefined

@@ -11,6 +11,7 @@ import {
   orderItemSalesRecognizedSql,
   orderItemCashierAdjustedUnitPriceSql,
   orderItemUnitPriceSql,
+  orderItemMenuDiscountAmountSql,
 } from '../helpers/orderItemSalesAmounts.js';
 
 test('gross sales SQL uses the original price snapshot before any discount', () => {
@@ -136,6 +137,16 @@ test('net sales SQL applies recorded and inferred combo discounts to the origina
   assert.match(expression, /order_items\.item->>'payableAmount'/);
   assert.match(expression, /FROM public\.combos combo/);
   assert.doesNotMatch(expression, /line_total/);
+});
+
+test('menu and special-bill discounts are separated and special bill is deducted once', () => {
+  const menuDiscount = orderItemMenuDiscountAmountSql('order_items.item');
+  const totalDiscount = orderItemDiscountAmountSql('order_items.item');
+
+  assert.match(menuDiscount, /menuDiscountAmount/);
+  assert.match(menuDiscount, /combo\.regular_total/);
+  assert.doesNotMatch(menuDiscount, /specialBillDiscountAmount/);
+  assert.equal((totalDiscount.match(/specialBillDiscountAmount/g) || []).length, 1);
 });
 
 test('sales recognition requires confirmed payment or approved credit, including paid units', () => {

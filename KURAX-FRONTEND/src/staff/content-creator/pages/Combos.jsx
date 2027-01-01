@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Sidebar from '../components/Sidebar';
 import API_URL from '../../../config/api';
 import { getImageSrc } from '../../../utils/imageHelper';
-import { Loader2, Plus, Trash2, Box, CheckCircle2, AlertCircle, ImagePlus, Edit2, ImageIcon, X, Search } from 'lucide-react';
+import { Loader2, Plus, Trash2, Box, CheckCircle2, AlertCircle, ImagePlus, Edit2, ImageIcon, X, Search, Sparkles } from 'lucide-react';
 
 const formatUGX = (amount) => `UGX ${Number(amount || 0).toLocaleString('en-UG')}`;
 const createEmptyComboForm = () => ({
@@ -20,11 +20,21 @@ const createEmptyComboForm = () => ({
   components: [],
 });
 
+function comboAuthHeaders() {
+  try {
+    const user = JSON.parse(localStorage.getItem('kurax_user') || localStorage.getItem('user') || 'null');
+    return user?.token ? { Authorization: `Bearer ${user.token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function Combos() {
   const [menus, setMenus] = useState([]);
   const [combos, setCombos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [syncingEfris, setSyncingEfris] = useState(false);
   const [formVisible, setFormVisible] = useState(false);
   const [editingCombo, setEditingCombo] = useState(null);
   const [message, setMessage] = useState({ type: '', text: '' });
@@ -207,6 +217,48 @@ export default function Combos() {
     }
   };
 
+  const syncEfrisCombos = async () => {
+    if (!window.confirm('Register or update available combos with the EFRIS test sandbox?')) return;
+    setSyncingEfris(true);
+    setMessage({ type: '', text: '' });
+    try {
+      const response = await fetch(`${API_URL}/api/efris/sync-combos`, {
+        method: 'POST',
+        headers: comboAuthHeaders(),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok && response.status !== 207) {
+        throw new Error(result.error || 'EFRIS combo sync failed.');
+      }
+
+      const syncedCombos = new Map((result.results || [])
+        .filter((item) => item.synced)
+        .map((item) => [Number(item.comboId), item]));
+      setCombos((current) => current.map((combo) => {
+        const synced = syncedCombos.get(Number(combo.id));
+        return synced
+          ? {
+            ...combo,
+            efris_synced: true,
+            efris_synced_at: new Date().toISOString(),
+            efris_goods_code: synced.goodsCode,
+            efris_goods_type_code: synced.goodsTypeCode,
+            efris_measure_unit: synced.measureUnit,
+          }
+          : combo;
+      }));
+      const failure = (result.results || []).find((item) => !item.synced);
+      setMessage({
+        text: `${result.synced || 0} combo(s) synced to EFRIS test; ${result.failed || 0} failed.${failure ? ` ${failure.name}: ${failure.error}` : ''}`,
+        type: result.failed ? 'error' : 'success',
+      });
+    } catch (error) {
+      setMessage({ type: 'error', text: error.message || 'EFRIS combo sync failed.' });
+    } finally {
+      setSyncingEfris(false);
+    }
+  };
+
   return (
     <div className="flex h-screen overflow-hidden bg-gray-50 font-[Outfit] text-gray-900">
       <Sidebar />
@@ -229,6 +281,15 @@ export default function Combos() {
                   className="w-full rounded-xl border border-gray-200 bg-white py-3 pl-10 pr-4 text-sm text-gray-900 outline-none focus:border-yellow-500 focus:ring-1 focus:ring-yellow-500/30"
                 />
               </div>
+              <button
+                type="button"
+                onClick={syncEfrisCombos}
+                disabled={syncingEfris}
+                className="flex items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {syncingEfris ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {syncingEfris ? 'Syncing EFRIS...' : 'Sync EFRIS Test Combos'}
+              </button>
               {!formVisible && (
                 <button
                   onClick={() => setFormVisible(true)}
@@ -461,6 +522,9 @@ export default function Combos() {
                       <span className="font-semibold">{combo.components?.length || 0} items</span>
                       {combo.components?.length > 0 && <span> · {combo.components.slice(0, 2).map((item) => item.name).filter(Boolean).join(', ')}{combo.components.length > 2 ? ', …' : ''}</span>}
                     </div>
+                    <p className={`mb-3 text-[10px] font-bold uppercase ${combo.efris_synced ? 'text-emerald-700' : 'text-gray-400'}`}>
+                      {combo.efris_synced ? `EFRIS synced · ${combo.efris_goods_code}` : 'Not synced to EFRIS'}
+                    </p>
                     <div className="mt-auto flex w-full gap-2 border-t border-gray-100 pt-4">
                       <button onClick={() => handleEdit(combo)} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gray-100 py-2.5 text-[11px] font-black uppercase tracking-widest text-gray-700 transition hover:bg-gray-200">
                         <Edit2 className="h-3.5 w-3.5 text-yellow-600" /> Edit

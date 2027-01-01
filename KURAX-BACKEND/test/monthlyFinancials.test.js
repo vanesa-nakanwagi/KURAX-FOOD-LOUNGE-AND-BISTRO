@@ -66,8 +66,9 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.ok(purchaseQuery);
   const voidAuditQuery = queries.find(({ sql }) => sql.includes('AS voided_cogs'));
   assert.ok(voidAuditQuery);
-  assert.match(voidAuditQuery.sql, /vr\.created_at AT TIME ZONE 'Africa\/Kampala'/);
-  assert.doesNotMatch(voidAuditQuery.sql, /COALESCE\(vr\.resolved_at, vr\.created_at\)/);
+  assert.match(voidAuditQuery.sql, /voided_order\.business_date/);
+  assert.match(voidAuditQuery.sql, /voided_order\.timestamp/);
+  assert.doesNotMatch(voidAuditQuery.sql, /vr\.created_at AT TIME ZONE/);
   assert.match(voidAuditQuery.sql, /it\.business_date = \$1::date/);
   assert.match(voidAuditQuery.sql, /it\.transaction_type = 'WASTE'/);
   assert.match(purchaseQuery.sql, /entry\.entry_date = \$1::date/);
@@ -274,8 +275,9 @@ test('monthly sales include paid public orders and approved void audit values', 
   assert.equal(financials.orderCount, 1);
   const voidAuditQuery = queries.find(query => query.includes('AS voided_sales'));
   assert.match(voidAuditQuery, /FROM public\.void_requests/);
-  assert.match(voidAuditQuery, /vr\.created_at AT TIME ZONE 'Africa\/Kampala'/);
-  assert.doesNotMatch(voidAuditQuery, /COALESCE\(vr\.resolved_at, vr\.created_at\)/);
+  assert.match(voidAuditQuery, /voided_order\.business_date/);
+  assert.match(voidAuditQuery, /voided_order\.timestamp/);
+  assert.doesNotMatch(voidAuditQuery, /TO_CHAR\(\(vr\.created_at AT TIME ZONE/);
   assert.match(voidAuditQuery, /FROM public\.inventory_transactions it/);
   assert.match(voidAuditQuery, /it\.transaction_type = 'WASTE'/);
   assert.match(voidAuditQuery, /WASTE-ORDER-/);

@@ -299,24 +299,64 @@ async function menuItemReport(department, from, to) {
 }
 
 async function departmentVoidedTotals(department, from, to) {
+  const voidItemUnitPrice = orderItemCashierAdjustedUnitPriceSql('void_item.item');
+  const isUnitVoidRequest = `vr.item_name ~* (' ' || CHR(183) || ' Unit [0-9]+$')`;
+  const voidQuantity = `COALESCE(
+    NULLIF(vr.original_quantity, 0),
+    CASE WHEN ${isUnitVoidRequest} THEN 1
+      ELSE NULLIF(void_item.item->>'quantity', '')::numeric
+    END,
+    1
+  )`;
   const result = await pool.query(
-    `SELECT COALESCE(SUM(COALESCE(vr.original_price,0) * COALESCE(vr.original_quantity,1)),0) AS voided_total,
-            COALESCE(SUM(COALESCE(vr.original_quantity,1)),0) AS voided_quantity
+    `SELECT COALESCE(SUM(
+              COALESCE(NULLIF(vr.original_price, 0), ${voidItemUnitPrice}, 0) * (${voidQuantity})
+            ),0) AS voided_total,
+            COALESCE(SUM(${voidQuantity}),0) AS voided_quantity
      FROM public.void_requests vr
      JOIN public.orders report_order ON report_order.id = vr.order_id
+     CROSS JOIN LATERAL (
+       SELECT ticket_items.item
+       FROM public.${department.table} t
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t.items,'[]'::jsonb))
+         WITH ORDINALITY AS ticket_items(item, ordinality)
+       WHERE t.order_id = vr.order_id
+         AND (
+           ticket_items.item->>'voidRequestId' = vr.id::text
+           OR EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements(CASE
+               WHEN jsonb_typeof(ticket_items.item->'unitStates') = 'array'
+                 THEN ticket_items.item->'unitStates'
+               ELSE '[]'::jsonb
+             END) AS unit_state(value)
+             WHERE unit_state.value->>'voidRequestId' = vr.id::text
+           )
+           OR LOWER(BTRIM(COALESCE(ticket_items.item->>'name',''))) = LOWER(BTRIM(
+             REGEXP_REPLACE(vr.item_name, ' ' || CHR(183) || ' Unit [0-9]+$', '', 'i')
+           ))
+         )
+       ORDER BY CASE
+         WHEN ticket_items.item->>'voidRequestId' = vr.id::text THEN 0
+         WHEN EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements(CASE
+             WHEN jsonb_typeof(ticket_items.item->'unitStates') = 'array'
+               THEN ticket_items.item->'unitStates'
+             ELSE '[]'::jsonb
+           END) AS unit_state(value)
+           WHERE unit_state.value->>'voidRequestId' = vr.id::text
+         ) THEN 0
+         ELSE 1
+       END, ticket_items.ordinality
+       LIMIT 1
+     ) void_item
      WHERE vr.status = 'Approved'
        AND COALESCE(
          report_order.business_date,
          (COALESCE(report_order.timestamp, report_order.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
        ) BETWEEN $1::date AND $2::date
-       AND EXISTS (
-         SELECT 1
-         FROM public.${department.table} t
-         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t.items,'[]'::jsonb)) AS ticket_items(item)
-         WHERE t.order_id = vr.order_id
-           AND LOWER(BTRIM(COALESCE(ticket_items.item->>'name',''))) = LOWER(BTRIM(vr.item_name))
-           AND ${department.paidItemFilter.replaceAll('item->>', 'ticket_items.item->>')}
-       )`,
+     `,
     [from, to]
   );
   return {
@@ -488,21 +528,63 @@ async function productionStaffReport(department, from, to) {
     `SELECT COALESCE(staff.name, work.staff_name, 'Unclaimed') AS claimed_by,
             COUNT(*) FILTER (WHERE work.staff_id IS NOT NULL)::int AS items_claimed,
             COUNT(*) FILTER (WHERE work.status='Completed')::int AS completed_items,
-            COUNT(*) FILTER (WHERE work.status='Voided')::int AS voided_items,
-            COALESCE(SUM(work.quantity) FILTER (WHERE work.status='Voided'),0) AS voided_quantity,
-            COALESCE(SUM(item.unit_price * work.quantity) FILTER (WHERE work.status='Voided'),0) AS voided_total,
+            COALESCE(SUM(approved_voids.voided_items),0)::int AS voided_items,
+            COALESCE(SUM(approved_voids.voided_quantity),0) AS voided_quantity,
+            COALESCE(SUM(approved_voids.voided_total),0) AS voided_total,
             COALESCE(SUM(item.unit_price * work.quantity) FILTER (WHERE work.staff_id IS NOT NULL),0) AS production_value
      FROM public.restaurant_production_work work
      JOIN public.${department.table} ticket ON ticket.id=work.ticket_id
      JOIN public.orders source_order ON source_order.id=work.order_id
      LEFT JOIN public.staff staff ON staff.id=work.staff_id
      LEFT JOIN LATERAL (
-       SELECT ${unitPrice} AS unit_price
+       SELECT source_item.value AS order_item, ${unitPrice} AS unit_price
        FROM jsonb_array_elements(COALESCE(source_order.items, ticket.items, '[]'::jsonb))
          WITH ORDINALITY AS source_item(value, ordinality)
        WHERE COALESCE(NULLIF(source_item.value->>'_orderItemIndex','')::integer, source_item.ordinality - 1) = work.item_index
        LIMIT 1
      ) item ON true
+     LEFT JOIN LATERAL (
+       SELECT COUNT(vr.id)::int AS voided_items,
+              COALESCE(SUM(COALESCE(NULLIF(vr.original_quantity, 0), 1)),0) AS voided_quantity,
+              COALESCE(SUM(
+                COALESCE(NULLIF(vr.original_price, 0), item.unit_price, 0)
+                * COALESCE(NULLIF(vr.original_quantity, 0), 1)
+              ),0) AS voided_total
+       FROM public.void_requests vr
+       WHERE vr.order_id = work.order_id
+         AND UPPER(COALESCE(vr.status,'')) = 'APPROVED'
+         AND (
+           item.order_item->>'voidRequestId' = vr.id::text
+           OR EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements(CASE
+               WHEN jsonb_typeof(item.order_item->'unitStates') = 'array'
+                 THEN item.order_item->'unitStates'
+               ELSE '[]'::jsonb
+             END) AS unit_state(value)
+             WHERE unit_state.value->>'voidRequestId' = vr.id::text
+           )
+           OR (
+             LOWER(BTRIM(COALESCE(item.order_item->>'name',''))) = LOWER(BTRIM(
+               REGEXP_REPLACE(vr.item_name, ' ' || CHR(183) || ' Unit [0-9]+$', '', 'i')
+             ))
+             AND NOT EXISTS (
+               SELECT 1
+               FROM jsonb_array_elements(COALESCE(source_order.items, '[]'::jsonb)) AS candidate(item)
+               WHERE candidate.item->>'voidRequestId' = vr.id::text
+                  OR EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements(CASE
+                      WHEN jsonb_typeof(candidate.item->'unitStates') = 'array'
+                        THEN candidate.item->'unitStates'
+                      ELSE '[]'::jsonb
+                    END) AS candidate_unit(value)
+                    WHERE candidate_unit.value->>'voidRequestId' = vr.id::text
+                  )
+             )
+           )
+         )
+     ) approved_voids ON true
      WHERE work.station=$3
        AND ${excludesPaymentMirror('source_order')}
        AND COALESCE(
@@ -510,7 +592,7 @@ async function productionStaffReport(department, from, to) {
          ticket.ticket_date,
          (COALESCE(source_order.timestamp, source_order.created_at, work.order_created_at, work.created_at) AT TIME ZONE 'Africa/Kampala')::date
        ) BETWEEN $1::date AND $2::date
-       AND (work.staff_id IS NOT NULL OR work.status='Voided')
+       AND (work.staff_id IS NOT NULL OR approved_voids.voided_items > 0)
      GROUP BY COALESCE(staff.name, work.staff_name, 'Unclaimed')
      ORDER BY items_claimed DESC, claimed_by`,
     [from, to, station]

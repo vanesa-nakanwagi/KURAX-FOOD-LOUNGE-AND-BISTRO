@@ -3,7 +3,7 @@ import pool from '../db.js';
 import requireCashier from '../middleware/cashierAuth.js';
 import { readSessionToken } from '../middleware/sessionTokens.js';
 import { isValidBusinessDate } from '../helpers/businessDateFormat.js';
-import { getEfrisMenuMappings } from '../helpers/efrisMenu.js';
+import { getEfrisComboMappings, getEfrisMenuMappings } from '../helpers/efrisMenu.js';
 import { buildSafeLegacyFullPaymentSnapshot } from '../helpers/cashierFiscalItems.js';
 import { invalidateCacheGroups } from '../utils/cache.js';
 import {
@@ -288,6 +288,68 @@ async function syncMenuRecord(menu) {
     });
   }
   return { menu: marked.rows[0], synced: true, alreadySynced: false };
+}
+
+async function storeComboEfrisMappings(comboId, mappings, synced = false) {
+  const result = await pool.query(
+    `UPDATE public.combos
+     SET efris_goods_code = $1,
+         efris_commodity_category_code = $2,
+         efris_measure_unit = $3,
+         efris_tax_category = $4,
+         efris_tax_rate = $5,
+         efris_goods_type_code = $6,
+         efris_synced = $7,
+         efris_synced_at = CASE WHEN $7 THEN COALESCE(efris_synced_at, NOW()) ELSE NULL END,
+         updated_at = NOW()
+     WHERE id = $8
+     RETURNING *`,
+    [
+      mappings.efris_goods_code,
+      mappings.efris_commodity_category_code,
+      mappings.efris_measure_unit,
+      mappings.efris_tax_category,
+      mappings.efris_tax_rate,
+      mappings.efris_goods_type_code,
+      synced,
+      comboId,
+    ],
+  );
+  if (!result.rows[0]) {
+    throw new EfrisError(`Combo ${comboId} no longer exists.`, {
+      statusCode: 404,
+      code: 'EFRIS_COMBO_NOT_FOUND',
+    });
+  }
+  return result.rows[0];
+}
+
+async function syncComboRecord(combo) {
+  const mappings = getEfrisComboMappings(combo);
+  const needsSync = mappingNeedsSync(combo, mappings);
+  const stored = await storeComboEfrisMappings(combo.id, mappings, !needsSync);
+  if (!needsSync) return { combo: stored, synced: true, alreadySynced: true };
+
+  await efris.syncMenuItem({
+    ...stored,
+    ...mappings,
+    category: 'Combos',
+    station: 'Kitchen',
+    efris_synced: false,
+  });
+  const marked = await pool.query(
+    `UPDATE public.combos
+     SET efris_synced = true, efris_synced_at = NOW(), updated_at = NOW()
+     WHERE id = $1
+     RETURNING *`,
+    [combo.id],
+  );
+  if (!marked.rows[0]) {
+    throw new EfrisError(`Could not record EFRIS sync status for combo ${combo.id}.`, {
+      code: 'EFRIS_COMBO_SYNC_STATUS_FAILED',
+    });
+  }
+  return { combo: marked.rows[0], synced: true, alreadySynced: false };
 }
 
 async function expandComboOrderItems(orderItems) {
@@ -839,6 +901,68 @@ router.post('/sync-menu', requireMenuSyncAdmin, async (_req, res) => {
       environment: 'test',
       error: error.message,
       code: error.code || 'EFRIS_MENU_SYNC_FAILED',
+    });
+  }
+});
+
+router.post('/sync-combos', requireMenuSyncAdmin, async (_req, res) => {
+  if (!efris.isEnabled()) {
+    return res.status(503).json({
+      ok: false,
+      environment: 'test',
+      error: 'EFRIS integration is disabled.',
+      code: 'EFRIS_DISABLED',
+    });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT *
+       FROM public.combos
+       WHERE is_available IS TRUE
+       ORDER BY id`,
+    );
+    const results = [];
+    for (const combo of result.rows) {
+      try {
+        const sync = await syncComboRecord(combo);
+        results.push({
+          comboId: combo.id,
+          name: combo.name,
+          goodsCode: sync.combo.efris_goods_code,
+          goodsTypeCode: sync.combo.efris_goods_type_code,
+          measureUnit: sync.combo.efris_measure_unit,
+          synced: true,
+          alreadySynced: sync.alreadySynced,
+        });
+      } catch (error) {
+        console.error(`EFRIS combo sync failed for ${combo.name} (${combo.id}):`, error.message);
+        results.push({
+          comboId: combo.id,
+          name: combo.name,
+          goodsCode: combo.efris_goods_code || null,
+          synced: false,
+          error: error.message,
+          code: error.code || 'EFRIS_COMBO_SYNC_FAILED',
+        });
+      }
+    }
+    const failed = results.filter((item) => !item.synced).length;
+    return res.status(failed ? 207 : 200).json({
+      ok: failed === 0,
+      environment: 'test',
+      total: results.length,
+      synced: results.length - failed,
+      failed,
+      results,
+    });
+  } catch (error) {
+    console.error('EFRIS combo sync failed:', error.message);
+    return res.status(error.statusCode || 502).json({
+      ok: false,
+      environment: 'test',
+      error: error.message,
+      code: error.code || 'EFRIS_COMBO_SYNC_FAILED',
     });
   }
 });

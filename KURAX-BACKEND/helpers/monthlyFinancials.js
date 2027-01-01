@@ -63,8 +63,14 @@ function financialAuditTotalsSql(period) {
   const isMonth = period === 'month';
   const isUnitVoidRequest = `vr.item_name ~* (' ' || CHR(183) || ' Unit [0-9]+$')`;
   const voidDateFilter = isMonth
-    ? `TO_CHAR((vr.created_at AT TIME ZONE 'Africa/Kampala')::date::timestamp, 'YYYY-MM') = $1`
-    : `(vr.created_at AT TIME ZONE 'Africa/Kampala')::date = $1::date`;
+    ? `TO_CHAR(COALESCE(
+        voided_order.business_date,
+        (COALESCE(voided_order.timestamp, voided_order.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+      )::timestamp, 'YYYY-MM') = $1`
+    : `COALESCE(
+        voided_order.business_date,
+        (COALESCE(voided_order.timestamp, voided_order.created_at, vr.resolved_at) AT TIME ZONE 'Africa/Kampala')::date
+      ) = $1::date`;
   const inventoryDateFilter = isMonth
     ? `TO_CHAR(it.business_date::timestamp, 'YYYY-MM') = $1`
     : `it.business_date = $1::date`;

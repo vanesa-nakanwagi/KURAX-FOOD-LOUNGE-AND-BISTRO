@@ -344,9 +344,29 @@ export async function ensureDatabaseSchema() {
       total_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
       gross_profit NUMERIC(12,2) NOT NULL DEFAULT 0,
       margin_percentage NUMERIC(12,2) NOT NULL DEFAULT 0,
+      efris_goods_code TEXT,
+      efris_commodity_category_code TEXT,
+      efris_measure_unit TEXT,
+      efris_tax_category TEXT,
+      efris_tax_rate NUMERIC(6,4),
+      efris_goods_type_code TEXT NOT NULL DEFAULT '102',
+      efris_synced BOOLEAN NOT NULL DEFAULT false,
+      efris_synced_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE IF EXISTS public.combos
+       ADD COLUMN IF NOT EXISTS efris_goods_code TEXT,
+       ADD COLUMN IF NOT EXISTS efris_commodity_category_code TEXT,
+       ADD COLUMN IF NOT EXISTS efris_measure_unit TEXT,
+       ADD COLUMN IF NOT EXISTS efris_tax_category TEXT,
+       ADD COLUMN IF NOT EXISTS efris_tax_rate NUMERIC(6,4),
+       ADD COLUMN IF NOT EXISTS efris_goods_type_code TEXT NOT NULL DEFAULT '102',
+       ADD COLUMN IF NOT EXISTS efris_synced BOOLEAN NOT NULL DEFAULT false,
+       ADD COLUMN IF NOT EXISTS efris_synced_at TIMESTAMPTZ;`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS combos_efris_goods_code_unique
+       ON public.combos (efris_goods_code)
+       WHERE efris_goods_code IS NOT NULL AND BTRIM(efris_goods_code) <> '';`,
     `CREATE TABLE IF NOT EXISTS public.combo_items (
       id SERIAL PRIMARY KEY,
       combo_id INTEGER NOT NULL REFERENCES public.combos(id) ON DELETE CASCADE,
