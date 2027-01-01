@@ -1672,8 +1672,6 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   const grossSalesAmount = orderItemGrossAmountSql('item');
   const netSalesAmount = orderItemNetSalesAmountSql('item');
   const voidGrossSalesAmount = orderItemGrossAmountSql('selected_item.item');
-  const voidNetSalesAmount = orderItemNetSalesAmountSql('selected_item.item');
-  const voidRecognizedItem = orderItemSalesRecognizedSql('selected_item.item');
   const [accountResult, salesResult, refundsResult, kitchenSales, barSales, baristaSales, inventoryBalances, inventoryPurchases] = await Promise.all([
     pool.query(
       `SELECT coa.code, coa.name, coa.category,
@@ -1752,35 +1750,47 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     ),
     pool.query(
       `SELECT selected_item.item->>'station' AS station, selected_item.item->>'category' AS category,
-              COALESCE(vr.original_price, ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1))
-                * LEAST(COALESCE(vr.original_quantity, 1), GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)) AS gross_amount,
-              (${voidNetSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1))
-                * LEAST(COALESCE(vr.original_quantity, 1), GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)) AS amount
+              COALESCE(vr.original_price,
+                ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)
+              ) * COALESCE(vr.original_quantity, 1) AS gross_amount,
+              COALESCE(vr.original_price,
+                ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)
+              ) * COALESCE(vr.original_quantity, 1) AS amount
        FROM public.void_requests vr
        JOIN public.orders o ON o.id = vr.order_id
        CROSS JOIN LATERAL (
          SELECT order_items.item
          FROM jsonb_array_elements(COALESCE(o.items, '[]'::jsonb))
            WITH ORDINALITY AS order_items(item, item_index)
-         WHERE (LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(vr.item_name))
-             OR LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(regexp_replace(vr.item_name, ' · Unit [0-9]+$', ''))))
-           AND COALESCE(vr.original_price,
-             ${grossSalesAmount} / GREATEST(COALESCE(NULLIF(order_items.item->>'quantity', '')::numeric, 1), 1)
-           ) = ${grossSalesAmount} / GREATEST(COALESCE(NULLIF(order_items.item->>'quantity', '')::numeric, 1), 1)
-           AND COALESCE(vr.original_quantity, 1) <= GREATEST(COALESCE(NULLIF(order_items.item->>'quantity', '')::numeric, 1), 1)
-         ORDER BY order_items.item_index
+         WHERE order_items.item->>'voidRequestId' = vr.id::text
+           OR EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements(CASE
+               WHEN jsonb_typeof(order_items.item->'unitStates') = 'array' THEN order_items.item->'unitStates'
+               ELSE '[]'::jsonb
+             END) AS unit_state(value)
+             WHERE unit_state.value->>'voidRequestId' = vr.id::text
+           )
+           OR (
+             LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(vr.item_name))
+             OR LOWER(BTRIM(COALESCE(order_items.item->>'name', ''))) = LOWER(BTRIM(regexp_replace(vr.item_name, ' · Unit [0-9]+$', '')))
+           )
+         ORDER BY CASE
+           WHEN order_items.item->>'voidRequestId' = vr.id::text THEN 0
+           WHEN EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements(CASE
+               WHEN jsonb_typeof(order_items.item->'unitStates') = 'array' THEN order_items.item->'unitStates'
+               ELSE '[]'::jsonb
+             END) AS unit_state(value)
+             WHERE unit_state.value->>'voidRequestId' = vr.id::text
+           ) THEN 0
+           ELSE 1
+         END, order_items.item_index
          LIMIT 1
        ) voided_item
        CROSS JOIN LATERAL (SELECT voided_item.item AS item) selected_item
        WHERE UPPER(COALESCE(vr.status, '')) = 'APPROVED'
-         AND (LOWER(BTRIM(COALESCE(selected_item.item->>'name', ''))) = LOWER(BTRIM(vr.item_name))
-           OR LOWER(BTRIM(COALESCE(selected_item.item->>'name', ''))) = LOWER(BTRIM(regexp_replace(vr.item_name, ' · Unit [0-9]+$', ''))))
-         AND COALESCE(vr.original_price,
-           ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)
-         ) = ${voidGrossSalesAmount} / GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)
-         AND COALESCE(vr.original_quantity, 1) <= GREATEST(COALESCE(NULLIF(selected_item.item->>'quantity', '')::numeric, 1), 1)
-         AND (COALESCE(selected_item.item->>'voidProcessed', 'false') = 'true' OR UPPER(COALESCE(selected_item.item->>'status', '')) = 'VOIDED')
-         AND (${voidRecognizedItem} OR selected_item.item->>'creditApproved' = 'true')
          AND UPPER(COALESCE(selected_item.item->>'station', '')) NOT LIKE '%SHISHA%'
          AND UPPER(COALESCE(selected_item.item->>'category', '')) NOT LIKE '%SHISHA%'
          AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')

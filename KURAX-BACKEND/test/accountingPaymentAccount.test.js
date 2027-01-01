@@ -514,6 +514,25 @@ test('income statement includes approved voids in gross sales and nets them exac
   assert.equal(report.netSales, 160000);
 });
 
+test('income statement voids use approved request values and order business dates', async (t) => {
+  let voidsQuery = '';
+  t.mock.method(pool, 'query', async (sql) => {
+    if (sql.includes('FROM public.void_requests vr')) {
+      voidsQuery = sql;
+    }
+    return { rows: [] };
+  });
+
+  await getIncomeStatement('2026-12-31', '2026-12-31');
+
+  assert.match(voidsQuery, /UPPER\(COALESCE\(vr\.status, ''\)\) = 'APPROVED'/);
+  assert.match(voidsQuery, /vr\.original_price/);
+  assert.match(voidsQuery, /order_items\.item->>'voidRequestId' = vr\.id::text/);
+  assert.match(voidsQuery, /unit_state\.value->>'voidRequestId' = vr\.id::text/);
+  assert.match(voidsQuery, /o\.business_date/);
+  assert.doesNotMatch(voidsQuery, /selected_item\.item->>'payment_confirmed'/);
+});
+
 test('sales revenue is proportionally assigned to item departments and excludes voided items', () => {
   const breakdown = buildSalesRevenueBreakdown([
     { station: 'Kitchen', price: 10000, quantity: 2 },
