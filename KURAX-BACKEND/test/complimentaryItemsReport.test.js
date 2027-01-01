@@ -36,8 +36,10 @@ test('complimentary item report returns the sender name and role for PDF exports
           order_id: 12,
           order_reference: 'KX-12',
           item_name: 'Tea',
-          marked_by: 'Amina',
-          marked_by_role: 'SUPERVISOR',
+          sent_by: 'Waiter One',
+          sent_by_role: 'WAITER',
+          marked_by: 'Cashier One',
+          marked_by_role: 'CASHIER',
           waived_amount: '5000',
           business_date: '2027-01-01',
         }],
@@ -58,8 +60,10 @@ test('complimentary item report returns the sender name and role for PDF exports
       const result = await response.json();
 
       assert.equal(response.status, 200);
-      assert.equal(result.rows[0].marked_by, 'Amina');
-      assert.equal(result.rows[0].marked_by_role, 'SUPERVISOR');
+      assert.equal(result.rows[0].sent_by, 'Waiter One');
+      assert.equal(result.rows[0].sent_by_role, 'WAITER');
+      assert.equal(result.rows[0].marked_by, 'Cashier One');
+      assert.equal(result.rows[0].marked_by_role, 'CASHIER');
     });
   } finally {
     pool.query = originalQuery;
@@ -67,5 +71,6 @@ test('complimentary item report returns the sender name and role for PDF exports
 
   const reportQuery = queries.find(sql => sql.includes('WITH complimentary_lines AS'));
   assert.ok(reportQuery);
+  assert.match(reportQuery, /FROM public\.complimentary_correction_requests correction/);
   assert.match(reportQuery, /COALESCE\(marker\.role, 'Unknown'\) AS marked_by_role/);
 });

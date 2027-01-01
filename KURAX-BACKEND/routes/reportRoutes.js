@@ -674,6 +674,13 @@ router.get('/complimentary-items', async (req, res) => {
                   END
                 ) AS paid_amount,
                 COALESCE(NULLIF(item->>'complimentaryAt', '')::timestamptz, o.created_at) AS complimentary_at,
+                COALESCE(
+                  NULLIF(requester.name, ''),
+                  NULLIF(order_sender.name, ''),
+                  NULLIF(o.staff_name, ''),
+                  'Unknown staff'
+                ) AS sent_by,
+                COALESCE(requester.role, order_sender.role, o.staff_role, 'Unknown') AS sent_by_role,
                 COALESCE(NULLIF(item->>'complimentaryByName', ''), marker.name, 'Unknown staff') AS marked_by,
                 COALESCE(marker.role, 'Unknown') AS marked_by_role,
                 COALESCE(NULLIF(item->>'complimentaryApprovedByName', ''), approver.name) AS approved_by,
@@ -691,9 +698,25 @@ router.get('/complimentary-items', async (req, res) => {
            WITH ORDINALITY AS order_item(item, item_ordinal)
          LEFT JOIN public.staff marker ON marker.id = NULLIF(item->>'complimentaryBy', '')::integer
          LEFT JOIN public.staff approver ON approver.id = NULLIF(item->>'complimentaryApprovedBy', '')::integer
+         LEFT JOIN public.staff order_sender ON order_sender.id = o.staff_id
+         LEFT JOIN LATERAL (
+           SELECT correction.requested_by,
+                  requested_staff.name,
+                  requested_staff.role
+           FROM public.complimentary_correction_requests correction
+           LEFT JOIN public.staff requested_staff ON requested_staff.id = correction.requested_by
+           WHERE correction.order_id = o.id
+             AND correction.order_item_index = (order_item.item_ordinal - 1)::integer
+             AND correction.status = 'Approved'
+           ORDER BY correction.applied_at DESC NULLS LAST, correction.id DESC
+           LIMIT 1
+         ) requester ON true
          WHERE COALESCE(item->>'voidProcessed', 'false') <> 'true'
            AND UPPER(COALESCE(item->>'status', '')) <> 'VOIDED'
            AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
+           AND COALESCE(NULLIF(item->>'complimentaryWaivedAmount', '')::numeric, 0) > 0
+           AND COALESCE(o.business_date, (COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Kampala')::date)
+             BETWEEN $1::date AND $2::date
        )
        SELECT line.order_id,
               COALESCE(line.public_order_ref, 'Order #' || line.order_id::text) AS order_reference,
@@ -707,6 +730,8 @@ router.get('/complimentary-items', async (req, res) => {
               line.paid_amount,
               GREATEST(0, line.payable_amount - line.paid_amount) AS outstanding_receivable,
               GREATEST(0, line.paid_amount - line.payable_amount) AS credit_balance,
+              line.sent_by,
+              line.sent_by_role,
               line.marked_by,
               line.marked_by_role,
               line.marked_by_id,
@@ -735,8 +760,6 @@ router.get('/complimentary-items', async (req, res) => {
                AND reversal.transaction_type = 'REVERSAL'
            )
        ) consumption ON true
-       WHERE line.waived_amount > 0
-         AND line.business_date BETWEEN $1::date AND $2::date
        ORDER BY line.complimentary_at DESC, line.order_id DESC, line.item_index ASC`,
       [startDate, endDate]
     );

@@ -135,6 +135,7 @@ export default function ComplimentaryItemsReport() {
             "Receivable",
             "Cost",
             "Sent by",
+            "Cashier",
             "Approved by",
             "Reason",
           ],
@@ -150,6 +151,7 @@ export default function ComplimentaryItemsReport() {
             formatMoney(row.paid_amount),
             formatMoney(row.outstanding_receivable),
             formatMoney(row.complimentary_cost),
+            `${row.sent_by || "Unknown staff"} (${row.sent_by_role || "Unknown role"})`,
             `${row.marked_by || "Unknown staff"} (${row.marked_by_role || "Unknown role"})`,
             row.approved_by || "—",
             row.reason || "—",
@@ -267,7 +269,7 @@ export default function ComplimentaryItemsReport() {
         <table className="min-w-[1450px] w-full border-collapse text-left text-xs">
           <thead className="bg-zinc-100 text-[9px] uppercase text-zinc-500 dark:bg-white/5">
             <tr>
-              {["Order", "Table", "Item", "Qty", "Department", "Original price", "Waived", "Paid", "Receivable", "Credit balance", "Actual cost", "Sent by / approved by", "Reason", "Date / time"].map((heading) => (
+              {["Order", "Table", "Item", "Qty", "Department", "Original price", "Waived", "Paid", "Receivable", "Credit balance", "Actual cost", "Sent by / cashier", "Reason", "Date / time"].map((heading) => (
                 <th key={heading} className="px-3 py-3 font-black">{heading}</th>
               ))}
             </tr>
@@ -287,7 +289,9 @@ export default function ComplimentaryItemsReport() {
                 <td className="px-3 py-3">{formatMoney(row.credit_balance)}</td>
                 <td className="px-3 py-3">{formatMoney(row.complimentary_cost)}</td>
                 <td className="px-3 py-3">
-                  {row.marked_by}
+                  <span className="block">Sent by {row.sent_by || "Unknown staff"}</span>
+                  {row.sent_by_role && <span className="block text-[10px] text-zinc-500">{row.sent_by_role}</span>}
+                  <span className="mt-1 block">Cashier {row.marked_by || "Unknown staff"}</span>
                   {row.marked_by_role && <span className="block text-[10px] text-zinc-500">{row.marked_by_role}</span>}
                   {row.approved_by && <span className="block text-[10px] text-zinc-500">Approved by {row.approved_by}</span>}
                 </td>
