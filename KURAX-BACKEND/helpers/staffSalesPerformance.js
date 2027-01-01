@@ -1,5 +1,4 @@
 import {
-  isManualMeasuredPour,
   getOrderItemUnitCount,
   getOrderItemUnitStates,
 } from './complimentaryItems.js';
@@ -36,10 +35,14 @@ export function getStaffPerformanceOrderSummary(order, paymentStatus = 'all') {
   let items_count = 0;
   let hasCashierPourPrice = false;
   let hasMeasuredPour = false;
+  let hasComplimentaryWaiver = false;
+  let totalComplimentaryWaived = 0;
 
   items.forEach(item => {
     if (String(item.status || '').toUpperCase() === 'VOIDED' || item.voidProcessed === true) return;
-    const isMeasuredPour = isManualMeasuredPour(item);
+    const servingType = String(item.serving_type || '').trim().toLowerCase();
+    const isMeasuredPour = !['shot', 'wine_glass'].includes(servingType)
+      && Number(item.serving_volume_ml ?? item.drink_serving?.volume_ml) > 0;
     hasMeasuredPour = hasMeasuredPour || isMeasuredPour;
     const amount = item._reportAmount !== undefined
       ? Number(item._reportAmount) || 0
@@ -52,20 +55,37 @@ export function getStaffPerformanceOrderSummary(order, paymentStatus = 'all') {
     const unitStates = hasUnitStates ? getOrderItemUnitStates(item) : [{}];
     const unitCount = hasUnitStates ? getOrderItemUnitCount(item) : 1;
     const amountPerUnit = Math.round((amount / unitCount + Number.EPSILON) * 100) / 100;
+    const itemWaiver = Number(item.complimentaryWaivedAmount) || 0;
+    const unitWaivers = unitStates.map((state, index) => {
+      const stateWaiver = Number(state.complimentaryWaivedAmount);
+      if (Number.isFinite(stateWaiver) && stateWaiver > 0) return stateWaiver;
+      if (itemWaiver <= 0) return 0;
+      const perUnitWaiver = Math.round((itemWaiver / unitCount + Number.EPSILON) * 100) / 100;
+      return index === unitCount - 1
+        ? Math.round((itemWaiver - perUnitWaiver * (unitCount - 1) + Number.EPSILON) * 100) / 100
+        : perUnitWaiver;
+    });
+    if (itemWaiver > 0 || unitWaivers.some(waiver => waiver > 0)) hasComplimentaryWaiver = true;
+    totalComplimentaryWaived += unitWaivers.reduce(
+      (total, waiver, index) => total + (unitStates[index].voidProcessed === true ? 0 : waiver),
+      0
+    );
     if (isMeasuredPour && item.cashierPriceOverride === true) hasCashierPourPrice = true;
     const unitAmounts = unitStates.map((state, index) => {
       const enteredPrice = state.cashierPricePerPour;
       if (enteredPrice !== null && enteredPrice !== undefined && String(enteredPrice).trim() !== ''
         && Number.isFinite(Number(enteredPrice)) && Number(enteredPrice) >= 0) {
         hasCashierPourPrice = true;
-        return Math.round((Number(enteredPrice) + Number.EPSILON) * 100) / 100;
+        return Math.max(0, Math.round((Number(enteredPrice) - unitWaivers[index] + Number.EPSILON) * 100) / 100);
       }
       if (isMeasuredPour) {
-        return item.cashierPriceOverride === true ? amountPerUnit : 0;
+        const unitAmount = item.cashierPriceOverride === true ? amountPerUnit : 0;
+        return Math.max(0, Math.round((unitAmount - unitWaivers[index] + Number.EPSILON) * 100) / 100);
       }
-      return index === unitCount - 1
+      const unitAmount = index === unitCount - 1
         ? Math.round((amount - amountPerUnit * (unitCount - 1) + Number.EPSILON) * 100) / 100
         : amountPerUnit;
+      return Math.max(0, Math.round((unitAmount - unitWaivers[index] + Number.EPSILON) * 100) / 100);
     });
     const itemMatches = new Map();
     let matchedUnits = 0;
@@ -118,8 +138,12 @@ export function getStaffPerformanceOrderSummary(order, paymentStatus = 'all') {
     && order.total !== undefined
     && Number.isFinite(storedOrderTotal)
     && storedOrderTotal >= 0;
-  if (hasStoredOrderTotal && activeAmount > 0 && !hasCashierPourPrice && !hasMeasuredPour) {
-    total_sales *= storedOrderTotal / activeAmount;
+  const adjustedOrderTotal = hasComplimentaryWaiver && storedOrderTotal > activeAmount
+    ? Math.max(0, storedOrderTotal - totalComplimentaryWaived)
+    : storedOrderTotal;
+  if (hasStoredOrderTotal && activeAmount > 0 && !hasCashierPourPrice && !hasMeasuredPour
+    && adjustedOrderTotal <= activeAmount + 0.005) {
+    total_sales *= adjustedOrderTotal / activeAmount;
   }
 
   return {

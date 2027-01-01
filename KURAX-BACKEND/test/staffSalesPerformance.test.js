@@ -105,6 +105,63 @@ test('staff sales reconcile discounted line amounts to the stored order total', 
   });
 });
 
+test('staff sales exclude complimentary waivers when the stored order total is still gross', () => {
+  const summary = getStaffPerformanceOrderSummary({
+    status: 'paid',
+    total: 20000,
+    items: [{
+      name: 'Meal',
+      price: 20000,
+      line_total: 20000,
+      quantity: 1,
+      complimentary: true,
+      complimentaryWaivedAmount: 5000,
+      payableAmount: 15000,
+      _rowPaid: true,
+    }],
+  });
+
+  assert.equal(summary.total_sales, 15000);
+});
+
+test('staff sales exclude complimentary waivers distributed across item units', () => {
+  const summary = getStaffPerformanceOrderSummary({
+    status: 'paid',
+    total: 40000,
+    items: [{
+      name: 'Meal',
+      price: 20000,
+      line_total: 40000,
+      quantity: 2,
+      complimentary: true,
+      complimentaryWaivedAmount: 10000,
+      payableAmount: 30000,
+      unitStates: [{ paid: true }, { paid: true }],
+    }],
+  });
+
+  assert.equal(summary.total_sales, 30000);
+});
+
+test('staff sales keep order discounts separate from complimentary waivers', () => {
+  const summary = getStaffPerformanceOrderSummary({
+    status: 'paid',
+    total: 27000,
+    items: [{
+      name: 'Meal',
+      price: 30000,
+      line_total: 30000,
+      quantity: 1,
+      complimentary: true,
+      complimentaryWaivedAmount: 10000,
+      payableAmount: 20000,
+      _rowPaid: true,
+    }],
+  });
+
+  assert.equal(summary.total_sales, 17000);
+});
+
 test('staff performance uses the cashier-entered pour price instead of the stale system order total', () => {
   const summary = getStaffPerformanceOrderSummary({
     status: 'paid',
