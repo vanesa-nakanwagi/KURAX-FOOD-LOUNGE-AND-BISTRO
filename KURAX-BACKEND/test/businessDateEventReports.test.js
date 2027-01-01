@@ -76,7 +76,7 @@ async function requestWithRoutes(path, calls) {
   }
 }
 
-test('department and production performance reports filter by order business date', async () => {
+test('department void and production performance reports retain source business dates', async () => {
   const departmentCalls = [];
   const departmentResponse = await requestWithRoutes(
     '/api/departments/kitchen/reports?from=2026-12-21&to=2026-12-21',
@@ -93,6 +93,26 @@ test('department and production performance reports filter by order business dat
   );
   assert.equal(productionResponse.status, 200);
   assert.ok(productionCalls.some(sql => sql.includes('source_order.business_date')));
+});
+
+test('department sales reports use station ticket business dates for order totals', async () => {
+  const calls = [];
+  const response = await requestWithRoutes(
+    '/api/departments/kitchen/reports?from=2026-12-31&to=2026-12-31',
+    calls,
+  );
+  assert.equal(response.status, 200);
+
+  const orderSalesQuery = calls.find(sql => sql.includes('COUNT(DISTINCT o.id)') && sql.includes('FROM public.orders o'));
+  assert.ok(orderSalesQuery);
+  assert.match(orderSalesQuery, /COUNT\(DISTINCT o\.id\)::int AS total_orders/);
+  assert.match(orderSalesQuery, /FROM public\.kitchen_tickets report_ticket/);
+  assert.match(orderSalesQuery, /report_ticket\.ticket_date BETWEEN \$1::date AND \$2::date/);
+  assert.doesNotMatch(orderSalesQuery, /COALESCE\(o\.business_date/);
+
+  const completedOrdersQuery = calls.find(sql => sql.includes('AS completed_orders') && sql.includes('FROM public.kitchen_tickets'));
+  assert.ok(completedOrdersQuery);
+  assert.match(completedOrdersQuery, /t\.ticket_date BETWEEN \$1::date AND \$2::date/);
 });
 
 test('department complimentary collections exclude payments made before complimentary approval', async () => {

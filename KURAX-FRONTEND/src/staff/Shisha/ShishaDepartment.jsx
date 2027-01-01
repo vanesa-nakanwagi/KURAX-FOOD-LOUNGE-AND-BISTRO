@@ -163,6 +163,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
   const [report, setReport] = useState(null);
   const reportRequestSequence = useRef(0);
   const [productionHistory, setProductionHistory] = useState({ records: [], totals: {} });
+  const [productionScope, setProductionScope] = useState('mine');
   const [productionMode, setProductionMode] = useState('today');
   const [productionFrom, setProductionFrom] = useState(todayInKampala);
   const [productionTo, setProductionTo] = useState(todayInKampala);
@@ -406,7 +407,12 @@ export default function ShishaDepartment({ requiredRole = null }) {
     }
     if (tab === 'production' && (isChef || isHod || canReport)) {
       const query = new URLSearchParams({ from: productionFrom, to: productionTo });
-      requests.push(request(`/production/history?${query}`, session.token).then(setProductionHistory));
+      if (isHod && productionScope === 'mine' && !session.id) {
+        requests.push(Promise.reject(new Error('Could not identify your Shisha HOD account for an individual production report.')));
+      } else {
+        if (isHod && productionScope === 'mine') query.set('staff_id', String(session.id));
+        requests.push(request(`/production/history?${query}`, session.token).then(setProductionHistory));
+      }
     }
     const results = await Promise.allSettled(requests);
     const failed = results.find(result => result.status === 'rejected');
@@ -419,7 +425,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
     loadData();
     const timer = window.setInterval(loadData, 12000);
     return () => window.clearInterval(timer);
-  }, [session?.token, role, reportFrom, reportTo, tab, productionFrom, productionTo]);
+  }, [session?.token, role, reportFrom, reportTo, tab, productionFrom, productionTo, productionScope]);
 
   useEffect(() => {
     if (!session?.token || (!isHod && !isChef)) return undefined;
@@ -619,7 +625,7 @@ export default function ShishaDepartment({ requiredRole = null }) {
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `shisha-production-${productionFrom}-to-${productionTo}.csv`;
+    link.download = `shisha-production-${isHod ? `${productionScope}-` : ''}${productionFrom}-to-${productionTo}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -627,10 +633,12 @@ export default function ShishaDepartment({ requiredRole = null }) {
   function downloadProductionPdf() {
     const rows = productionHistory.records || [];
     downloadReportPdf({
-      filename: `shisha-production-${productionFrom}-to-${productionTo}.pdf`,
-      title: 'Shisha staff production history',
+      filename: `shisha-production-${isHod ? `${productionScope}-` : ''}${productionFrom}-to-${productionTo}.pdf`,
+      title: isHod && productionScope === 'mine' ? 'My claimed Shisha production history' : 'Shisha staff production history',
       from: productionFrom,
       to: productionTo,
+      periodText: `Period: ${productionFrom} to ${productionTo} · ${isHod && productionScope === 'team' ? 'All Shisha staff' : `Staff: ${session?.name || 'Staff'}`}`,
+      companyName: 'Kurax Food Lounge & Bistro',
       sections: [
         {
           title: 'Production records',
@@ -1143,9 +1151,13 @@ export default function ShishaDepartment({ requiredRole = null }) {
         {tab === 'production' && (isChef || isHod || canReport) && (
           <section className="rounded-xl border border-zinc-200 bg-white p-5">
             <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-              <div><h2 className="text-lg font-black">{isChef ? 'My production history' : 'Staff production history'}</h2><p className="text-sm text-zinc-500">Shisha production records, separate from restaurant station data.</p></div>
+              <div><h2 className="text-lg font-black">{isHod ? productionScope === 'mine' ? 'My claimed production history' : 'All Shisha production history' : isChef ? 'My production history' : 'Staff production history'}</h2><p className="text-sm text-zinc-500">{isHod ? productionScope === 'mine' ? 'Only Shisha work claimed by your HOD account is included.' : 'Production history claimed by all Shisha staff.' : 'Shisha production records, separate from restaurant station data.'}</p></div>
               <div className="flex flex-wrap gap-2">
                 {['today', 'yesterday', 'week', 'month', 'custom'].map(mode => <button key={mode} onClick={() => chooseProductionMode(mode)} className={`rounded-lg px-3 py-2 text-xs font-bold capitalize ${productionMode === mode ? 'bg-zinc-900 text-white' : 'border border-zinc-200 text-zinc-600'}`}>{mode === 'week' ? 'This week' : mode === 'month' ? 'This month' : mode}</button>)}
+                {isHod && <>
+                  <button type="button" onClick={() => setProductionScope('mine')} aria-pressed={productionScope === 'mine'} className={`rounded-lg border px-3 py-2 text-xs font-bold ${productionScope === 'mine' ? 'border-zinc-900 bg-zinc-900 text-white' : 'text-zinc-600'}`}>My claimed work</button>
+                  <button type="button" onClick={() => setProductionScope('team')} aria-pressed={productionScope === 'team'} className={`rounded-lg border px-3 py-2 text-xs font-bold ${productionScope === 'team' ? 'border-zinc-900 bg-zinc-900 text-white' : 'text-zinc-600'}`}>All Shisha staff</button>
+                </>}
                 <button onClick={() => loadData()} className="rounded-lg border px-3 py-2 text-xs font-bold">Apply</button>
                 <Button tone="quiet" disabled={!productionHistory.records?.length} onClick={downloadProductionPdf}><Download size={14} /> PDF</Button>
                 <Button tone="quiet" disabled={!productionHistory.records?.length} onClick={downloadProductionCsv}><Download size={14} /> CSV</Button>

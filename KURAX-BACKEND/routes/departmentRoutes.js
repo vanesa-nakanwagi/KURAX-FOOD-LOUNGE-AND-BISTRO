@@ -27,6 +27,7 @@ import {
 import { hashStaffPin } from '../helpers/staffPin.js';
 import { assertPinIsAvailable } from '../helpers/pinUniqueness.js';
 import { ensureTicketWork } from './productionRoutes.js';
+import { departmentTicketDateFilterSql } from '../helpers/departmentTicketFilters.js';
 
 const router = express.Router();
 const MANAGEMENT_ROLES = ['DIRECTOR', 'MANAGER', 'ACCOUNTANT'];
@@ -132,8 +133,12 @@ function departmentOrderItemsSource(department) {
     recognizedItem: recognizedFinancialItemSql(item, 'o'),
     fromWhere: `FROM public.orders o
       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.items,'[]'::jsonb)) AS order_items(item)
-      WHERE COALESCE(o.business_date, DATE(COALESCE(o.timestamp,o.created_at) AT TIME ZONE 'Africa/Nairobi'))
-          BETWEEN $1::date AND $2::date
+      WHERE EXISTS (
+          SELECT 1
+          FROM public.${department.table} report_ticket
+          WHERE report_ticket.order_id = o.id
+            AND report_ticket.ticket_date BETWEEN $1::date AND $2::date
+        )
         AND LOWER(COALESCE(o.status,'')) NOT IN ('voided','cancelled')
         AND COALESCE(jsonb_array_length(o.original_order_ids), 0) = 0
         AND LOWER(COALESCE(${item}->>'station','')) <> 'shisha'
@@ -150,9 +155,7 @@ export async function departmentOrderSalesSummary(department, from, to) {
   const collectedAmount = collectedFinancialItemSql(source.item, 'o');
   const result = await pool.query(
     `SELECT
-       COUNT(DISTINCT o.id) FILTER (
-         WHERE ${source.recognizedItem} AND ${grossAmount} > 0
-       )::int AS total_orders,
+       COUNT(DISTINCT o.id)::int AS total_orders,
        COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_sales,
        COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_order_value,
        COALESCE(SUM(${netSalesAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS payable_amount,
@@ -890,16 +893,7 @@ router.get('/:department/tickets', requireDepartmentHod, async (req, res) => {
        JOIN public.orders order_row ON order_row.id=t.order_id
        LEFT JOIN public.staff sender ON sender.id=order_row.staff_id
        LEFT JOIN public.${req.department.assignments} a ON a.ticket_id = t.id
-       WHERE (
-           t.ticket_date = $1::date
-           OR (
-             t.status IN ('Pending', 'Preparing', 'Ready')
-             AND COALESCE(t.cleared_by_kitchen, false) = false
-             AND t.cleared_at IS NULL
-           )
-         )
-         AND COALESCE(t.cleared_by_kitchen, false) = false
-         AND t.cleared_at IS NULL
+       WHERE ${departmentTicketDateFilterSql('t')}
          AND ${excludesPaymentMirror('order_row')}
        GROUP BY t.id, sender.name, order_row.staff_name
        ORDER BY t.created_at ASC`,
@@ -1266,6 +1260,7 @@ router.get('/reports/consolidated', async (req, res) => {
         ]);
     const totals = reports.reduce((total, row) => ({
       total_orders: total.total_orders + Number(row.total_orders || 0),
+      completed_orders: total.completed_orders + Number(row.completed_orders || 0),
       total_sales: total.total_sales + Number(row.total_sales || 0),
       total_order_value: total.total_order_value + Number(row.total_order_value || 0),
       payable_amount: total.payable_amount + Number(row.payable_amount || 0),
@@ -1291,7 +1286,7 @@ router.get('/reports/consolidated', async (req, res) => {
       actual_revenue_collected: total.actual_revenue_collected + Number(row.actual_revenue_collected || 0),
       outstanding_balance: total.outstanding_balance + Number(row.outstanding_balance || 0),
       outstanding_credit_balance: total.outstanding_credit_balance + Number(row.outstanding_credit_balance || 0),
-    }), { total_orders: 0, total_sales: 0, total_order_value: 0, payable_amount: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_payable_amount: 0, complimentary_collected_amount: 0, complimentary_outstanding_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, actual_revenue_collected: 0, outstanding_balance: 0, outstanding_credit_balance: 0 });
+    }), { total_orders: 0, completed_orders: 0, total_sales: 0, total_order_value: 0, payable_amount: 0, complimentary_quantity: 0, fully_waived_quantity: 0, partially_waived_quantity: 0, complimentary_waived_amount: 0, complimentary_payable_amount: 0, complimentary_collected_amount: 0, complimentary_outstanding_amount: 0, voided_total: 0, voided_quantity: 0, voided_cogs: 0, voided_cogs_review_count: 0, production_voided_items: 0, production_voided_quantity: 0, production_voided_total: 0, cogs: 0, gross_profit: 0, consumption_value: 0, waste: 0, amount_collected: 0, actual_revenue_collected: 0, outstanding_balance: 0, outstanding_credit_balance: 0 });
     totals.outstanding_credit_balance = Math.round(totals.outstanding_credit_balance);
     const response = {
       ...range,

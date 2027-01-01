@@ -36,7 +36,9 @@ export default function ProductionPanel({ station, user, onClose }) {
   const [queue, setQueue] = useState([]);
   const [history, setHistory] = useState({ records: [], totals: {} });
   const isStationWorker = ['CHEF', 'BARMAN', 'BARISTA'].includes(String(user?.role || '').toUpperCase());
+  const isStationHod = ['KITCHEN_HOD', 'BAR_HOD', 'BARISTA_HOD'].includes(String(user?.role || '').toUpperCase());
   const [tab, setTab] = useState(isStationWorker ? 'history' : 'queue');
+  const [historyScope, setHistoryScope] = useState('mine');
   const [period, setPeriod] = useState('today');
   const [from, setFrom] = useState(businessDate);
   const [to, setTo] = useState(businessDate);
@@ -64,9 +66,13 @@ export default function ProductionPanel({ station, user, onClose }) {
     if (!user?.token) return;
     const [start, end] = getProductionReportPeriodDates(period, from, to, businessDate);
     const query = new URLSearchParams({ from: start, to: end, station });
+    if (isStationHod && historyScope === 'mine' && !user?.id) {
+      throw new Error('Could not identify your staff account for an individual production report.');
+    }
+    if (isStationHod && historyScope === 'mine' && user?.id) query.set('staff_id', String(user.id));
     const result = await request(`/history?${query}`, user.token);
     setHistory(result);
-  }, [user?.token, period, from, to, station, businessDate]);
+  }, [user?.token, user?.id, period, from, to, station, businessDate, isStationHod, historyScope]);
 
   useEffect(() => {
     if (isStationWorker) return undefined;
@@ -151,11 +157,11 @@ export default function ProductionPanel({ station, user, onClose }) {
     });
 
     downloadReportPdf({
-      filename: `${station}-production-${startDate}-to-${endDate}.pdf`,
-      title: `${stationName} production history`,
+      filename: `${station}-production-${isStationHod ? `${historyScope}-` : ''}${startDate}-to-${endDate}.pdf`,
+      title: `${stationName} ${isStationHod && historyScope === 'mine' ? 'claimed work' : 'production history'}`,
       from: startDate,
       to: endDate,
-      periodText: `Period: ${startDate} to ${endDate} · Staff: ${user?.name || 'Staff'}`,
+      periodText: `Period: ${startDate} to ${endDate} · ${isStationHod && historyScope === 'team' ? 'All station staff' : `Staff: ${user?.name || 'Staff'}`}`,
       companyName: 'Kurax Food Lounge & Bistro',
       footerLabel: 'Production History',
       format: 'a5',
@@ -231,6 +237,12 @@ export default function ProductionPanel({ station, user, onClose }) {
               <label className="grid gap-1 text-xs font-bold">Period<select value={period} onChange={event => setPeriod(event.target.value)} className="rounded-lg border px-3 py-2 text-sm"><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">This week</option><option value="month">This month</option><option value="custom">Custom range</option></select></label>
               {period === 'custom' && <><label className="grid gap-1 text-xs font-bold">From<input type="date" value={from} onChange={event => setFrom(event.target.value)} className="rounded-lg border px-3 py-2 text-sm" /></label><label className="grid gap-1 text-xs font-bold">To<input type="date" value={to} onChange={event => setTo(event.target.value)} className="rounded-lg border px-3 py-2 text-sm" /></label></>}
               <button onClick={() => { loadHistory().catch(err => setError(err.message)); }} className="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-bold text-white">Apply</button>
+              {isStationHod && (
+                <>
+                  <button type="button" onClick={() => setHistoryScope('mine')} aria-pressed={historyScope === 'mine'} className={`rounded-lg border px-3 py-2 text-sm font-bold ${historyScope === 'mine' ? 'border-zinc-900 bg-zinc-900 text-white' : 'bg-white'}`}>My claimed work</button>
+                  <button type="button" onClick={() => setHistoryScope('team')} aria-pressed={historyScope === 'team'} className={`rounded-lg border px-3 py-2 text-sm font-bold ${historyScope === 'team' ? 'border-zinc-900 bg-zinc-900 text-white' : 'bg-white'}`}>All station work</button>
+                </>
+              )}
               <button onClick={downloadPdf} disabled={!ownHistory.length} className="rounded-lg border px-3 py-2 text-sm font-bold disabled:opacity-50"><FileText size={15} className="mr-1 inline" />Download PDF</button>
             </div>
             <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-10">
