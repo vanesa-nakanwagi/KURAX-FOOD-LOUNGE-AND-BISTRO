@@ -13,7 +13,12 @@ import {
   getDailyFinancials,
   getMonthlyFinancials,
 } from '../helpers/monthlyFinancials.js';
-import { createExpenseJournalEntry, createReceivableSettlementJournalEntry, reverseJournalEntry } from '../helpers/accounting.js';
+import {
+  createExpenseJournalEntry,
+  createReceivableSettlementJournalEntry,
+  getIncomeStatement,
+  reverseJournalEntry,
+} from '../helpers/accounting.js';
 import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 import requireCashier from '../middleware/cashierAuth.js';
@@ -91,17 +96,18 @@ router.get('/today', async (req, res) => {
       row = insertResult.rows[0] || {};
     }
 
-    const [paymentBalances, counterBalances, financials] = await Promise.all([
+    const [paymentBalances, counterBalances, financials, incomeStatement] = await Promise.all([
       getAvailablePaymentBalances(pool, today),
       getCounterCash(pool, today),
       getDailyFinancials(pool, today),
+      getIncomeStatement(today, today),
     ]);
     const settled = financials.creditSettlements;
 
     res.json({
       summary_date:   today,
       total_gross: financials.collectedSales,
-      gross_sales: financials.grossSales,
+      gross_sales: incomeStatement.grossSales,
       net_sales: financials.netSales,
       net_sales_before_complimentary: financials.grossSales - financials.totalDiscounts,
       net_sales_after_complimentary: financials.netSales,
