@@ -3,6 +3,10 @@ import { BarChart3, CalendarDays, Download, Loader2, RefreshCw, ShieldAlert, Use
 import { useData } from "../../customer/components/context/DataContext";
 import API_URL from "../../config/api";
 import Pagination from "./Pagination";
+import {
+  aggregateDailyCashierRevenueByStaff,
+  mapMonthlyHubRevenueByStaff,
+} from "./staffRevenueSources";
 
 const REPORT_ROLES = ["DIRECTOR", "MANAGER", "SUPERVISOR", "ACCOUNTANT"];
 const STAFF_ROLES = ["", "MANAGER", "SUPERVISOR", "WAITER"];
@@ -121,14 +125,18 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
   const [report, setReport] = useState(null);
   const [today, setToday] = useState(null);
   const [monthlyReport, setMonthlyReport] = useState(null);
+  const [hubDailyStaffRows, setHubDailyStaffRows] = useState([]);
+  const [hubMonthlyStaffRows, setHubMonthlyStaffRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isGeneratingStaffPDF, setIsGeneratingStaffPDF] = useState(false);
   const [error, setError] = useState("");
+  const [revenueSourceError, setRevenueSourceError] = useState("");
 
   const range = useMemo(() => preset === "custom"
     ? { startDate: customStart, endDate: customEnd }
     : preset === "month" ? getMonthRange(reportMonthEdited ? reportMonth : selectedBusinessDate.slice(0, 7)) : getRange(preset, selectedBusinessDate),
   [preset, customStart, customEnd, reportMonth, reportMonthEdited, selectedBusinessDate]);
+  const monthlyRevenuePeriod = reportMonthEdited ? reportMonth : selectedBusinessDate.slice(0, 7);
 
   useEffect(() => {
     if (!reportMonthEdited) setReportMonth(selectedBusinessDate.slice(0, 7));
@@ -155,6 +163,43 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
       .then(data => setStaffDirectory(data.filter(staff => REPORT_ROLES.includes(staff.role) || staff.role === "WAITER")))
       .catch(() => setStaffDirectory([]));
   }, [role]);
+
+  useEffect(() => {
+    const revenueStaff = staffDirectory.filter(staff =>
+      ["WAITER", "MANAGER", "SUPERVISOR"].includes(String(staff.role || "").toUpperCase())
+    );
+    if (!revenueStaff.length || historicalMode) return;
+    let cancelled = false;
+    setRevenueSourceError("");
+
+    const loadHubRevenue = async () => {
+      try {
+        const [dailyResponse, monthlyResults] = await Promise.all([
+          fetch(`${API_URL}/api/orders/cashier-history?date=${encodeURIComponent(selectedBusinessDate)}`),
+          Promise.all(revenueStaff.map(async staff => {
+            const params = new URLSearchParams({
+              staffId: String(staff.id),
+              month: monthlyRevenuePeriod,
+            });
+            const response = await fetch(`${API_URL}/api/summaries/staff-monthly-income?${params}`);
+            if (!response.ok) throw new Error("Unable to load monthly staff revenue.");
+            return { staff, income: await response.json() };
+          })),
+        ]);
+        if (!dailyResponse.ok) throw new Error("Unable to load daily staff revenue.");
+        const dailyHistory = await dailyResponse.json();
+        if (!Array.isArray(dailyHistory)) throw new Error("Daily staff revenue response was invalid.");
+        if (cancelled) return;
+        setHubDailyStaffRows(aggregateDailyCashierRevenueByStaff(dailyHistory, revenueStaff));
+        setHubMonthlyStaffRows(mapMonthlyHubRevenueByStaff(revenueStaff, monthlyResults));
+      } catch (loadError) {
+        if (!cancelled) setRevenueSourceError(loadError.message || "Unable to load staff revenue.");
+      }
+    };
+
+    loadHubRevenue();
+    return () => { cancelled = true; };
+  }, [staffDirectory, selectedBusinessDate, monthlyRevenuePeriod, historicalMode]);
 
   useEffect(() => {
     if (!REPORT_ROLES.includes(role)) return;
@@ -250,13 +295,22 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
   );
   const dailyRows = report?.daily || [];
   const selectedDateLabel = "Selected date's";
-  const dailyStaffRows = useMemo(() => {
+  const historicalDailyStaffRows = useMemo(() => {
     const totals = new Map();
     dailyRows.forEach(day => Object.entries(day.staff || {}).forEach(([name, sales]) => {
       totals.set(name, (totals.get(name) || 0) + Number(sales || 0));
     }));
     return Array.from(totals, ([staff_name, total_sales]) => ({ staff_name, total_sales }));
   }, [dailyRows]);
+  const matchesStaffFilters = row =>
+    (!staffId || String(row.staff_id) === String(staffId))
+    && (!staffRole || String(row.role || "").toUpperCase() === staffRole);
+  const dailyStaffRows = historicalMode
+    ? historicalDailyStaffRows
+    : hubDailyStaffRows.filter(matchesStaffFilters);
+  const monthlyStaffRows = historicalMode
+    ? monthlyReport?.staff || []
+    : hubMonthlyStaffRows.filter(matchesStaffFilters);
 
   return (
     <div className="space-y-6 pb-24 animate-in fade-in duration-500">
@@ -280,6 +334,7 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
       </header>
 
       {error && <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+      {revenueSourceError && <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{revenueSourceError}</div>}
       {loading && <div className="rounded-2xl border border-zinc-200 bg-white p-8 text-center text-sm text-zinc-500">Loading staff performance...</div>}
 
       {!loading && report && <>
@@ -321,7 +376,7 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
 
         <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <BarList title="Daily sales by staff" rows={dailyStaffRows} valueKey="total_sales" formatter={formatMoney} />
-          <BarList title="Monthly sales by staff" rows={monthlyReport?.staff || []} valueKey="total_sales" formatter={formatMoney} />
+          <BarList title="Monthly sales by staff" rows={monthlyStaffRows} valueKey="total_sales" formatter={formatMoney} />
         </section>
 
         <section className="overflow-hidden rounded-2xl border border-black/5 bg-white shadow-sm">
