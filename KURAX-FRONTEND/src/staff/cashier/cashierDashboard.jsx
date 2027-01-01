@@ -497,6 +497,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
     mtnClosing: mtnAvailableBalance,
     airtelOpening: airtelOpeningBalance,
     airtelClosing: airtelAvailableBalance,
+    creditSettlements: displayedCreditSettlements,
   });
 
   useEffect(() => {

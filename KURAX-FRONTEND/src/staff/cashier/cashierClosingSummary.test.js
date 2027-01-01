@@ -101,6 +101,28 @@ test("shows daily channel movement and clears figures after close", () => {
 
   assert.deepEqual(getCashierBalanceCardValues({
     dayClosed: false,
+    cashMovement: 7000,
+    cardOpening: 180000,
+    cardClosing: 182000,
+    mtnOpening: 10000,
+    mtnClosing: 10000,
+    airtelOpening: 0,
+    airtelClosing: 13000,
+    creditSettlements: {
+      cash: 2000,
+      card: 0,
+      mtn: 0,
+      airtel: 3000,
+    },
+  }), {
+    cash: 5000,
+    card: 2000,
+    mtn: 0,
+    airtel: 10000,
+  });
+
+  assert.deepEqual(getCashierBalanceCardValues({
+    dayClosed: false,
     cashMovement: 0,
     cardOpening: 180000,
     cardClosing: 180000,
