@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { useData } from "../../../customer/components/context/DataContext";
 import { useTheme } from "../../../customer/components/context/ThemeContext";
-import { CreditedItemsPanel, PayModal } from "../../waiter/components/ManageTables";
+import { CreditedItemsPanel, PayModal, VoidModal } from "../../waiter/components/ManageTables";
 import {
   Utensils, Plus, ChevronUp, ChevronDown, CheckCircle,
   AlertTriangle, Clock, Receipt, Banknote, Send,
@@ -61,6 +61,11 @@ function pendingTableKey(tableName) {
   return `pending_table_${String(tableName).trim().toUpperCase()}`;
 }
 
+function pendingItemKey(tableName, itemName, unitIndex) {
+  const suffix = Number.isInteger(unitIndex) ? `_unit_${unitIndex + 1}` : "";
+  return `pending_item_${String(tableName).trim().toUpperCase()}_${String(itemName).trim()}${suffix}`;
+}
+
 function loadPendingFromLS() {
   try {
     const raw = localStorage.getItem(PENDING_LS_KEY);
@@ -104,7 +109,7 @@ function getCreditStatusDisplay(credit) {
 
 // ─── SUPERVISOR ORDER CARD (read‑only) ─────────────────────────────────────
 function SupervisorOrderCard({
-  order, theme, onServeItem, onServeAllItems, onPayTable, tablePaymentPending, isPaying, isServing,
+  order, theme, onServeItem, onServeAllItems, onPayItem, onPayTable, onVoidItem, tablePaymentPending, isPaying, isServing,
   onAddItems, onComplimentaryUpdated, readOnlyDate,
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -237,7 +242,9 @@ function SupervisorOrderCard({
         <div className="px-3 sm:px-4 pb-3 space-y-2 border-t border-black/5 pt-3">
           {nonVoidedItems.map((item, i) => {
             const isPaid = isItemFullyPaid(item);
+            const isItemServed = isOrderItemServed(item);
             const isPendingPayment = item.paymentRequested === true && !isPaid;
+            const isPendingComp = item.complimentaryRequestPending === true;
             const isCreditRejected = item.creditRejected === true;
             const isCreditRequested = item.creditRequested === true && !isCreditRejected;
             const isVoidRequested = item.voidRequested && !item.voidProcessed;
@@ -272,13 +279,34 @@ function SupervisorOrderCard({
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    {isOrderItemServed(item) && <span className="px-2 py-1 bg-blue-500/10 text-blue-500 rounded-lg text-[8px] font-black uppercase">Served</span>}
+                    {isItemServed && !isPaid && item.status !== "VOIDED" && !item.voidProcessed
+                      && !isPendingPayment && !isCreditRequested && !isPendingComp
+                      && !tablePaymentPending && !isPaying && !readOnlyDate
+                      && (getOrderItemOutstandingAmount(item) > 0 || isMeasuredPour(item)) && (
+                      <button onClick={() => onPayItem?.(item, order)}
+                        className="rounded-lg bg-yellow-500/10 p-1.5 text-yellow-600 transition-all hover:bg-yellow-500/20"
+                        title="Pay this item individually" aria-label={`Pay ${item.name} individually`}>
+                        <Receipt size={11} />
+                      </button>
+                    )}
                     {!readOnlyDate && item.readyForService && !isOrderItemServed(item) && !isPaid && !isVoidRequested && !item.paymentRequested && (!item.creditRequested || item.creditRejected === true) && !item.complimentaryRequestPending && item.status !== "VOIDED" && !item.voidProcessed && !isServing && (
                       <button onClick={() => onServeItem && onServeItem(item)}
                         className="px-2 py-1 bg-emerald-500/10 text-emerald-600 rounded-lg hover:bg-emerald-500/20 text-[8px] font-black uppercase" title="Serve this ready item">
                         Serve
                       </button>
                     )}
+                    {isItemServed && <span className="px-2 py-1 bg-blue-500/10 text-blue-500 rounded-lg text-[8px] font-black uppercase">Served</span>}
+                    {!readOnlyDate && !isPaid && item.status !== "VOIDED" && !item.voidProcessed
+                      && !item.voidRequested && !isPendingPayment && !isCreditRequested
+                      && !isPendingComp && !tablePaymentPending && !isPaying && (
+                      <button onClick={() => onVoidItem?.(item, order)}
+                        className="rounded-lg bg-red-500/10 p-1.5 text-red-500 transition-all hover:bg-red-500/20"
+                        title="Request void for this item" aria-label={`Request void for ${item.name}`}>
+                        <AlertTriangle size={11} />
+                      </button>
+                    )}
+                    {isVoidRequested && <span className="rounded-lg bg-orange-500/20 p-1.5 text-orange-500" title="Void request pending"><Hourglass size={9} /></span>}
+                    {isPendingPayment && <span className="rounded-lg bg-yellow-500/20 p-1.5 text-yellow-600" title="Payment awaiting cashier"><Hourglass size={9} /></span>}
                   </div>
                 </div>
                 {!readOnlyDate && (
@@ -590,6 +618,7 @@ export default function SupervisorDashboard({ onAddItems }) {
   const [paidOrders, setPaidOrders] = useState([]);
   const [ownedOrders, setOwnedOrders] = useState([]);
   const [payTarget, setPayTarget] = useState(null);
+  const [voidTarget, setVoidTarget] = useState(null);
   const [isPaying, setIsPaying] = useState(false);
   const [isServing, setIsServing] = useState(false);
   const [pendingPayments, setPendingPayments] = useState(() => loadPendingFromLS());
@@ -623,17 +652,39 @@ export default function SupervisorDashboard({ onAddItems }) {
       let changed = false;
       const next = { ...previous };
       ownedOrders.forEach(order => {
-        if (!(order.status === "Paid" || order.is_paid || order.isPaid)) return;
         const tableName = String(order.table_name || order.tableName || "WALK-IN").trim().toUpperCase();
-        const key = pendingTableKey(tableName);
-        if (next[key]) {
-          delete next[key];
-          changed = true;
+        if (order.status === "Paid" || order.is_paid || order.isPaid) {
+          const key = pendingTableKey(tableName);
+          if (next[key]) {
+            delete next[key];
+            changed = true;
+          }
         }
+        let items = order.items || [];
+        if (typeof items === "string") {
+          try { items = JSON.parse(items); } catch { items = []; }
+        }
+        items.forEach(item => {
+          if (Array.isArray(item.unitStates)) {
+            item.unitStates.forEach((state, unitIndex) => {
+              const key = pendingItemKey(tableName, item.name, unitIndex);
+              if ((state?.paid === true || state?.paymentRequested !== true) && next[key]) {
+                delete next[key];
+                changed = true;
+              }
+            });
+          } else if (item._rowPaid === true || item.paid_at || item.creditApproved === true
+            || item.paymentRequested !== true) {
+            const key = pendingItemKey(tableName, item.name);
+            if (next[key]) {
+              delete next[key];
+              changed = true;
+            }
+          }
+        });
       });
-      if (!changed) return previous;
-      savePendingToLS(next);
-      return next;
+      if (changed) savePendingToLS(next);
+      return changed ? next : previous;
     });
   }, [ownedOrders]);
 
@@ -833,9 +884,14 @@ export default function SupervisorDashboard({ onAddItems }) {
 
   const handleSend = useCallback(async (payload) => {
     const tableName = String(payload.tableName || "").trim().toUpperCase();
-    const lsKey = pendingTableKey(tableName);
+    const isItemPay = payload.type === "item";
+    const lsKey = isItemPay
+      ? pendingItemKey(tableName, payload.item?.name || "", payload.item?._unitIndex)
+      : pendingTableKey(tableName);
     if (pendingPayments[lsKey]) {
-      alert("Warning: A payment request for this table is already pending with the cashier.");
+      alert(isItemPay
+        ? "Warning: A payment request for this item is already pending with the cashier."
+        : "Warning: A payment request for this table is already pending with the cashier.");
       return;
     }
 
@@ -853,7 +909,8 @@ export default function SupervisorDashboard({ onAddItems }) {
           table_name: payload.tableName,
           label: payload.label,
           amount: payload.amount,
-          is_item: false,
+          is_item: isItemPay,
+          item: isItemPay ? payload.item : null,
           requested_by: currentStaffName,
           staff_id: currentStaffId,
         }),
@@ -876,6 +933,41 @@ export default function SupervisorDashboard({ onAddItems }) {
     pendingPayments, markPending, staffUser?.token, savedUser?.token,
     currentStaffName, currentStaffId, refreshData, fetchOwnedOrders, fetchCredits, clearPending,
   ]);
+
+  const handleVoidConfirm = useCallback(async (item, reason) => {
+    const orderId = item?._orderId;
+    if (!orderId) {
+      alert("Could not find the order for this item.");
+      return;
+    }
+    const token = staffUser?.token || savedUser?.token || "";
+    try {
+      const response = await fetch(`${API_URL}/api/orders/void-item`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          order_id: orderId,
+          item_name: item.name,
+          item_index: item._orderItemIndex,
+          unit_index: item._unitIndex,
+          reason,
+          requested_by: currentStaffName,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        alert(result.error || "Could not send the void request.");
+        return;
+      }
+      alert(`Void request for "${item.name}" sent for approval.`);
+      await Promise.all([refreshData?.(), fetchOwnedOrders()]);
+    } catch (error) {
+      alert(`Could not send the void request: ${error.message}`);
+    }
+  }, [staffUser?.token, savedUser?.token, currentStaffName, refreshData, fetchOwnedOrders]);
 
   const staffOrders = useMemo(() => ownedOrders.filter(order => {
     const isSelectedDate = getBusinessDate(order.business_date || order.timestamp || order.created_at) === selectedBusinessDate;
@@ -902,9 +994,18 @@ export default function SupervisorDashboard({ onAddItems }) {
       }
       const g = groups[key];
       g.total += Number(order.total) || 0;
-      g.tablePaymentPending = g.tablePaymentPending || order.sent_to_cashier === true;
       g.orderIds.push(order.id);
       const orderItems = getOrderItemsWithPaymentState(order);
+      const hasItemPaymentRequest = orderItems.some(item => {
+        const hasLocalRequest = Array.isArray(item.unitStates)
+          ? item.unitStates.some((_, unitIndex) => pendingPayments[pendingItemKey(key, item.name, unitIndex)])
+          : pendingPayments[pendingItemKey(key, item.name)];
+        const hasServerRequest = item.paymentRequested === true
+          || item.unitStates?.some(state => state?.paymentRequested === true);
+        return hasServerRequest || hasLocalRequest;
+      });
+      g.tablePaymentPending = g.tablePaymentPending
+        || (order.sent_to_cashier === true && !hasItemPaymentRequest);
       g._rows.push({
         id: order.id,
         paid: orderItems.length > 0 && orderItems.every(item => isItemFullyPaid(item)),
@@ -918,7 +1019,11 @@ export default function SupervisorDashboard({ onAddItems }) {
           voidedAt: item.voidedAt || null,
           tableName: key,
         }).forEach((unit) => {
-          g.items.push(unit);
+          const itemKey = pendingItemKey(key, unit.name, unit._unitIndex);
+          g.items.push({
+            ...unit,
+            paymentRequested: unit.paymentRequested || Boolean(pendingPayments[itemKey]),
+          });
         });
       });
       const rank = { Paid: 7, Served: 6, Ready: 5, Delayed: 4, Preparing: 3, Pending: 2 };
@@ -933,7 +1038,7 @@ export default function SupervisorDashboard({ onAddItems }) {
       }, 0);
     });
     return groups;
-  }, [staffOrders]);
+  }, [staffOrders, pendingPayments]);
 
   // ── Filter orders for Live / Served tabs ──
   const filteredOrders = useMemo(() => {
@@ -1100,6 +1205,24 @@ export default function SupervisorDashboard({ onAddItems }) {
                     isServing={isServing}
                     onServeItem={handleServeItem}
                     onServeAllItems={handleServeAllItems}
+                    onPayItem={(item, tableOrder) => {
+                      if (isPaying || isReadOnlyDate) return;
+                      const tableName = tableOrder?.tableName || order.tableName;
+                      const lsKey = pendingItemKey(tableName, item?.name || "", item?._unitIndex);
+                      if (pendingPayments[lsKey]) {
+                        alert("Warning: A payment request for this item is already pending with the cashier.");
+                        return;
+                      }
+                      setIsPaying(true);
+                      setPayTarget({
+                        type: "item",
+                        item,
+                        tableName,
+                        total: getOrderItemOutstandingAmount(item || {}),
+                        orderId: item?._orderId ?? null,
+                        orderIds: item?._orderId ? [item._orderId] : [],
+                      });
+                    }}
                     onPayTable={(tableOrder, payableItems) => {
                       if (isPaying || isReadOnlyDate) return;
                       const lsKey = pendingTableKey(tableOrder.tableName);
@@ -1120,6 +1243,7 @@ export default function SupervisorDashboard({ onAddItems }) {
                         orderId: null,
                       });
                     }}
+                    onVoidItem={(item, tableOrder) => setVoidTarget({ item, order: tableOrder })}
                     onAddItems={onAddItems}
                     onComplimentaryUpdated={refreshData}
                     readOnlyDate={isReadOnlyDate}
@@ -1149,6 +1273,14 @@ export default function SupervisorDashboard({ onAddItems }) {
             setIsPaying(false);
             refreshData?.();
           }}
+        />
+      )}
+      {voidTarget && (
+        <VoidModal
+          item={voidTarget.item}
+          tableName={voidTarget.order?.tableName}
+          onClose={() => setVoidTarget(null)}
+          onConfirmVoid={handleVoidConfirm}
         />
       )}
     </div>

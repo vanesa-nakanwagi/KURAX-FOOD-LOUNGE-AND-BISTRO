@@ -192,7 +192,7 @@ export function PayModal({ target, onClose, onSend, onComplimentaryUpdated }) {
 }
 
 // ─── VOID MODAL ──────────────────────────────────────────────────────────────
-function VoidModal({ item, tableName, onClose, onConfirmVoid }) {
+export function VoidModal({ item, tableName, onClose, onConfirmVoid }) {
   const [reason, setReason]   = useState("");
   const [loading, setLoading] = useState(false);
 
