@@ -203,7 +203,7 @@ function GrossRevenueCard({
   grossSales,
   discounts,
   complimentaryWaived,
-  netSalesBeforeComplimentary,
+  voidedAmount,
   netSalesAfterComplimentary,
   salesReceipts,
   cashReceipts,
@@ -240,15 +240,15 @@ function GrossRevenueCard({
             <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(discounts)}</p>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-[9px] text-zinc-500 font-bold">Net sales after discounts</p>
-            <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(netSalesBeforeComplimentary)}</p>
+            <p className="text-[9px] text-zinc-500 font-bold">Total voided amount</p>
+            <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(voidedAmount)}</p>
           </div>
           <div className="flex items-center justify-between gap-2">
             <p className="text-[9px] text-zinc-500 font-bold">Complimentary waived</p>
             <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(complimentaryWaived)}</p>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-[9px] text-zinc-500 font-bold">Net sales after complimentary waived</p>
+            <p className="text-[9px] text-zinc-500 font-bold">Net sales</p>
             <p className="text-[11px] font-black text-zinc-800">{formatFullAmount(netSalesAfterComplimentary)}</p>
           </div>
           <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-2">
@@ -1628,9 +1628,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                   grossSales={Number(summaryForBusinessDate?.gross_sales) || 0}
                   discounts={Number(summaryForBusinessDate?.total_discounts) || 0}
                   complimentaryWaived={Number(summaryForBusinessDate?.complimentary_waived) || 0}
-                  netSalesBeforeComplimentary={
-                    Number(summaryForBusinessDate?.net_sales_before_complimentary ?? summaryForBusinessDate?.net_sales) || 0
-                  }
+                  voidedAmount={Number(summaryForBusinessDate?.total_voided_amount) || 0}
                   netSalesAfterComplimentary={
                     Number(summaryForBusinessDate?.net_sales_after_complimentary ?? summaryForBusinessDate?.net_sales) || 0
                   }

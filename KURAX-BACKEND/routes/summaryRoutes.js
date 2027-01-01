@@ -113,6 +113,7 @@ router.get('/today', async (req, res) => {
       net_sales_after_complimentary: financials.netSales,
       total_discounts: financials.totalDiscounts,
       complimentary_waived: financials.complimentaryWaived,
+      total_voided_amount: financials.voidedSales,
       outstanding_sales_today: Math.max(0, financials.payableSales - financials.collectedSales),
       sales_receipts: financials.collectedSales,
       total_cash: financials.salesBreakdown.cash,

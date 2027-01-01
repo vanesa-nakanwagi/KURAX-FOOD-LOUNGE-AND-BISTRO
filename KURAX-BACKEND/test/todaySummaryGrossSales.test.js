@@ -35,6 +35,9 @@ test('today summary sources gross sales from the income statement', async () => 
     if (sql.includes('AS complimentary_paid')) {
       return { rows: [{ complimentary_paid: '0', complimentary_waived: '0' }] };
     }
+    if (sql.includes('AS voided_sales')) {
+      return { rows: [{ voided_sales: '45000', voided_cogs: '0' }] };
+    }
     if (sql.includes('AS cash_sales')) {
       return { rows: [{ cash_sales: '0', petty_expenses: '0' }] };
     }
@@ -61,6 +64,7 @@ test('today summary sources gross sales from the income statement', async () => 
     assert.equal(response.status, 200);
     assert.equal(departmentSummaryCount, 3);
     assert.equal(result.gross_sales, 225000);
+    assert.equal(result.total_voided_amount, 45000);
   } finally {
     pool.query = originalQuery;
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
