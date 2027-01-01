@@ -41,7 +41,11 @@ test('today summary sources gross sales from the income statement', async () => 
     if (sql.includes('AS cash_sales')) {
       return { rows: [{ cash_sales: '0', petty_expenses: '0' }] };
     }
-    if (sql.includes('FROM public.void_requests vr')) return { rows: [] };
+    if (sql.includes('FROM public.void_requests vr')) {
+      return {
+        rows: [{ station: 'Kitchen', category: 'Food', amount: '45000', gross_amount: '45000' }],
+      };
+    }
     if (sql.includes('FROM public.orders o') && sql.includes('AS amount')) return { rows: [] };
     if (sql.includes('SELECT * FROM daily_summary')) return { rows: [{ day_closed: false }] };
     return { rows: [{}] };
@@ -63,7 +67,7 @@ test('today summary sources gross sales from the income statement', async () => 
 
     assert.equal(response.status, 200);
     assert.equal(departmentSummaryCount, 3);
-    assert.equal(result.gross_sales, 225000);
+    assert.equal(result.gross_sales, 270000);
     assert.equal(result.total_voided_amount, 45000);
   } finally {
     pool.query = originalQuery;

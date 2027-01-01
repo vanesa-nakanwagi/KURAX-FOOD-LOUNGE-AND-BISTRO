@@ -1615,29 +1615,38 @@ router.get('/export-pdf', async (req, res) => {
 // 19. EXPORT STAFF PERFORMANCE PDF (with time filter)
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/export-staff-pdf', async (req, res) => {
-  const { month, start_time, end_time } = req.query;
+  const { month, start_time, end_time, paymentStatus = 'all' } = req.query;
   if (!month || !/^\d{4}-\d{2}$/.test(month)) {
     return res.status(400).json({ error: "Invalid month format. Use YYYY-MM." });
+  }
+  const normalizedPaymentStatus = String(paymentStatus).toLowerCase();
+  if (!['all', 'paid', 'pending', 'credit'].includes(normalizedPaymentStatus)) {
+    return res.status(400).json({ error: "Invalid payment status." });
   }
 
   try {
     const orderTimeFilter = applyTimeFilter('COALESCE(o.timestamp, o.created_at)', start_time, end_time);
-    const grossResult = await pool.query(`
+    const ordersResult = await pool.query(`
       SELECT 
+        o.id,
         COALESCE(s.name, o.staff_name, 'Unknown') AS staff_name,
         s.id AS staff_id,
         COALESCE(s.role, 'WAITER') AS role,
-        COUNT(DISTINCT o.id) AS orders_count,
-        COALESCE(SUM(o.total), 0) AS gross_revenue
+        o.items,
+        o.total,
+        o.status,
+        o.payment_method,
+        o.payment_confirmed,
+        COALESCE(o.timestamp, o.created_at) AS order_date
       FROM orders o
       LEFT JOIN staff s ON o.staff_id = s.id
       WHERE TO_CHAR(COALESCE(o.business_date, DATE(COALESCE(o.timestamp, o.created_at) AT TIME ZONE 'Africa/Nairobi'))::timestamp, 'YYYY-MM') = $1
-        AND (o.is_archived = true OR LOWER(o.status) IN ('paid', 'closed', 'confirmed', 'credit', 'served'))
-        AND o.payment_confirmed = true
-        AND UPPER(COALESCE(o.payment_method,'')) NOT LIKE '%CREDIT%'
+        AND COALESCE(o.timestamp, o.created_at) IS NOT NULL
+        AND COALESCE(o.original_order_ids, '[]'::jsonb) = '[]'::jsonb
+        AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')
         AND COALESCE(s.role, 'WAITER') IN ('WAITER', 'MANAGER', 'SUPERVISOR')
         ${orderTimeFilter}
-      GROUP BY s.id, COALESCE(s.name, o.staff_name, 'Unknown'), COALESCE(s.role, 'WAITER')
+      ORDER BY order_date DESC
     `, [month]);
 
     const settlementTimeFilter = applyTimeFilter('cs.created_at', start_time, end_time);
@@ -1657,6 +1666,7 @@ router.get('/export-staff-pdf', async (req, res) => {
       SELECT 
         s.id AS staff_id,
         COALESCE(s.name, 'Unknown') AS staff_name,
+        s.role,
         COALESCE(s.monthly_income_target, 0) AS monthly_target,
         COALESCE(s.daily_order_target, 0) AS daily_order_goal
       FROM staff s
@@ -1664,47 +1674,60 @@ router.get('/export-staff-pdf', async (req, res) => {
     `);
 
     const staffMap = new Map();
-    grossResult.rows.forEach(row => {
-      staffMap.set(row.staff_name, {
+    const staffKey = (staffId, staffName) => staffId != null
+      ? `staff:${staffId}`
+      : `name:${String(staffName || 'Unknown').trim().toLowerCase()}`;
+    targetsResult.rows.forEach(row => {
+      staffMap.set(staffKey(row.staff_id, row.staff_name), {
         staff_name:       row.staff_name,
         staff_id:         row.staff_id,
         role:             row.role,
-        orders_count:     parseInt(row.orders_count),
-        gross_revenue:    parseFloat(row.gross_revenue),
+        orders_count:     0,
+        gross_revenue:    0,
         settled_credits:  0,
-        daily_order_goal: 0,
-        monthly_target:   0,
+        daily_order_goal: Number(row.daily_order_goal) || 0,
+        monthly_target:   Number(row.monthly_target) || 0,
       });
+    });
+    ordersResult.rows.forEach(order => {
+      const key = staffKey(order.staff_id, order.staff_name);
+      if (!staffMap.has(key)) {
+        staffMap.set(key, {
+          staff_name: order.staff_name,
+          staff_id: order.staff_id,
+          role: order.role,
+          orders_count: 0,
+          gross_revenue: 0,
+          settled_credits: 0,
+          daily_order_goal: 0,
+          monthly_target: 0,
+        });
+      }
+      const staff = staffMap.get(key);
+      const summary = getStaffPerformanceOrderSummary(order, normalizedPaymentStatus);
+      staff.orders_count += summary.orders_count;
+      staff.gross_revenue += summary.total_sales;
     });
     creditsResult.rows.forEach(row => {
       const name = row.staff_name;
-      if (staffMap.has(name)) {
-        staffMap.get(name).settled_credits = parseFloat(row.settled_credits);
+      const normalizedName = String(name || '').trim().toLowerCase();
+      const staff = Array.from(staffMap.values()).find(
+        entry => String(entry.staff_name || '').trim().toLowerCase() === normalizedName
+      );
+      if (staff) {
+        staff.settled_credits = Number(row.settled_credits) || 0;
       } else {
-        staffMap.set(name, {
+        staffMap.set(staffKey(null, name), {
           staff_name: name, staff_id: null, role: 'WAITER',
           orders_count: 0, gross_revenue: 0,
-          settled_credits: parseFloat(row.settled_credits),
+          settled_credits: Number(row.settled_credits) || 0,
           daily_order_goal: 0, monthly_target: 0,
-        });
-      }
-    });
-    targetsResult.rows.forEach(row => {
-      const name = row.staff_name;
-      if (staffMap.has(name)) {
-        staffMap.get(name).daily_order_goal = parseInt(row.daily_order_goal || 0);
-        staffMap.get(name).monthly_target   = parseFloat(row.monthly_target || 0);
-      } else {
-        staffMap.set(name, {
-          staff_name: name, staff_id: row.staff_id, role: 'WAITER',
-          orders_count: 0, gross_revenue: 0, settled_credits: 0,
-          daily_order_goal: parseInt(row.daily_order_goal || 0),
-          monthly_target:   parseFloat(row.monthly_target || 0),
         });
       }
     });
 
     let staffData = Array.from(staffMap.values()).map(staff => {
+      staff.gross_revenue = Number(staff.gross_revenue.toFixed(2));
       const total_collected = staff.gross_revenue + staff.settled_credits;
       return {
         ...staff,

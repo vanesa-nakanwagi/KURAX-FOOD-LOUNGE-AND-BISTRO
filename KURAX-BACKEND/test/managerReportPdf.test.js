@@ -122,6 +122,94 @@ test('weekly manager report PDF exports without querying nonexistent credit requ
   }
 });
 
+test('staff performance PDF uses the staff performance order totals', async () => {
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    if (sql.includes('FROM orders o') && sql.includes('o.items')) {
+      return {
+        rows: [
+          {
+            id: 1,
+            staff_id: 7,
+            staff_name: 'Waiter',
+            role: 'WAITER',
+            total: '100000',
+            status: 'paid',
+            payment_method: 'Cash',
+            payment_confirmed: true,
+            order_date: new Date('2026-12-26T10:00:00Z'),
+            items: [{
+              name: 'Meal',
+              price: 100000,
+              quantity: 1,
+              line_total: 100000,
+              complimentaryWaivedAmount: 20000,
+              complimentary: true,
+              payment_method: 'Cash',
+              status: 'PAID',
+            }],
+          },
+          {
+            id: 2,
+            staff_id: 7,
+            staff_name: 'Waiter',
+            role: 'WAITER',
+            total: '30000',
+            status: 'credit',
+            payment_method: 'Credit',
+            payment_confirmed: false,
+            order_date: new Date('2026-12-26T11:00:00Z'),
+            items: [{
+              name: 'Drink',
+              price: 30000,
+              quantity: 1,
+              creditRequested: true,
+              payment_method: 'Credit',
+            }],
+          },
+        ],
+      };
+    }
+    if (sql.includes('JOIN credit_settlements cs')) {
+      return { rows: [{ staff_name: 'Waiter', settled_credits: '5000' }] };
+    }
+    if (sql.includes('FROM staff s') && sql.includes('monthly_income_target')) {
+      return {
+        rows: [{
+          staff_id: 7,
+          staff_name: 'Waiter',
+          role: 'WAITER',
+          monthly_target: '200000',
+          daily_order_goal: '5',
+        }],
+      };
+    }
+    if (sql.includes('FROM business_targets')) return { rows: [] };
+    throw new Error(`Unexpected staff performance PDF query: ${sql}`);
+  };
+
+  const app = express();
+  app.use('/api/manager', managerRoutes);
+  const server = app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/manager/export-staff-pdf?month=2026-12&paymentStatus=all`
+    );
+    const pdf = Buffer.from(await response.arrayBuffer());
+
+    assert.equal(response.status, 200);
+    assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
+    const pdfText = extractPdfText(pdf);
+    assert.match(pdfText, /UGX 110,000/);
+    assert.match(pdfText, /UGX 115,000/);
+    assert.match(pdfText, /Credits Settled/);
+  } finally {
+    pool.query = originalQuery;
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
 test('monthly manager report PDF completes through the monthly financials path', async () => {
   const originalQuery = pool.query;
   let financialAuditQuery = '';

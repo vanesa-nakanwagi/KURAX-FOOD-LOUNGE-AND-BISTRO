@@ -251,7 +251,7 @@ export default function StaffSalesPerformance({ role: roleProp, initialRange, hi
     const monthKey = reportMonthEdited ? reportMonth : selectedBusinessDate.slice(0, 7);
     setIsGeneratingStaffPDF(true);
     try {
-      const response = await fetch(`${API_URL}/api/manager/export-staff-pdf?month=${monthKey}`);
+      const response = await fetch(`${API_URL}/api/manager/export-staff-pdf?month=${monthKey}&paymentStatus=${encodeURIComponent(paymentStatus)}`);
       if (response.ok) {
         const blob = await response.blob();
         const downloadUrl = URL.createObjectURL(blob);
