@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Download } from "lucide-react";
 import API_URL from "../../config/api";
 import Pagination from "../components/Pagination";
 import { useData } from "../../customer/components/context/DataContext";
+import { downloadReportPdf } from "../reportExport";
 
 function kampalaDate(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(date);
@@ -105,6 +107,61 @@ export default function ComplimentaryItemsReport() {
     if (nextPeriod !== "custom") setRange(dateRangeFor(nextPeriod, today));
   };
 
+  const downloadPdf = () => {
+    try {
+      downloadReportPdf({
+        filename: `complimentary-items-${range.start}-to-${range.end}.pdf`,
+        title: "Complimentary Items Report",
+        from: range.start,
+        to: range.end,
+        companyName: "Kurax Food Lounge & Bistro",
+        footerLabel: "Complimentary Items Report",
+        orientation: "landscape",
+        format: "a3",
+        margin: 32,
+        brandAccent: true,
+        sections: [{
+          title: `Complimentary items (${rows.length})`,
+          columns: [
+            "Business date",
+            "Order",
+            "Table",
+            "Item",
+            "Qty",
+            "Department",
+            "Original",
+            "Waived",
+            "Paid",
+            "Receivable",
+            "Cost",
+            "Sent by",
+            "Approved by",
+            "Reason",
+          ],
+          rows: rows.map(row => [
+            row.business_date ? String(row.business_date).slice(0, 10) : "—",
+            row.order_reference || `Order #${row.order_id}`,
+            row.table_name || "WALK-IN",
+            row.item_name || "Unknown item",
+            Number(row.quantity || 0),
+            row.department || "Other",
+            formatMoney(row.original_amount),
+            formatMoney(row.waived_amount),
+            formatMoney(row.paid_amount),
+            formatMoney(row.outstanding_receivable),
+            formatMoney(row.complimentary_cost),
+            `${row.marked_by || "Unknown staff"} (${row.marked_by_role || "Unknown role"})`,
+            row.approved_by || "—",
+            row.reason || "—",
+          ]),
+          styles: { fontSize: 7 },
+        }],
+      });
+    } catch (downloadError) {
+      setError(downloadError.message || "Unable to download the complimentary items PDF.");
+    }
+  };
+
   const totals = report?.totals || {};
   const rows = report?.rows || [];
   const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
@@ -167,14 +224,24 @@ export default function ComplimentaryItemsReport() {
             </label>
           </>
         )}
-        <button
-          type="button"
-          onClick={() => void load(range)}
-          disabled={loading || !range.start || !range.end || range.start > range.end}
-          className="rounded-lg bg-yellow-500 px-4 py-2.5 text-xs font-black uppercase text-black disabled:opacity-50"
-        >
-          {loading ? "Loading…" : "Refresh report"}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={downloadPdf}
+            disabled={loading || rows.length === 0}
+            className="flex items-center gap-2 rounded-lg border border-zinc-300 px-4 py-2.5 text-xs font-black uppercase text-zinc-700 disabled:opacity-50 dark:border-white/10 dark:text-white"
+          >
+            <Download size={14} /> Download PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => void load(range)}
+            disabled={loading || !range.start || !range.end || range.start > range.end}
+            className="rounded-lg bg-yellow-500 px-4 py-2.5 text-xs font-black uppercase text-black disabled:opacity-50"
+          >
+            {loading ? "Loading…" : "Refresh report"}
+          </button>
+        </div>
       </div>
 
       {error && <p role="alert" className="rounded-lg bg-red-500/10 p-3 text-sm text-red-500">{error}</p>}
@@ -200,7 +267,7 @@ export default function ComplimentaryItemsReport() {
         <table className="min-w-[1450px] w-full border-collapse text-left text-xs">
           <thead className="bg-zinc-100 text-[9px] uppercase text-zinc-500 dark:bg-white/5">
             <tr>
-              {["Order", "Table", "Item", "Qty", "Department", "Original price", "Waived", "Paid", "Receivable", "Credit balance", "Actual cost", "Marked / approved by", "Reason", "Date / time"].map((heading) => (
+              {["Order", "Table", "Item", "Qty", "Department", "Original price", "Waived", "Paid", "Receivable", "Credit balance", "Actual cost", "Sent by / approved by", "Reason", "Date / time"].map((heading) => (
                 <th key={heading} className="px-3 py-3 font-black">{heading}</th>
               ))}
             </tr>
@@ -221,6 +288,7 @@ export default function ComplimentaryItemsReport() {
                 <td className="px-3 py-3">{formatMoney(row.complimentary_cost)}</td>
                 <td className="px-3 py-3">
                   {row.marked_by}
+                  {row.marked_by_role && <span className="block text-[10px] text-zinc-500">{row.marked_by_role}</span>}
                   {row.approved_by && <span className="block text-[10px] text-zinc-500">Approved by {row.approved_by}</span>}
                 </td>
                 <td className="max-w-48 px-3 py-3">{row.reason || "—"}</td>

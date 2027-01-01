@@ -675,6 +675,7 @@ router.get('/complimentary-items', async (req, res) => {
                 ) AS paid_amount,
                 COALESCE(NULLIF(item->>'complimentaryAt', '')::timestamptz, o.created_at) AS complimentary_at,
                 COALESCE(NULLIF(item->>'complimentaryByName', ''), marker.name, 'Unknown staff') AS marked_by,
+                COALESCE(marker.role, 'Unknown') AS marked_by_role,
                 COALESCE(NULLIF(item->>'complimentaryApprovedByName', ''), approver.name) AS approved_by,
                 COALESCE(item->>'complimentaryReason', '') AS reason,
                 o.created_at,
@@ -707,10 +708,12 @@ router.get('/complimentary-items', async (req, res) => {
               GREATEST(0, line.payable_amount - line.paid_amount) AS outstanding_receivable,
               GREATEST(0, line.paid_amount - line.payable_amount) AS credit_balance,
               line.marked_by,
+              line.marked_by_role,
               line.marked_by_id,
               line.approved_by,
               line.reason,
               line.complimentary_at,
+              line.business_date,
               ROUND(
                 COALESCE(consumption.total_cost, 0)
                 * CASE WHEN line.original_amount > 0 THEN line.waived_amount / line.original_amount ELSE 0 END,
