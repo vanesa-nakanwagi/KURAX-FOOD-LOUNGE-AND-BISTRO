@@ -17,6 +17,7 @@ import { authorizationContext, buildCacheKey, getOrLoad, invalidateCacheGroups }
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
 import requireCashier from '../middleware/cashierAuth.js';
 import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
+import { releaseTableOwnershipIfSettled } from '../helpers/tableOwnership.js';
 
 const router = express.Router();
 
@@ -955,6 +956,8 @@ router.patch('/:id/settle', requireCashier, async (req, res) => {
         }
       }
     }
+
+    await releaseTableOwnershipIfSettled(client, credit.table_name);
 
     await client.query(
       `INSERT INTO daily_summary (summary_date, total_settled_credits, updated_at)

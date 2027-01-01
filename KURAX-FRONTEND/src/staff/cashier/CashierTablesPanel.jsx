@@ -44,7 +44,7 @@ function TableCard({ table }) {
       </div>
 
       <div className="mb-3 flex items-center justify-between text-xs">
-        <div className="flex items-center gap-1 text-gray-500"><User size={12} /><span>Waiter:</span></div>
+        <div className="flex items-center gap-1 text-gray-500"><User size={12} /><span>Assigned waiter:</span></div>
         <span className="max-w-[150px] truncate text-right font-medium text-gray-800">
           {table.staffNames.length ? table.staffNames.join(", ") : "Staff assignment unavailable"}
         </span>
@@ -180,9 +180,11 @@ export default function CashierTablesPanel() {
           orders: [],
           credits: [],
           staffNames: [],
+          assignedStaffName: dbTable?.assigned_staff_name || "",
         });
       } else if (dbTable?.status) {
         grouped.get(key).status = dbTable.status;
+        grouped.get(key).assignedStaffName = dbTable.assigned_staff_name || "";
       }
       return grouped.get(key);
     };
@@ -191,8 +193,6 @@ export default function CashierTablesPanel() {
     data.orders.forEach(order => {
       const table = getOrCreate(order.table_name);
       if (!table || table.orders.some(existing => String(existing.id) === String(order.id))) return;
-      const staffName = order.staff_name || "Staff assignment unavailable";
-      if (staffName !== "Staff assignment unavailable" && !table.staffNames.includes(staffName)) table.staffNames.push(staffName);
       table.orders.push({
         ...order,
         items: Array.isArray(order.items) ? order.items : [],
@@ -203,10 +203,27 @@ export default function CashierTablesPanel() {
       if (table && !table.credits.some(existing => String(existing.id) === String(credit.id))) table.credits.push(credit);
     });
 
-    return Array.from(grouped.values()).map(table => ({
-      ...table,
-      orders: table.orders.sort((left, right) => new Date(right.created_at || right.timestamp || 0) - new Date(left.created_at || left.timestamp || 0)),
-    }));
+    return Array.from(grouped.values()).map(table => {
+      const activeWaiterOrder = table.orders
+        .filter(order =>
+          String(order.staff_role || "").toUpperCase() === "WAITER"
+          && !["PAID", "CLOSED", "VOIDED", "CANCELLED"].includes(String(order.status || "").toUpperCase())
+          && order.shift_cleared !== true
+          && order.day_cleared !== true
+          && order.is_archived !== true
+        )
+        .sort((left, right) => new Date(left.created_at || left.timestamp || 0) - new Date(right.created_at || right.timestamp || 0))
+        .find(order => order.staff_name);
+      return {
+        ...table,
+        staffNames: table.assignedStaffName
+          ? [table.assignedStaffName]
+          : activeWaiterOrder
+            ? [activeWaiterOrder.staff_name]
+            : [],
+        orders: table.orders.sort((left, right) => new Date(right.created_at || right.timestamp || 0) - new Date(left.created_at || left.timestamp || 0)),
+      };
+    });
   }, [data]);
 
   const filteredTables = useMemo(() => {

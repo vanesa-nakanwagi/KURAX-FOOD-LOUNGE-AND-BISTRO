@@ -170,7 +170,11 @@ export default function NewOrder({ preSelectedTable, onClearSelection, staffRole
         localStorage.removeItem(TABLE_KEY);
         clearOrderSubmissionKey(staffId, submissionKey);
       } else {
-        alert(`${data.error || "Order failed."} If the order may have reached the stations, retry this same order rather than creating another.`);
+        if (data.code === "TABLE_ASSIGNED") {
+          alert(data.error);
+        } else {
+          alert(`${data.error || "Order failed."} If the order may have reached the stations, retry this same order rather than creating another.`);
+        }
       }
     } catch (error) {
       console.error("Order submission failed:", error);

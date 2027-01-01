@@ -47,6 +47,9 @@ export async function ensureDatabaseSchema() {
     `ALTER TABLE IF EXISTS public.staff ADD COLUMN IF NOT EXISTS is_requesting BOOLEAN NOT NULL DEFAULT false;`,
     `ALTER TABLE IF EXISTS public.staff ADD COLUMN IF NOT EXISTS daily_order_target INTEGER DEFAULT 0;`,
     `ALTER TABLE IF EXISTS public.staff ADD COLUMN IF NOT EXISTS monthly_income_target NUMERIC DEFAULT 0;`,
+    `ALTER TABLE IF EXISTS public.tables
+       ADD COLUMN IF NOT EXISTS assigned_staff_id INTEGER REFERENCES public.staff(id) ON DELETE SET NULL,
+       ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ;`,
     `CREATE TABLE IF NOT EXISTS public.orders (
       id SERIAL PRIMARY KEY,
       table_name TEXT,

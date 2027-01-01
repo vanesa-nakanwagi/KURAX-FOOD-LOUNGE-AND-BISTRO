@@ -538,6 +538,8 @@ router.post('/close-day', requireAccountant, async (req, res) => {
         UPDATE public.tables AS t
         SET status = 'Available',
             last_order_id = NULL,
+            assigned_staff_id = NULL,
+            assigned_at = NULL,
             updated_at = NOW()
         WHERE status = 'Occupied'
           AND NOT EXISTS (

@@ -45,6 +45,10 @@ import { getMenuInventoryMatchFields } from '../helpers/menuInventoryMatch.js';
 import { normalizeInventoryUnit } from '../helpers/inventoryUnits.js';
 import { getLiveBusinessDate } from '../helpers/businessDateFormat.js';
 import { isMomoTransactionIdLastFour } from '../helpers/cashierPayments.js';
+import {
+  lockTableForWaiter,
+  releaseTableOwnershipIfSettled,
+} from '../helpers/tableOwnership.js';
 import requireCashier from '../middleware/cashierAuth.js';
 import { fiscalizePaidOrder } from './efrisRoutes.js';
 
@@ -776,35 +780,78 @@ router.post('/', async (req, res) => {
 
     // CRITICAL FIX: Do NOT set payment_method by default
     // Payment method should be NULL until cashier confirms payment
-    const orderResult = await pool.query(
-      `INSERT INTO orders (
-         staff_id, staff_role, staff_name, table_name,
-         items, total, payment_method, status, date, created_at, business_date,
-         client_submission_key
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, NOW(), $9::date, $10)
-       ON CONFLICT (client_submission_key) WHERE client_submission_key IS NOT NULL DO NOTHING
-       RETURNING *`,
-      [
-        actor.id,
-        actorRole,
-        actor.name,
-        tableName     || 'WALK-IN',
-        JSON.stringify(orderItems),
-        Number.isFinite(serverTotal) && serverTotal >= 0 ? serverTotal : total,
-        null,  // ← FIXED: No default payment method
-        'Pending',   // ← FIXED: Status is Pending, not Served
-        req.businessDate,
-        submissionKey || null,
-      ]
-    );
+    const normalizedTableName = String(tableName || '').trim().toUpperCase();
+    const orderClient = await pool.connect();
+    let orderResult;
+    let duplicateOrder = null;
+    try {
+      await orderClient.query('BEGIN');
+      if (
+        actorRole === 'WAITER'
+        && normalizedTableName
+        && normalizedTableName !== 'WALK-IN'
+        && !isHistoricalBusinessDate(req.businessDate, req.businessDateMode)
+      ) {
+        const tableOwnership = await lockTableForWaiter(orderClient, {
+          tableName: normalizedTableName,
+          staffId: actor.id,
+        });
+        if (!tableOwnership.allowed) {
+          await orderClient.query('ROLLBACK');
+          return res.status(409).json({
+            code: 'TABLE_ASSIGNED',
+            table_name: normalizedTableName,
+            owner_name: tableOwnership.ownerName,
+            error: `${normalizedTableName} is currently assigned to ${tableOwnership.ownerName}. Please use another table or ask a manager for help.`,
+          });
+        }
+      }
 
-    if (!orderResult.rows[0]) {
-      const existingOrderResult = await pool.query(
-        'SELECT * FROM public.orders WHERE client_submission_key = $1',
-        [submissionKey]
+      orderResult = await orderClient.query(
+        `INSERT INTO orders (
+           staff_id, staff_role, staff_name, table_name,
+           items, total, payment_method, status, date, created_at, business_date,
+           client_submission_key
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, NOW(), $9::date, $10)
+         ON CONFLICT (client_submission_key) WHERE client_submission_key IS NOT NULL DO NOTHING
+         RETURNING *`,
+        [
+          actor.id,
+          actorRole,
+          actor.name,
+          tableName || 'WALK-IN',
+          JSON.stringify(orderItems),
+          Number.isFinite(serverTotal) && serverTotal >= 0 ? serverTotal : total,
+          null,
+          'Pending',
+          req.businessDate,
+          submissionKey || null,
+        ]
       );
-      if (await respondWithExistingSubmission(existingOrderResult.rows[0])) return;
-      throw new Error('The order submission could not be confirmed. Retry the same order.');
+
+      if (!orderResult.rows[0]) {
+        const existingOrderResult = await orderClient.query(
+          'SELECT * FROM public.orders WHERE client_submission_key = $1',
+          [submissionKey]
+        );
+        duplicateOrder = existingOrderResult.rows[0] || null;
+        if (!duplicateOrder) {
+          throw new Error('The order submission could not be confirmed. Retry the same order.');
+        }
+      }
+      await orderClient.query('COMMIT');
+    } catch (error) {
+      await orderClient.query('ROLLBACK').catch((rollbackError) => {
+        console.error('Order creation rollback failed:', rollbackError.message);
+      });
+      throw error;
+    } finally {
+      orderClient.release();
+    }
+
+    if (duplicateOrder) {
+      await respondWithExistingSubmission(duplicateOrder);
+      return;
     }
 
     const newOrder = orderResult.rows[0];
@@ -825,6 +872,7 @@ router.post('/', async (req, res) => {
          ON CONFLICT (name)
          DO UPDATE SET
            status     = 'Occupied',
+           last_order_id = COALESCE(tables.last_order_id, EXCLUDED.last_order_id),
            updated_at = NOW()`,
         [tableName.toUpperCase(), newOrder.id]
       );
@@ -1175,6 +1223,9 @@ router.patch('/:id/status', async (req, res) => {
       }
       
       const updatedOrder = result.rows[0];
+      if (['Closed', 'Voided'].includes(status) && updatedOrder.table_name) {
+        await releaseTableOwnershipIfSettled(pool, updatedOrder.table_name);
+      }
       
       let items = updatedOrder.items;
       if (typeof items === 'string') {
@@ -2005,25 +2056,9 @@ router.patch('/:id/pay', requireCashier, async (req, res) => {
       console.error(`Recipe consumption failed for paid order #${id}:`, error.message);
     }
  
-    // Update table status if no more pending orders
     if (updatedOrder.table_name && updatedOrder.table_name !== 'WALK-IN' && !isHistoricalBusinessDate(req.businessDate, req.businessDateMode)) {
       try {
-        const pendingCheck = await pool.query(
-          `SELECT COUNT(*) AS cnt FROM orders
-           WHERE UPPER(table_name) = UPPER($1)
-             AND status NOT IN ('Paid', 'Closed', 'Voided', 'Cancelled')
-             AND shift_cleared = FALSE`,
-          [updatedOrder.table_name]
-        );
-        const remaining = parseInt(pendingCheck.rows[0].cnt, 10);
-        if (remaining === 0) {
-          await pool.query(
-            `UPDATE tables
-             SET status = 'Available', last_order_id = NULL, updated_at = NOW()
-             WHERE UPPER(name) = UPPER($1)`,
-            [updatedOrder.table_name]
-          ).catch(err => console.warn('Table update skipped:', err.message));
-        }
+        await releaseTableOwnershipIfSettled(pool, updatedOrder.table_name);
       } catch (err) {
         console.warn('Table release check failed:', err.message);
       }

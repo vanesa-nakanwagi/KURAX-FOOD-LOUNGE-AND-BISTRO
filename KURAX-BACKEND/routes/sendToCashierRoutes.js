@@ -48,6 +48,7 @@ import {
   isManualPourItem,
   prepareCashierPourPricing,
 } from '../helpers/cashierPourPricing.js';
+import { releaseTableOwnershipIfSettled } from '../helpers/tableOwnership.js';
 
 const router = express.Router();
 
@@ -2518,6 +2519,12 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
       }
     }
 
+    try {
+      await releaseTableOwnershipIfSettled(pool, q.table_name);
+    } catch (error) {
+      console.error('Cashier payment confirmed, but table ownership release failed:', error);
+    }
+
     const grossAmount = confirmedItems.length > 0
       ? getOrderPayableTotal(confirmedItems)
       : q.is_item && q.item
@@ -2776,9 +2783,11 @@ router.get("/tables", requireCashier, async (req, res) => {
          ORDER BY COALESCE(o.created_at, o.timestamp) DESC, o.id DESC`
       ),
       pool.query(
-        `SELECT id, name, status, last_order_id
-         FROM public.tables
-         ORDER BY name ASC`
+        `SELECT t.id, t.name, t.status, t.last_order_id,
+                t.assigned_staff_id, s.name AS assigned_staff_name
+         FROM public.tables t
+         LEFT JOIN public.staff s ON s.id = t.assigned_staff_id
+         ORDER BY t.name ASC`
       ),
       pool.query(
         `SELECT DISTINCT c.*
@@ -3657,6 +3666,8 @@ router.patch("/credits/:id/settle", requireCashier, async (req, res) => {
         }
       }
     }
+
+    await releaseTableOwnershipIfSettled(client, credit.table_name);
 
     await client.query(
       `INSERT INTO daily_summary (summary_date, total_settled_credits, updated_at)
