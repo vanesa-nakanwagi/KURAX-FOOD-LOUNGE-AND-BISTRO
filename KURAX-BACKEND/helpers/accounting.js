@@ -600,6 +600,42 @@ export function buildInventoryValueAdjustmentJournalLines(amount) {
   ];
 }
 
+export function buildInventoryPurchaseValueAdjustmentJournalLines(amount, paymentMethod) {
+  const adjustment = Number(amount);
+  if (!Number.isFinite(adjustment)) {
+    throw new Error('Inventory purchase value adjustment must be a valid amount.');
+  }
+  const paymentAccountCode = resolvePaymentDebitAccountCode(paymentMethod);
+  const paymentAccounts = {
+    '1001': 'Counter Cash',
+    '1002': 'Bank',
+    '1006': 'MTN Mobile Money',
+    '1007': 'Airtel Money',
+  };
+  const paymentAccountName = paymentAccounts[paymentAccountCode];
+  if (!paymentAccountName) {
+    throw new Error('Inventory purchase value adjustments require Cash, Bank/Card, MTN, or Airtel.');
+  }
+
+  const value = Number(Math.abs(adjustment).toFixed(2));
+  if (value === 0) return [];
+  const inventoryDebit = adjustment > 0;
+  return [
+    {
+      accountCode: '1201',
+      accountName: 'Inventory',
+      debit: inventoryDebit ? value : 0,
+      credit: inventoryDebit ? 0 : value,
+    },
+    {
+      accountCode: paymentAccountCode,
+      accountName: paymentAccountName,
+      debit: inventoryDebit ? 0 : value,
+      credit: inventoryDebit ? value : 0,
+    },
+  ];
+}
+
 export function buildOpeningInventoryCorrectionJournalLines(amount, equityAccount) {
   const adjustment = Number(amount);
   if (!Number.isFinite(adjustment)) {
@@ -1752,8 +1788,7 @@ export function calculateIncomeStatementTotals({
     - Number(inventoryClosing || 0);
   const ledgerCogs = Number(cogsLedgerAmount || 0);
   const adjustedLedgerCogs = ledgerCogs + Number(inventoryEditAdjustments || 0);
-  const costIsSupported = Math.abs(grossSales) <= 0.005
-    || (inventoryDataAvailable && (Math.abs(formulaCostOfGoodsSold) > 0.005 || Math.abs(ledgerCogs) > 0.005));
+  const costIsSupported = Math.abs(grossSales) <= 0.005 || inventoryDataAvailable;
   const costOfGoodsSold = costIsSupported ? formulaCostOfGoodsSold : null;
   const totalOperatingExpenses = Number(operatingExpenses || 0);
   const grossProfit = costIsSupported ? netSales - formulaCostOfGoodsSold : null;
@@ -2062,8 +2097,15 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
       `SELECT
          COALESCE(SUM(gl.debit - gl.credit), 0) AS amount,
          COALESCE(SUM(gl.debit - gl.credit) FILTER (
-           WHERE entry.source_transaction LIKE 'INV-EDIT-%'
+           WHERE (
+             entry.source_transaction LIKE 'INV-EDIT-%'
              OR original.source_transaction LIKE 'INV-EDIT-%'
+           )
+             AND EXISTS (
+               SELECT 1 FROM public.general_ledger adjustment_cogs
+               WHERE adjustment_cogs.journal_entry_id = entry.id
+                 AND adjustment_cogs.account_code = '5010'
+             )
          ), 0) AS inventory_edit_adjustments
        FROM public.journal_entries entry
        LEFT JOIN public.journal_entries original ON original.id = entry.reversal_of

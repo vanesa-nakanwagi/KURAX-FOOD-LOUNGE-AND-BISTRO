@@ -259,6 +259,10 @@ export default function InventoryManagement() {
   const editingItemHasStock = Boolean(editingItem && (
     Number(editingItem.current_quantity || 0) > 0 || Number(editingItem.inventory_value || 0) > 0
   ));
+  const isPurchaseCostCorrection = Boolean(editingItem && editForm
+    && Number(editForm.current_quantity) === Number(editingItem.current_quantity)
+    && Number(editForm.unit_cost) !== Number(editingItem.unit_cost)
+    && Number(editingItem.current_quantity) > 0);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -410,6 +414,7 @@ export default function InventoryManagement() {
       minimum_stock_level: String(item.minimum_stock_level ?? 0),
       current_quantity: String(item.current_quantity ?? 0),
       unit_cost: String(item.unit_cost ?? 0),
+      payment_method: '',
       location_id: String(item.location_id || ''),
     });
     setActionError('');
@@ -463,9 +468,20 @@ export default function InventoryManagement() {
       return;
     }
 
+    const isPurchaseCostCorrection = quantity === Number(editingItem.current_quantity)
+      && unitCost !== Number(editingItem.unit_cost)
+      && quantity > 0;
+    if (isPurchaseCostCorrection && !String(editForm.payment_method || '').trim()) {
+      setActionError('Choose the payment method used for this purchase cost correction.');
+      return;
+    }
+
     const stockChanged = quantity !== Number(editingItem.current_quantity || 0)
       || unitCost !== Number(editingItem.unit_cost || 0);
-    if (stockChanged && !window.confirm('This change updates stock quantity or valuation and records the related inventory and accounting adjustments. Continue?')) return;
+    const confirmation = isPurchaseCostCorrection
+      ? 'This change updates inventory value and adjusts the selected payment balance by the cost difference. Continue?'
+      : 'This change updates stock quantity or valuation and records the related inventory and accounting adjustments. Continue?';
+    if (stockChanged && !window.confirm(confirmation)) return;
 
     setEditSaving(true);
     try {
@@ -479,6 +495,7 @@ export default function InventoryManagement() {
         minimum_stock_level: minimumStock,
         current_quantity: quantity,
         unit_cost: unitCost,
+        payment_method: isPurchaseCostCorrection ? editForm.payment_method : undefined,
         location_id: locationId,
       }, 'PATCH', 'Inventory item updated.');
       if (result) {
@@ -637,7 +654,7 @@ export default function InventoryManagement() {
               <form onSubmit={saveItemEdit} className="mb-5 space-y-4 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
                 <div>
                   <h3 className="font-black uppercase tracking-wide">Edit inventory item · {editingItem.item_name}</h3>
-                  <p className="mt-1 text-xs text-zinc-600">Changing quantity or unit cost records an inventory adjustment and the related valuation entry.</p>
+                  <p className="mt-1 text-xs text-zinc-600">Changing quantity records a stock adjustment. For a cost-only change, choose the payment method so the value difference updates that payment balance.</p>
                   {editingItemHasStock && (
                     <p className="mt-1 text-xs font-semibold text-amber-900">Department, stock unit, and location are locked while stock is on hand. Use Transfers to move stock.</p>
                   )}
@@ -705,6 +722,20 @@ export default function InventoryManagement() {
                   <Input label="Minimum stock level" type="number" min="0" step="0.001" value={editForm.minimum_stock_level} onChange={(value) => setEditForm((current) => ({ ...current, minimum_stock_level: value }))} required />
                   <Input label={`Current quantity (${editForm.unit})`} type="number" min="0" step="0.001" value={editForm.current_quantity} onChange={(value) => setEditForm((current) => ({ ...current, current_quantity: value }))} required />
                   <Input label={`Unit cost per ${editForm.unit} (UGX)`} type="number" min="0" step="0.01" value={editForm.unit_cost} onChange={(value) => setEditForm((current) => ({ ...current, unit_cost: value }))} required />
+                  {isPurchaseCostCorrection && (
+                    <Select
+                      label="Payment method for cost correction"
+                      value={editForm.payment_method}
+                      onChange={(value) => setEditForm((current) => ({ ...current, payment_method: value }))}
+                      options={[
+                        { value: 'Cash', label: 'Cash' },
+                        { value: 'Card', label: 'Bank / Card' },
+                        { value: 'Momo-MTN', label: 'MTN' },
+                        { value: 'Momo-Airtel', label: 'Airtel' },
+                      ]}
+                      required
+                    />
+                  )}
                   <Select
                     label="Storage location"
                     value={editForm.location_id}

@@ -194,6 +194,14 @@ function inventoryPurchaseTotalsSql(period) {
       AND (
         entry.source_transaction ~ '^PUR-[0-9]+$'
         OR original.source_transaction ~ '^PUR-[0-9]+$'
+        OR (
+          entry.source_transaction LIKE 'INV-EDIT-%'
+          OR original.source_transaction LIKE 'INV-EDIT-%'
+        ) AND EXISTS (
+          SELECT 1 FROM public.general_ledger purchase_payment_line
+          WHERE purchase_payment_line.journal_entry_id = entry.id
+            AND purchase_payment_line.account_code IN ('1001', '1002', '1006', '1007')
+        )
       )`;
 }
 

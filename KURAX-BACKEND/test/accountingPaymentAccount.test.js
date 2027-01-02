@@ -7,6 +7,7 @@ import {
   aggregateIncomeStatementRevenue,
   buildAccountTransactionJournalLines,
   buildAccountTransferJournalLines,
+  buildInventoryPurchaseValueAdjustmentJournalLines,
   buildInventoryValueAdjustmentJournalLines,
   buildOpeningInventoryCorrectionJournalLines,
   buildSalesJournalLineAmounts,
@@ -82,6 +83,29 @@ test('inventory value adjustments post to inventory and COGS in the direction ma
     { accountCode: '5010', accountName: 'Cost of Goods Sold', debit: 50, credit: 0 },
   ]);
   assert.deepEqual(buildInventoryValueAdjustmentJournalLines(0.004), []);
+});
+
+test('purchase value corrections adjust the selected payment account by the value difference', () => {
+  assert.deepEqual(buildInventoryPurchaseValueAdjustmentJournalLines(800, 'Cash'), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 800, credit: 0 },
+    { accountCode: '1001', accountName: 'Counter Cash', debit: 0, credit: 800 },
+  ]);
+  assert.deepEqual(buildInventoryPurchaseValueAdjustmentJournalLines(-800, 'Momo-MTN'), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 0, credit: 800 },
+    { accountCode: '1006', accountName: 'MTN Mobile Money', debit: 800, credit: 0 },
+  ]);
+  assert.deepEqual(buildInventoryPurchaseValueAdjustmentJournalLines(800, 'Card'), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 800, credit: 0 },
+    { accountCode: '1002', accountName: 'Bank', debit: 0, credit: 800 },
+  ]);
+  assert.deepEqual(buildInventoryPurchaseValueAdjustmentJournalLines(800, 'Momo-Airtel'), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 800, credit: 0 },
+    { accountCode: '1007', accountName: 'Airtel Money', debit: 0, credit: 800 },
+  ]);
+  assert.throws(
+    () => buildInventoryPurchaseValueAdjustmentJournalLines(800, 'Credit'),
+    /require Cash, Bank\/Card, MTN, or Airtel/
+  );
 });
 
 test('opening inventory corrections post to inventory and the original equity account', () => {
@@ -220,6 +244,21 @@ test('income statement includes inventory value edits without counting their COG
   assert.equal(report.profitCalculationStatus, 'CALCULATED');
 });
 
+test('income statement supports zero COGS when inventory ledger data establishes the roll-forward', () => {
+  const report = calculateIncomeStatementTotals({
+    salesByCode: { '4001': { gross: 30000, net: 30000 } },
+    inventoryOpening: 0,
+    inventoryPurchases: 1000,
+    inventoryClosing: 1000,
+    cogsLedgerAmount: 0,
+    inventoryDataAvailable: true,
+  });
+
+  assert.equal(report.costOfGoodsSold, 0);
+  assert.equal(report.grossProfit, 30000);
+  assert.equal(report.profitCalculationStatus, 'CALCULATED');
+});
+
 test('income statement requires inventory cost evidence before reporting profit', () => {
   const report = calculateIncomeStatementTotals({
     salesByCode: { '4001': { gross: 100, net: 100 } },
@@ -348,7 +387,7 @@ test('income statement reports an edited inventory value as purchases and reconc
     if (sql.includes('FROM public.chart_of_accounts coa')) {
       return { rows: [
         { code: '4001', name: 'Food Sales', category: 'Revenue', credit_total: '0', debit_total: '0' },
-        { code: '5010', name: 'Cost of Goods Sold', category: 'Expense', credit_total: '800', debit_total: '0' },
+        { code: '5010', name: 'Cost of Goods Sold', category: 'Expense', credit_total: '0', debit_total: '0' },
       ] };
     }
     if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
@@ -367,7 +406,7 @@ test('income statement reports an edited inventory value as purchases and reconc
       }] };
     }
     if (sql.includes('AS inventory_edit_adjustments')) {
-      return { rows: [{ amount: '1000', inventory_edit_adjustments: '800' }] };
+      return { rows: [{ amount: '1000', inventory_edit_adjustments: '0' }] };
     }
     return { rows: [] };
   });
@@ -377,11 +416,12 @@ test('income statement reports an edited inventory value as purchases and reconc
   assert.equal(report.inventoryRollForward.inventoryPurchases, 1000);
   assert.equal(report.inventoryRollForward.closingInventory, 1000);
   assert.equal(report.costOfGoodsSold, 0);
-  assert.equal(report.inventoryEditAdjustments, 800);
+  assert.equal(report.inventoryEditAdjustments, 0);
   assert.equal(report.adjustedCogsLedgerAmount, 0);
   assert.equal(report.cogsReconciliationVariance, 0);
   assert.equal(report.profitCalculationStatus, 'CALCULATED');
   assert.match(queries.find((sql) => sql.includes('AS inventory_edit_adjustments')), /entry\.source_transaction LIKE 'INV-EDIT-%'/);
+  assert.match(queries.find((sql) => sql.includes('AS inventory_edit_adjustments')), /adjustment_cogs\.account_code = '5010'/);
 });
 
 test('income statement reconciles special, menu, and combo discounts without double counting', async (t) => {

@@ -82,6 +82,8 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.match(purchaseQuery.sql, /entry\.status IN \('Posted', 'Reversed'\)/);
   assert.match(purchaseQuery.sql, /original\.source_transaction/);
   assert.match(purchaseQuery.sql, /gl\.account_code = '1201'/);
+  assert.match(purchaseQuery.sql, /entry\.source_transaction LIKE 'INV-EDIT-%'/);
+  assert.match(purchaseQuery.sql, /purchase_payment_line\.account_code IN \('1001', '1002', '1006', '1007'\)/);
   assert.match(purchaseQuery.sql, /AS bought_on_credit/);
   assert.doesNotMatch(purchaseQuery.sql, /FROM public\.purchase_receipts/);
   assert.doesNotMatch(purchaseQuery.sql, /AS bank|AS other/);

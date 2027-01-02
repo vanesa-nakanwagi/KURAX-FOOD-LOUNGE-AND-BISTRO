@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import pool from '../db.js';
 import {
   buildOpeningInventoryCorrectionJournalLines,
+  buildInventoryPurchaseValueAdjustmentJournalLines,
   buildInventoryValueAdjustmentJournalLines,
   createJournalEntry,
   listAccounts,
@@ -1326,6 +1327,7 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
     minimum_stock_level,
     current_quantity,
     unit_cost,
+    payment_method,
     location_id,
     station,
   } = req.body || {};
@@ -1396,6 +1398,24 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
       });
     }
 
+    const unitCostOnlyChanged = Number(current_quantity) === Number(existing.current_quantity)
+      && Number(unit_cost) !== Number(existing.unit_cost);
+    const purchaseCostAdjustment = Number((
+      Number(existing.current_quantity) * (Number(unit_cost) - Number(existing.unit_cost))
+    ).toFixed(2));
+    let purchaseCostAdjustmentLines = [];
+    if (!openingCorrectionContext && unitCostOnlyChanged && Math.abs(purchaseCostAdjustment) > 0.005) {
+      try {
+        purchaseCostAdjustmentLines = buildInventoryPurchaseValueAdjustmentJournalLines(
+          purchaseCostAdjustment,
+          payment_method
+        );
+      } catch (error) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: error.message });
+      }
+    }
+
     const reference = `INV-EDIT-${itemId}-${Date.now()}`;
     const result = await client.query(
       `UPDATE public.inventory_items
@@ -1435,6 +1455,17 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
         businessDate: req.businessDate,
         itemId,
         openingContext: openingCorrectionContext,
+      });
+    } else if (purchaseCostAdjustmentLines.length > 0) {
+      await createJournalEntry({
+        entryDate: req.businessDate,
+        description: `Inventory purchase cost correction for ${updated.item_name}`,
+        sourceTransaction: reference,
+        postedBy: req.inventoryActor.name,
+        postedByStaffId: req.inventoryActor.id,
+        reference,
+        queryable: client,
+        lines: purchaseCostAdjustmentLines,
       });
     } else {
       await postInventoryValueAdjustment(client, {
@@ -1501,6 +1532,7 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
           station: updated.station,
         },
         value_change: valueChange,
+        payment_method: purchaseCostAdjustmentLines.length > 0 ? payment_method : null,
         opening_balance_correction: Boolean(openingCorrectionContext),
         opening_equity_account_code: openingCorrectionContext?.equity_account_code || null,
         reference,
