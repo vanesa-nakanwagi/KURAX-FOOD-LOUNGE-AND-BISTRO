@@ -13,6 +13,7 @@ import {
 } from '../helpers/stationOrderTickets.js';
 import {
   orderItemCashierAdjustedUnitPriceSql,
+  orderItemDiscountAmountSql,
   orderItemGrossAmountSql,
   orderItemNetAmountSql,
   orderItemNetSalesAmountSql,
@@ -152,6 +153,7 @@ export async function departmentOrderSalesSummary(department, from, to) {
   const source = departmentOrderItemsSource(department);
   const grossAmount = orderItemGrossAmountSql(source.item);
   const netSalesAmount = orderItemNetSalesAmountSql(source.item);
+  const discountAmount = orderItemDiscountAmountSql(source.item);
   const collectedAmount = collectedFinancialItemSql(source.item, 'o');
   const result = await pool.query(
     `SELECT
@@ -159,6 +161,7 @@ export async function departmentOrderSalesSummary(department, from, to) {
        COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_sales,
        COALESCE(SUM(${grossAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS total_order_value,
        COALESCE(SUM(${netSalesAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS payable_amount,
+       COALESCE(SUM(${discountAmount}) FILTER (WHERE ${source.recognizedItem}),0) AS discount_amount,
        COALESCE(SUM(GREATEST(COALESCE(NULLIF(${source.item}->>'complimentaryWaivedAmount','')::numeric,0),0))
          FILTER (WHERE ${source.recognizedItem}),0) AS complimentary_waived_amount,
        COALESCE(SUM(GREATEST(COALESCE(NULLIF(${source.item}->>'specialBillDiscountAmount','')::numeric,0),0))

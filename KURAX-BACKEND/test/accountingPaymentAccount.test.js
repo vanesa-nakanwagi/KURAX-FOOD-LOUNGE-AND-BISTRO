@@ -281,7 +281,7 @@ test('income statement reconciles departmental sales and posted inventory roll-f
   assert.doesNotMatch(report.inventoryCostCoverageNote, /shisha/i);
 });
 
-test('income statement restores legacy special-discount gross sales without double counting preserved snapshots', async (t) => {
+test('income statement reconciles special, menu, and combo discounts without double counting', async (t) => {
   let summaryIndex = 0;
   let summaryRows = [
     { total_sales: '50000', payable_amount: '40000', special_bill_discount_amount: '10000' },
@@ -294,12 +294,13 @@ test('income statement restores legacy special-discount gross sales without doub
     quantity: 2,
     specialBillDiscountAmount: 10000,
   }];
+  let auditDiscountAmount = '10000';
   const queries = [];
   t.mock.method(pool, 'query', async (sql) => {
     queries.push(sql);
     if (sql.includes('FROM public.chart_of_accounts coa')) return { rows: [] };
     if (sql.includes('FROM public.special_bill_discount_audit audit')) {
-      return { rows: [{ discount_amount: '10000', items: auditedItems }] };
+      return { rows: [{ discount_amount: auditDiscountAmount, items: auditedItems }] };
     }
     if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
       return { rows: [summaryRows[summaryIndex++] || {}] };
@@ -334,6 +335,20 @@ test('income statement restores legacy special-discount gross sales without doub
   assert.equal(preservedReport.totalDiscounts, 10000);
   assert.equal(preservedReport.netSales, 40000);
   assert.equal(preservedReport.specialBillDiscounts, 10000);
+
+  summaryRows = [
+    { total_sales: '40000', payable_amount: '40000', discount_amount: '10000' },
+    {},
+    {},
+  ];
+  auditedItems = [];
+  auditDiscountAmount = '0';
+  summaryIndex = 0;
+  const menuAndComboReport = await getIncomeStatement('2026-12-01', '2026-12-31');
+  assert.equal(menuAndComboReport.grossSales, 50000);
+  assert.equal(menuAndComboReport.totalDiscounts, 10000);
+  assert.equal(menuAndComboReport.netSales, 40000);
+  assert.equal(menuAndComboReport.menuDiscounts, 10000);
 });
 
 test('balance sheet includes unclosed earnings so petty cash expenses reduce equity', async (t) => {

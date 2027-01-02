@@ -104,17 +104,28 @@ router.get('/today', async (req, res) => {
       getIncomeStatement(today, today),
     ]);
     const settled = financials.creditSettlements;
+    const grossSales = Number(incomeStatement.grossSales) || 0;
+    const complimentaryWaived = Number(incomeStatement.complimentaryWaived) || 0;
+    const voidedSales = Number(incomeStatement.voidedSales) || 0;
+    const itemDiscounts = Number(financials.totalDiscounts) || 0;
+    const totalDiscounts = Math.max(
+      0,
+      Number(incomeStatement.totalDiscounts) || 0,
+      itemDiscounts
+    );
+    const netSalesBeforeComplimentary = Math.max(0, grossSales - totalDiscounts);
+    const netSales = Math.max(0, netSalesBeforeComplimentary - complimentaryWaived - voidedSales);
 
     res.json({
       summary_date:   today,
       total_gross: financials.collectedSales,
-      gross_sales: incomeStatement.grossSales,
-      net_sales: incomeStatement.netSales,
-      net_sales_before_complimentary: incomeStatement.grossSales - incomeStatement.totalDiscounts,
-      net_sales_after_complimentary: incomeStatement.netSales,
-      total_discounts: incomeStatement.totalDiscounts,
-      complimentary_waived: incomeStatement.complimentaryWaived,
-      total_voided_amount: incomeStatement.voidedSales,
+      gross_sales: grossSales,
+      net_sales: netSales,
+      net_sales_before_complimentary: netSalesBeforeComplimentary,
+      net_sales_after_complimentary: netSales,
+      total_discounts: totalDiscounts,
+      complimentary_waived: complimentaryWaived,
+      total_voided_amount: voidedSales,
       outstanding_sales_today: Math.max(0, financials.payableSales - financials.collectedSales),
       sales_receipts: financials.collectedSales,
       total_cash: financials.salesBreakdown.cash,

@@ -1650,10 +1650,11 @@ function assertIncomeStatementRange(startDate, endDate, startTime, endTime) {
   }
 }
 
-function getUntrackedSpecialDiscountAdjustments(rows = []) {
-  const adjustments = {};
-  let total = 0;
+function getAuditedSpecialDiscountsByRevenueCode(rows = []) {
+  const auditedByCode = {};
   for (const row of rows) {
+    const discountAmount = Math.max(0, safeMoney(row.discount_amount));
+    if (discountAmount <= 0) continue;
     let items = row.items;
     if (typeof items === 'string') items = JSON.parse(items || '[]');
     if (!Array.isArray(items)) continue;
@@ -1662,41 +1663,35 @@ function getUntrackedSpecialDiscountAdjustments(rows = []) {
       && item.voidProcessed !== true
       && String(item.status || '').toUpperCase() !== 'VOIDED'
       && !/shisha/i.test(`${item.station || ''} ${item.category || ''}`));
-    const trackedDiscount = eligibleItems.reduce(
-      (sum, item) => sum + Math.max(0, safeMoney(item.specialBillDiscountAmount)),
-      0
-    );
-    const untrackedDiscount = Math.max(0, safeMoney(row.discount_amount) - trackedDiscount);
-    if (untrackedDiscount <= 0 || eligibleItems.length === 0) continue;
-
-    const itemsToAllocate = eligibleItems.filter((item) => safeMoney(item.specialBillDiscountAmount) <= 0);
+    if (eligibleItems.length === 0) continue;
     const weightsByCode = new Map();
-    for (const item of itemsToAllocate.length ? itemsToAllocate : eligibleItems) {
+    for (const item of eligibleItems) {
       const code = resolveIncomeStatementRevenueCode(item.station, item.category);
       const quantity = Math.max(0, safeMoney(item.quantity) || 1);
+      const itemDiscount = Math.max(0, safeMoney(item.specialBillDiscountAmount));
       const originalLineAmount = Number(item.originalLineAmount);
       const originalUnitPrice = Number(item.originalUnitPrice ?? item.original_unit_price);
       const unitPrice = Number(item.price ?? item.unit_price);
-      const weight = Number.isFinite(originalLineAmount) && originalLineAmount > 0
+      const grossWeight = Number.isFinite(originalLineAmount) && originalLineAmount > 0
         ? originalLineAmount
         : (Number.isFinite(originalUnitPrice) && originalUnitPrice > 0
           ? originalUnitPrice * quantity
           : Math.max(0, unitPrice) * quantity);
+      const weight = itemDiscount || grossWeight || 1;
       weightsByCode.set(code, (weightsByCode.get(code) || 0) + (weight || 1));
     }
     const weightTotal = [...weightsByCode.values()].reduce((sum, weight) => sum + weight, 0);
-    let remaining = untrackedDiscount;
+    let remaining = discountAmount;
     const entries = [...weightsByCode.entries()];
     entries.forEach(([code, weight], index) => {
       const allocation = index === entries.length - 1
         ? remaining
-        : Math.round((untrackedDiscount * weight / weightTotal) * 100) / 100;
-      adjustments[code] = (adjustments[code] || 0) + allocation;
+        : Math.round((discountAmount * weight / weightTotal) * 100) / 100;
+      auditedByCode[code] = (auditedByCode[code] || 0) + allocation;
       remaining = Math.round((remaining - allocation) * 100) / 100;
     });
-    total += untrackedDiscount;
   }
-  return { adjustments, total };
+  return auditedByCode;
 }
 
 function openingInventoryCorrectionSql(ledgerAlias) {
@@ -1918,6 +1913,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   const getSummary = (summary) => ({
     gross: Number(summary.total_sales || 0),
     net: Number(summary.payable_amount || 0),
+    discountAmount: Number(summary.discount_amount || 0),
     complimentaryWaived: Number(summary.complimentary_waived_amount || 0),
     specialBillDiscounts: Number(summary.special_bill_discount_amount || 0),
   });
@@ -1925,7 +1921,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     '4001': getSummary(kitchenSales),
     '4002': getSummary(barSales),
     '4003': getSummary(baristaSales),
-    '4005': { gross: 0, net: 0, specialBillDiscounts: 0 },
+    '4005': { gross: 0, net: 0, discountAmount: 0, specialBillDiscounts: 0 },
   };
   let complimentaryWaived = salesByCode['4001'].complimentaryWaived
     + salesByCode['4002'].complimentaryWaived
@@ -1936,12 +1932,26 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   for (const row of otherSalesRows) {
     salesByCode['4005'].gross += Number(row.gross_amount ?? row.amount ?? 0);
     salesByCode['4005'].net += Number(row.amount || 0);
+    salesByCode['4005'].discountAmount += Number(row.menu_discount_amount || 0)
+      + Number(row.special_discount_amount || 0);
     salesByCode['4005'].specialBillDiscounts += Number(row.special_discount_amount || 0);
     complimentaryWaived += Number(row.complimentary_waived_amount || 0);
   }
-  const untrackedSpecialDiscounts = getUntrackedSpecialDiscountAdjustments(specialDiscountAudit.rows);
-  for (const [code, amount] of Object.entries(untrackedSpecialDiscounts.adjustments)) {
-    salesByCode[code].gross += amount;
+  const auditedSpecialDiscountsByCode = getAuditedSpecialDiscountsByRevenueCode(specialDiscountAudit.rows);
+  for (const code of ['4001', '4002', '4003', '4005']) {
+    const itemSpecialDiscount = Number(salesByCode[code].specialBillDiscounts || 0);
+    const auditedSpecialDiscount = Number(auditedSpecialDiscountsByCode[code] || 0);
+    salesByCode[code].discountAmount += Math.max(0, auditedSpecialDiscount - itemSpecialDiscount);
+    salesByCode[code].specialBillDiscounts = Math.max(itemSpecialDiscount, auditedSpecialDiscount);
+    const discountAlreadyReflected = Math.max(
+      0,
+      Number(salesByCode[code].gross || 0)
+        - Number(salesByCode[code].net || 0)
+        - Number(salesByCode[code].complimentaryWaived || 0)
+    );
+    if (salesByCode[code].discountAmount > discountAlreadyReflected) {
+      salesByCode[code].gross += salesByCode[code].discountAmount - discountAlreadyReflected;
+    }
   }
   const voidsByCode = {};
   for (const row of refundsResult.rows) {
@@ -1979,10 +1989,13 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     operatingExpenses,
     inventoryDataAvailable: inventoryLedgerEntries > 0,
   });
-  const menuDiscounts = salesResult.rows.reduce((sum, row) => sum + Number(row.menu_discount_amount || 0), 0);
-  const itemSpecialBillDiscounts = Object.values(salesByCode)
+  const menuDiscounts = Object.values(salesByCode)
+    .reduce((sum, sales) => sum + Math.max(
+      0,
+      Number(sales.discountAmount || 0) - Number(sales.specialBillDiscounts || 0)
+    ), 0);
+  const specialBillDiscounts = Object.values(salesByCode)
     .reduce((sum, sales) => sum + Number(sales.specialBillDiscounts || 0), 0);
-  const specialBillDiscounts = itemSpecialBillDiscounts + untrackedSpecialDiscounts.total;
   const cogsReconciliationStatus = totals.profitCalculationStatus === 'INCOMPLETE_INVENTORY_COST_DATA'
     ? 'INVENTORY_COST_DATA_MISSING'
     : totals.profitCalculationStatus === 'REVIEW_REQUIRED'
