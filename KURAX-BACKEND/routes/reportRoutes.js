@@ -338,6 +338,20 @@ function applySpecialBillDiscountAudit(salesRows, auditRows) {
   return salesRows;
 }
 
+function reconcileMenuProfitabilityNetSales(salesRows) {
+  return salesRows.map((row) => {
+    const grossSales = normalizeMoney(row.gross_sales);
+    const deductions = normalizeMoney(row.menu_discounts)
+      + normalizeMoney(row.special_discounts)
+      + normalizeMoney(row.complimentary_waived)
+      + normalizeMoney(row.voided_sales);
+    return {
+      ...row,
+      net_sales: Math.max(0, grossSales - deductions),
+    };
+  });
+}
+
 async function getCogsRows(startDate, endDate, menuName, category, salesRows = []) {
   const [recipeResult, recipeCostResult, directResult] = await Promise.all([
     pool.query(
@@ -1081,10 +1095,9 @@ router.get('/menu-profitability', async (req, res) => {
         [startDate, endDate]
       ),
     ]);
-    const salesRows = includeApprovedVoidsInGrossSales(
-      applySpecialBillDiscountAudit(activeSalesRows, specialDiscountAuditRows.rows),
-      voidRows
-    );
+    const auditedSalesRows = applySpecialBillDiscountAudit(activeSalesRows, specialDiscountAuditRows.rows);
+    const salesWithVoids = includeApprovedVoidsInGrossSales(auditedSalesRows, voidRows);
+    const salesRows = reconcileMenuProfitabilityNetSales(salesWithVoids);
     const cogsRows = await getCogsRows(startDate, endDate, menuName, selectedCategory, salesRows);
     const rows = mergeMenuRows(salesRows, cogsRows)
       .filter((row) => {

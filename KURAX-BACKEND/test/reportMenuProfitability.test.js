@@ -148,7 +148,7 @@ test('menu profitability gross sales include approved voids separately from disc
   }
 });
 
-test('menu profitability restores audited gross and reports a special discount only once', async () => {
+test('menu profitability restores audited gross and caps net sales after discounts', async () => {
   const queries = [];
   const originalQuery = pool.query;
   pool.query = async (sql) => {
@@ -163,7 +163,7 @@ test('menu profitability restores audited gross and reports a special discount o
           category: 'Fast Foods',
           quantity_sold: '1',
           gross_sales: '30000',
-          net_sales: '20000',
+          net_sales: '50000',
           discounts: '10000',
           menu_discounts: '0',
           special_discounts: '10000',
