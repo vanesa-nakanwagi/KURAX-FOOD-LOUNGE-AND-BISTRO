@@ -203,6 +203,23 @@ test('inventory revaluation changes profit once through COGS without changing op
   assert.equal(report.profitCalculationStatus, 'CALCULATED');
 });
 
+test('income statement includes inventory value edits without counting their COGS offset twice', () => {
+  const report = calculateIncomeStatementTotals({
+    salesByCode: { '4001': { gross: 30000, net: 30000 } },
+    inventoryOpening: 0,
+    inventoryPurchases: 1000,
+    inventoryClosing: 1000,
+    cogsLedgerAmount: -800,
+    inventoryEditAdjustments: 800,
+  });
+
+  assert.equal(report.costOfGoodsSold, 0);
+  assert.equal(report.cogsLedgerAmount, -800);
+  assert.equal(report.adjustedCogsLedgerAmount, 0);
+  assert.equal(report.cogsReconciliationVariance, 0);
+  assert.equal(report.profitCalculationStatus, 'CALCULATED');
+});
+
 test('income statement requires inventory cost evidence before reporting profit', () => {
   const report = calculateIncomeStatementTotals({
     salesByCode: { '4001': { gross: 100, net: 100 } },
@@ -314,11 +331,57 @@ test('income statement reconciles departmental sales and posted inventory roll-f
   assert.match(queries.find((sql) => sql.includes('FROM public.chart_of_accounts coa')), /opening_inventory_lines/);
   assert.match(queries.find((sql) => sql.includes('FROM public.chart_of_accounts coa')), /Accountant inventory edit/);
   assert.match(queries.find((sql) => sql.includes('original.source_transaction')), /entry\.reversal_of/);
+  assert.match(queries.find((sql) => sql.includes('original.source_transaction')), /entry\.source_transaction LIKE 'INV-EDIT-%'/);
+  assert.match(queries.find((sql) => sql.includes('original.source_transaction')), /inventory_edit_adjustments/);
   assert.equal(queries.some((sql) => /FROM public\.shisha_(orders|void_requests)/i.test(sql)), false);
   assert.equal(report.revenue.some(({ account_code, account_name }) => (
     account_code === '4004' || /shisha/i.test(account_name)
   )), false);
   assert.doesNotMatch(report.inventoryCostCoverageNote, /shisha/i);
+});
+
+test('income statement reports an edited inventory value as purchases and reconciles its COGS entry', async (t) => {
+  const queries = [];
+  let departmentSummaryIndex = 0;
+  t.mock.method(pool, 'query', async (sql) => {
+    queries.push(sql);
+    if (sql.includes('FROM public.chart_of_accounts coa')) {
+      return { rows: [
+        { code: '4001', name: 'Food Sales', category: 'Revenue', credit_total: '0', debit_total: '0' },
+        { code: '5010', name: 'Cost of Goods Sold', category: 'Expense', credit_total: '800', debit_total: '0' },
+      ] };
+    }
+    if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
+      const summaries = [
+        { total_sales: '30000', payable_amount: '30000' },
+        {},
+        {},
+      ];
+      return { rows: [summaries[departmentSummaryIndex++] || {}] };
+    }
+    if (sql.includes('AS opening_inventory')) {
+      return { rows: [{
+        opening_inventory: '0',
+        closing_inventory: '1000',
+        inventory_ledger_entries: '3',
+      }] };
+    }
+    if (sql.includes('AS inventory_edit_adjustments')) {
+      return { rows: [{ amount: '1000', inventory_edit_adjustments: '800' }] };
+    }
+    return { rows: [] };
+  });
+
+  const report = await getIncomeStatement('2026-12-01', '2026-12-31');
+
+  assert.equal(report.inventoryRollForward.inventoryPurchases, 1000);
+  assert.equal(report.inventoryRollForward.closingInventory, 1000);
+  assert.equal(report.costOfGoodsSold, 0);
+  assert.equal(report.inventoryEditAdjustments, 800);
+  assert.equal(report.adjustedCogsLedgerAmount, 0);
+  assert.equal(report.cogsReconciliationVariance, 0);
+  assert.equal(report.profitCalculationStatus, 'CALCULATED');
+  assert.match(queries.find((sql) => sql.includes('AS inventory_edit_adjustments')), /entry\.source_transaction LIKE 'INV-EDIT-%'/);
 });
 
 test('income statement reconciles special, menu, and combo discounts without double counting', async (t) => {

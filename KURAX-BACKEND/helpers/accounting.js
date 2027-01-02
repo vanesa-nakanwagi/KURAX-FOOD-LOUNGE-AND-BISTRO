@@ -1719,6 +1719,7 @@ export function calculateIncomeStatementTotals({
   inventoryPurchases = 0,
   inventoryClosing = 0,
   cogsLedgerAmount = 0,
+  inventoryEditAdjustments = 0,
   operatingExpenses = 0,
   inventoryDataAvailable = true,
 }) {
@@ -1750,13 +1751,14 @@ export function calculateIncomeStatementTotals({
     + Number(inventoryPurchases || 0)
     - Number(inventoryClosing || 0);
   const ledgerCogs = Number(cogsLedgerAmount || 0);
+  const adjustedLedgerCogs = ledgerCogs + Number(inventoryEditAdjustments || 0);
   const costIsSupported = Math.abs(grossSales) <= 0.005
     || (inventoryDataAvailable && (Math.abs(formulaCostOfGoodsSold) > 0.005 || Math.abs(ledgerCogs) > 0.005));
   const costOfGoodsSold = costIsSupported ? formulaCostOfGoodsSold : null;
   const totalOperatingExpenses = Number(operatingExpenses || 0);
   const grossProfit = costIsSupported ? netSales - formulaCostOfGoodsSold : null;
   const totalExpenses = costIsSupported ? formulaCostOfGoodsSold + totalOperatingExpenses : null;
-  const cogsReconciliationVariance = costIsSupported ? formulaCostOfGoodsSold - ledgerCogs : null;
+  const cogsReconciliationVariance = costIsSupported ? formulaCostOfGoodsSold - adjustedLedgerCogs : null;
   const profitCalculationStatus = !costIsSupported
     ? 'INCOMPLETE_INVENTORY_COST_DATA'
     : (formulaCostOfGoodsSold < -0.005 || Math.abs(cogsReconciliationVariance) >= 0.01)
@@ -1772,6 +1774,8 @@ export function calculateIncomeStatementTotals({
     costOfGoodsSold,
     openingInventoryAdditions: Number(openingInventoryAdditions || 0),
     cogsLedgerAmount: ledgerCogs,
+    inventoryEditAdjustments: Number(inventoryEditAdjustments || 0),
+    adjustedCogsLedgerAmount: adjustedLedgerCogs,
     cogsReconciliationVariance,
     grossProfit,
     grossProfitMargin: netSales > 0 && grossProfit != null ? (grossProfit / netSales) * 100 : null,
@@ -2055,13 +2059,24 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
       [startDate, endDate, startTime, endTime]
     ),
     pool.query(
-      `SELECT COALESCE(SUM(gl.debit - gl.credit), 0) AS amount
+      `SELECT
+         COALESCE(SUM(gl.debit - gl.credit), 0) AS amount,
+         COALESCE(SUM(gl.debit - gl.credit) FILTER (
+           WHERE entry.source_transaction LIKE 'INV-EDIT-%'
+             OR original.source_transaction LIKE 'INV-EDIT-%'
+         ), 0) AS inventory_edit_adjustments
        FROM public.journal_entries entry
        LEFT JOIN public.journal_entries original ON original.id = entry.reversal_of
        JOIN public.general_ledger gl ON gl.journal_entry_id = entry.id
        WHERE entry.system_type = 'MAIN' AND entry.status IN ('Posted', 'Reversed')
          AND gl.account_code = '1201'
-         AND (entry.source_transaction ~ '^PUR-[0-9]+$' OR original.source_transaction ~ '^PUR-[0-9]+$')
+         AND NOT ${openingInventoryCorrectionSql('gl')}
+         AND (
+           entry.source_transaction ~ '^PUR-[0-9]+$'
+           OR original.source_transaction ~ '^PUR-[0-9]+$'
+           OR entry.source_transaction LIKE 'INV-EDIT-%'
+           OR original.source_transaction LIKE 'INV-EDIT-%'
+         )
          AND gl.entry_date BETWEEN $1::date AND $2::date
          AND ($3::time IS NULL OR gl.business_time >= $3::time)
          AND ($4::time IS NULL OR gl.business_time <= $4::time)`,
@@ -2128,6 +2143,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   const openingInventoryAdditions = Number(inventoryBalances.rows[0]?.opening_inventory_additions || 0);
   const inventoryClosing = Number(inventoryBalances.rows[0]?.closing_inventory || 0);
   const purchases = Number(inventoryPurchases.rows[0]?.amount || 0);
+  const inventoryEditAdjustments = Number(inventoryPurchases.rows[0]?.inventory_edit_adjustments || 0);
   const inventoryLedgerEntries = Number(inventoryBalances.rows[0]?.inventory_ledger_entries || 0);
   const cogsLedgerAmount = Number(cogsAccount?.debit_total || 0) - Number(cogsAccount?.credit_total || 0);
   const totals = calculateIncomeStatementTotals({
@@ -2141,6 +2157,7 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     inventoryPurchases: purchases,
     inventoryClosing,
     cogsLedgerAmount,
+    inventoryEditAdjustments,
     operatingExpenses,
     inventoryDataAvailable: inventoryLedgerEntries > 0,
   });

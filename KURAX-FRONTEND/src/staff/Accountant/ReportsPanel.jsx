@@ -86,7 +86,9 @@ function buildReportSections(reportType, data) {
         columns: ["Reconciliation", "Amount (UGX)"],
         rows: [
           ["Posted COGS ledger (reference)", Number(data.cogsLedgerAmount || 0)],
-          ["Roll-forward less posted COGS", amountOrUnavailable(data.cogsReconciliationVariance)],
+          ["Inventory edit reclassification", Number(data.inventoryEditAdjustments || 0)],
+          ["Adjusted posted COGS", Number(data.adjustedCogsLedgerAmount || 0)],
+          ["Roll-forward less adjusted posted COGS", amountOrUnavailable(data.cogsReconciliationVariance)],
           ["Status", data.cogsReconciliationStatus || "Not available"],
           ["Cost coverage", data.inventoryCostCoverageNote || "Review inventory coverage before relying on departmental margins."],
         ],
