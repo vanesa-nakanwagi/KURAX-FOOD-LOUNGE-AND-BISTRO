@@ -32,6 +32,12 @@ import {
   normalizeAccountantPurchaseInput,
 } from '../helpers/accountantPurchases.js';
 import {
+  assertPurchaseAccountingPeriodOpen,
+  lockAndGetPurchaseDayClosure,
+  normalizePurchaseLateEntry,
+  recordPurchaseLateEntryAudit,
+} from '../helpers/purchasePosting.js';
+import {
   accountingEntryTypeSql,
   createJournalEntry,
   createExpenseJournalEntry,
@@ -873,7 +879,8 @@ router.post('/purchases', authenticateCashbookActor, async (req, res) => {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`accountant-purchase:${purchase.request_key}`]);
       const existing = await client.query(
-        `SELECT id, total_amount, amount_paid, business_date, receipt_number, supplier_id
+        `SELECT id, total_amount, amount_paid, business_date, transaction_date,
+                recorded_at, late_entry, receipt_number, supplier_id
          FROM public.purchase_receipts
          WHERE request_key = $1
          FOR UPDATE`,
@@ -897,19 +904,23 @@ router.post('/purchases', authenticateCashbookActor, async (req, res) => {
             amount_paid: Number(existing.rows[0].amount_paid),
             outstanding_balance: Math.max(0, Number(existing.rows[0].total_amount) - Number(existing.rows[0].amount_paid)),
             status: accountantPurchasePaymentStatus(existing.rows[0].total_amount, existing.rows[0].amount_paid),
+            transaction_date: String(existing.rows[0].transaction_date || existing.rows[0].business_date).slice(0, 10),
+            recorded_at: existing.rows[0].recorded_at,
+            late_entry: existing.rows[0].late_entry === true,
           },
         });
       }
 
-      const period = await client.query(
-        `SELECT status FROM public.accounting_periods
-         WHERE $1::date BETWEEN start_date AND end_date
-         ORDER BY start_date DESC LIMIT 1 FOR SHARE`,
-        [purchase.purchase_date]
-      );
-      if (!period.rows.length || period.rows[0].status !== 'Open') {
-        throw Object.assign(new Error('The purchase date must be in an open accounting period.'), { statusCode: 409 });
-      }
+      const closure = await lockAndGetPurchaseDayClosure(client, purchase.transaction_date);
+      const lateEntry = normalizePurchaseLateEntry({
+        transactionDate: purchase.transaction_date,
+        today: kampalaDate(),
+        dayClosed: closure.is_closed === true,
+        reason: purchase.late_entry_reason,
+        actor: req.cashbookActor,
+        approved: purchase.late_entry_approved,
+      });
+      await assertPurchaseAccountingPeriodOpen(client, purchase.transaction_date);
 
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `supplier-name:${purchase.supplier.toLowerCase()}`,
@@ -930,15 +941,23 @@ router.post('/purchases', authenticateCashbookActor, async (req, res) => {
       const inserted = await client.query(
         `INSERT INTO public.purchase_receipts (
            supplier_id, receipt_number, payment_method, total_amount, amount_paid,
-           business_date, notes, description, accounting_category_code, purchase_type,
+           business_date, transaction_date, late_entry, late_entry_reason,
+           late_entry_approved_by_staff_id, late_entry_approved_by, late_entry_approved_at,
+           notes, description, accounting_category_code, purchase_type,
            request_key, request_payload_hash, created_by, created_by_staff_id
-         ) VALUES ($1, $2, 'Supplier Payable', $3, 0, $4, $5, $6, $7, 'ACCOUNTING', $8, $9, $10, $11)
-         RETURNING id, total_amount, amount_paid, business_date, receipt_number`,
+         ) VALUES ($1, $2, 'Supplier Payable', $3, 0, $4, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'ACCOUNTING', $13, $14, $15, $16)
+         RETURNING id, total_amount, amount_paid, business_date, transaction_date,
+                   recorded_at, late_entry, receipt_number`,
         [
           supplierResult.rows[0].id,
           purchase.invoice_number,
           purchase.total_amount_cents / 100,
-          purchase.purchase_date,
+          purchase.transaction_date,
+          lateEntry.late_entry,
+          lateEntry.late_entry_reason,
+          lateEntry.approved_by_staff_id,
+          lateEntry.approved_by,
+          lateEntry.approved_at,
           purchase.notes,
           purchase.description,
           purchase.accounting_category_code,
@@ -982,8 +1001,21 @@ router.post('/purchases', authenticateCashbookActor, async (req, res) => {
           amount: payment.amount_cents / 100,
           external_reference: payment.external_reference,
           purchase_receipt_id: receipt.id,
-        }, req.cashbookActor, client);
+        }, req.cashbookActor, client, { approvedClosedDay: lateEntry.approval_required });
       }
+
+      await recordPurchaseLateEntryAudit(client, {
+        purchaseId: receipt.id,
+        purchaseType: 'ACCOUNTING',
+        transactionDate: purchase.transaction_date,
+        totalAmount: purchase.total_amount_cents / 100,
+        paymentMethod: purchase.payments.map((payment) => payment.payment_method).join(', ') || 'Supplier Payable',
+        metadata: lateEntry,
+        actor: req.cashbookActor,
+        closingSnapshot: closure.closing_snapshot,
+        journalReference: `INV-PUR-${receipt.id}`,
+        recordedAt: receipt.recorded_at,
+      });
 
       await enqueueCacheInvalidation({
         queryable: client,
@@ -1002,6 +1034,9 @@ router.post('/purchases', authenticateCashbookActor, async (req, res) => {
           amount_paid: amountPaid,
           outstanding_balance: purchase.outstanding_cents / 100,
           status: accountantPurchasePaymentStatus(receipt.total_amount, amountPaid),
+          transaction_date: purchase.transaction_date,
+          recorded_at: receipt.recorded_at,
+          late_entry: lateEntry.late_entry,
         },
       });
     } catch (error) {
@@ -1063,6 +1098,16 @@ router.put('/purchases/:id', authenticateCashbookActor, async (req, res) => {
       if (!current) {
         throw Object.assign(new Error('Accountant purchase record not found.'), { statusCode: 404 });
       }
+      const closure = await lockAndGetPurchaseDayClosure(client, purchase.transaction_date);
+      const lateEntry = normalizePurchaseLateEntry({
+        transactionDate: purchase.transaction_date,
+        today: kampalaDate(),
+        dayClosed: closure.is_closed === true,
+        reason: purchase.late_entry_reason,
+        actor: req.cashbookActor,
+        approved: purchase.late_entry_approved,
+      });
+      await assertPurchaseAccountingPeriodOpen(client, purchase.transaction_date);
       if (purchase.total_amount_cents < Math.round(Number(current.amount_paid || 0) * 100)) {
         throw Object.assign(new Error('The purchase total cannot be lower than the amount already paid.'), { statusCode: 409 });
       }
@@ -1109,8 +1154,11 @@ router.put('/purchases/:id', authenticateCashbookActor, async (req, res) => {
       await client.query(
         `UPDATE public.purchase_receipts
          SET supplier_id = $2, receipt_number = $3, total_amount = $4,
-             business_date = $5, notes = $6, description = $7,
-             accounting_category_code = $8
+             business_date = $5, transaction_date = $5,
+             late_entry = $6, late_entry_reason = $7,
+             late_entry_approved_by_staff_id = $8,
+             late_entry_approved_by = $9, late_entry_approved_at = $10,
+             notes = $11, description = $12, accounting_category_code = $13
          WHERE id = $1`,
         [
           purchaseId,
@@ -1118,13 +1166,18 @@ router.put('/purchases/:id', authenticateCashbookActor, async (req, res) => {
           purchase.invoice_number,
           purchase.total_amount_cents / 100,
           purchase.purchase_date,
+          lateEntry.late_entry,
+          lateEntry.late_entry_reason,
+          lateEntry.approved_by_staff_id,
+          lateEntry.approved_by,
+          lateEntry.approved_at,
           purchase.notes,
           purchase.description,
           purchase.accounting_category_code,
         ]
       );
       const replacementJournal = await createJournalEntry({
-        entryDate: reversal.effectiveDate,
+        entryDate: purchase.transaction_date,
         description: `Purchase from ${purchase.supplier}: ${purchase.description}`,
         sourceTransaction: `ACCOUNTANT-PUR-${purchaseId}`,
         postedBy: actor.name,
@@ -1319,7 +1372,11 @@ router.get('/purchases', authenticateCashbookActor, async (req, res) => {
     const params = [start, end];
     const [accountingPurchases, legacyPurchases] = await Promise.all([
       pool.query(
-        `SELECT pr.id, pr.business_date::text AS purchase_date, s.name AS supplier,
+        `SELECT pr.id, pr.business_date::text AS purchase_date,
+                COALESCE(pr.transaction_date, pr.business_date)::text AS transaction_date,
+                pr.recorded_at, pr.late_entry, pr.late_entry_reason,
+                pr.late_entry_approved_by_staff_id, pr.late_entry_approved_by,
+                pr.late_entry_approved_at, s.name AS supplier,
                 pr.description, pr.accounting_category_code, coa.name AS category_name,
                 pr.total_amount, pr.amount_paid,
                 GREATEST(pr.total_amount - pr.amount_paid, 0) AS outstanding_balance,
@@ -1361,7 +1418,12 @@ router.get('/purchases', authenticateCashbookActor, async (req, res) => {
         params
       ),
       pool.query(
-        `SELECT id, purchase_date::text AS purchase_date, supplier, NULL::text AS description,
+        `SELECT id, purchase_date::text AS purchase_date,
+                purchase_date::text AS transaction_date,
+                created_at AS recorded_at, false AS late_entry, NULL::text AS late_entry_reason,
+                NULL::integer AS late_entry_approved_by_staff_id,
+                NULL::text AS late_entry_approved_by, NULL::timestamptz AS late_entry_approved_at,
+                supplier, NULL::text AS description,
                 NULL::text AS accounting_category_code, NULL::text AS category_name,
                 total_amount, NULL::numeric AS amount_paid, NULL::numeric AS outstanding_balance,
                 'Legacy (payment status unavailable)' AS status, invoice_number, notes, created_by,
@@ -2087,7 +2149,17 @@ router.post('/accounting/journal-entries/:id/reverse', async (req, res) => {
 });
 
 router.post('/accounting/backdated-expenses', async (req, res) => {
-  const { amount, category, description, paymentAccountCode, transactionDate, businessTime, reason, postedBy } = req.body || {};
+  const {
+    amount,
+    category,
+    description,
+    paymentAccountCode,
+    transactionDate,
+    businessTime,
+    reason,
+    postedBy,
+    late_entry_approved: lateEntryApproved,
+  } = req.body || {};
   try {
     const result = await postBackdatedExpense({
       amount,
@@ -2098,6 +2170,9 @@ router.post('/accounting/backdated-expenses', async (req, res) => {
       businessTime,
       reason,
       actor: req.user?.name || postedBy || 'Accountant',
+      actorRole: req.user?.role,
+      actorStaffId: req.user?.id,
+      lateEntryApproved,
     });
     res.status(201).json({ success: true, ...result });
   } catch (err) {

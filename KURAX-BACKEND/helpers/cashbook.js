@@ -9,6 +9,7 @@ import {
   reverseJournalEntry,
 } from './accounting.js';
 import { enqueueCacheInvalidation } from './cacheOutbox.js';
+import { lockAndGetPurchaseDayClosure } from './purchasePosting.js';
 
 export const CASHBOOK_CATEGORIES = {
   Receipt: ['Customer Payment', 'Deposit Received', 'Other Income', 'Other Receipt'],
@@ -712,7 +713,12 @@ export async function getCashbookData({ startDate, endDate, accountCode = '', se
   };
 }
 
-export async function createCashbookTransaction(input, actor, queryable = null, { cashbookOnly = false } = {}) {
+export async function createCashbookTransaction(
+  input,
+  actor,
+  queryable = null,
+  { cashbookOnly = false, approvedClosedDay = false } = {}
+) {
   const transaction = normalizeCashbookTransaction(input);
   if (transaction.transaction_date > todayInKampala()) {
     throw Object.assign(new Error('A transaction cannot be dated in the future.'), { statusCode: 400 });
@@ -751,6 +757,14 @@ export async function createCashbookTransaction(input, actor, queryable = null, 
       }
       if (ownsTransaction) await client.query('COMMIT');
       return { transaction: current, duplicate: true };
+    }
+
+    const closure = await lockAndGetPurchaseDayClosure(client, transaction.transaction_date);
+    if (closure.is_closed === true && !approvedClosedDay) {
+      throw Object.assign(
+        new Error('Cashbook transactions cannot be posted into a closed accounting day without an approved late-entry purchase adjustment.'),
+        { statusCode: 409 }
+      );
     }
 
     const period = await client.query(
@@ -837,6 +851,10 @@ export async function updateCashbookTransaction(transactionId, input, actor, { c
     }
     if (Number(current.created_by_staff_id) !== Number(actor.id) && !['MANAGER', 'DIRECTOR'].includes(actor.role)) {
       throw Object.assign(new Error('Only the creator or an accounting manager can edit this transaction.'), { statusCode: 403 });
+    }
+    const closure = await lockAndGetPurchaseDayClosure(client, transaction.transaction_date);
+    if (closure.is_closed === true) {
+      throw Object.assign(new Error('Cashbook transactions cannot be moved into a closed accounting day.'), { statusCode: 409 });
     }
     const period = await client.query(
       `SELECT period_name, status FROM public.accounting_periods

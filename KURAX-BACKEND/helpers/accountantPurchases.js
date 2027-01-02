@@ -39,7 +39,7 @@ function amountInCents(value, label) {
 }
 
 export function normalizeAccountantPurchaseInput(input = {}) {
-  const purchaseDate = String(input.purchase_date || '').trim();
+  const purchaseDate = String(input.transaction_date || input.purchase_date || '').trim();
   const parsedDate = new Date(`${purchaseDate}T00:00:00.000Z`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate)
     || !Number.isFinite(parsedDate.getTime())
@@ -83,6 +83,7 @@ export function normalizeAccountantPurchaseInput(input = {}) {
   const purchase = {
     request_key: requestKey,
     purchase_date: purchaseDate,
+    transaction_date: purchaseDate,
     supplier: requiredText(input.supplier, 'Supplier', 200),
     description: requiredText(input.description, 'Purchase description', 500),
     accounting_category_code: requiredText(input.accounting_category_code, 'Purchase category', 20),
@@ -92,6 +93,8 @@ export function normalizeAccountantPurchaseInput(input = {}) {
     payments,
     amount_paid_cents: paidCents,
     outstanding_cents: totalCents - paidCents,
+    late_entry_reason: optionalText(input.late_entry_reason, 'Late-entry reason', 1000),
+    late_entry_approved: input.late_entry_approved === true,
   };
   purchase.request_payload_hash = createHash('sha256')
     .update(JSON.stringify(purchase))

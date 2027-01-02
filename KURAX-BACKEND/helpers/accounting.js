@@ -5,6 +5,11 @@ import { getOrderItemPayableAmount } from './complimentaryItems.js';
 import { assertOpeningInventoryJournalCanReverse } from './openingInventory.js';
 import { DEPARTMENTS, departmentOrderSalesSummary } from '../routes/departmentRoutes.js';
 import {
+  assertPurchaseAccountingPeriodOpen,
+  lockAndGetPurchaseDayClosure,
+  normalizePurchaseLateEntry,
+} from './purchasePosting.js';
+import {
   orderItemGrossAmountSql,
   orderItemMenuDiscountAmountSql,
   orderItemNetSalesAmountSql,
@@ -229,6 +234,64 @@ export async function ensureAccountingDataModel() {
       details JSONB DEFAULT '{}',
       created_at TIMESTAMPTZ DEFAULT NOW()
     );`,
+    `ALTER TABLE public.purchase_receipts
+       ADD COLUMN IF NOT EXISTS transaction_date DATE,
+       ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ,
+       ADD COLUMN IF NOT EXISTS late_entry BOOLEAN NOT NULL DEFAULT false,
+       ADD COLUMN IF NOT EXISTS late_entry_reason TEXT,
+       ADD COLUMN IF NOT EXISTS late_entry_approved_by_staff_id INTEGER REFERENCES public.staff(id) ON DELETE SET NULL,
+       ADD COLUMN IF NOT EXISTS late_entry_approved_by TEXT,
+       ADD COLUMN IF NOT EXISTS late_entry_approved_at TIMESTAMPTZ;`,
+    `UPDATE public.purchase_receipts
+       SET transaction_date = COALESCE(transaction_date, business_date),
+           recorded_at = COALESCE(recorded_at, created_at, NOW()),
+           late_entry = late_entry OR (
+             COALESCE(transaction_date, business_date)
+               < (COALESCE(recorded_at, created_at, NOW()) AT TIME ZONE 'Africa/Kampala')::date
+           )
+       WHERE transaction_date IS NULL OR recorded_at IS NULL
+          OR late_entry = false;`,
+    `ALTER TABLE public.purchase_receipts
+       ALTER COLUMN transaction_date SET NOT NULL,
+       ALTER COLUMN recorded_at SET DEFAULT NOW(),
+       ALTER COLUMN recorded_at SET NOT NULL;`,
+    `CREATE TABLE IF NOT EXISTS public.purchase_late_entry_audit (
+       id BIGSERIAL PRIMARY KEY,
+       purchase_receipt_id INTEGER NOT NULL UNIQUE
+         REFERENCES public.purchase_receipts(id) ON DELETE RESTRICT,
+       purchase_type TEXT NOT NULL,
+       transaction_date DATE NOT NULL,
+       recorded_by_staff_id INTEGER,
+       recorded_by TEXT NOT NULL,
+       reason TEXT,
+       approval_required BOOLEAN NOT NULL DEFAULT false,
+       approved_by_staff_id INTEGER,
+       approved_by TEXT,
+       approved_at TIMESTAMPTZ,
+       closing_snapshot_id INTEGER,
+       closing_snapshot JSONB,
+       journal_reference TEXT NOT NULL,
+       details JSONB NOT NULL DEFAULT '{}',
+       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+     );`,
+    `CREATE OR REPLACE FUNCTION public.prevent_purchase_late_entry_audit_mutation()
+     RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN
+       RAISE EXCEPTION 'Purchase late-entry audit records are immutable.';
+     END;
+     $$;`,
+    `DO $$
+     BEGIN
+       IF NOT EXISTS (
+         SELECT 1 FROM pg_trigger
+         WHERE tgname = 'purchase_late_entry_audit_immutable'
+           AND tgrelid = 'public.purchase_late_entry_audit'::regclass
+       ) THEN
+         CREATE TRIGGER purchase_late_entry_audit_immutable
+         BEFORE UPDATE OR DELETE ON public.purchase_late_entry_audit
+         FOR EACH ROW EXECUTE FUNCTION public.prevent_purchase_late_entry_audit_mutation();
+       END IF;
+     END $$;`,
     `CREATE TABLE IF NOT EXISTS public.cashbook_transactions (
       id SERIAL PRIMARY KEY,
       request_id TEXT NOT NULL UNIQUE,
@@ -824,6 +887,9 @@ export async function postBackdatedExpense({
   businessTime = null,
   reason,
   actor = 'Accountant',
+  actorRole = 'ACCOUNTANT',
+  actorStaffId = null,
+  lateEntryApproved = false,
 }) {
   const numericAmount = Math.round(Number(amount) * 100) / 100;
   const normalizedReason = String(reason || '').trim();
@@ -865,18 +931,16 @@ export async function postBackdatedExpense({
   try {
     await client.query('BEGIN');
 
-    const periodResult = await client.query(
-      `SELECT period_name, status FROM public.accounting_periods
-       WHERE $1::date BETWEEN start_date AND end_date
-       ORDER BY start_date DESC LIMIT 1 FOR SHARE`,
-      [date]
-    );
-    if (!periodResult.rows.length) {
-      throw Object.assign(new Error('No accounting period is configured for this transaction date. Create or open the appropriate period before posting.'), { statusCode: 409 });
-    }
-    if (periodResult.rows[0].status !== 'Open') {
-      throw Object.assign(new Error(`${periodResult.rows[0].period_name} is a closed accounting period. Authorization or controlled reopening is required to post this transaction.`), { statusCode: 409 });
-    }
+    const closure = await lockAndGetPurchaseDayClosure(client, date);
+    const lateEntry = normalizePurchaseLateEntry({
+      transactionDate: date,
+      today,
+      dayClosed: closure.is_closed === true,
+      reason: normalizedReason,
+      actor: { id: actorStaffId, name: normalizedActor, role: actorRole },
+      approved: lateEntryApproved,
+    });
+    await assertPurchaseAccountingPeriodOpen(client, date);
 
     const accountResult = await client.query(
       `SELECT code, name FROM public.chart_of_accounts
@@ -928,6 +992,10 @@ export async function postBackdatedExpense({
       payment_account: paymentCode,
       description: normalizedDescription,
       reason: normalizedReason,
+      late_entry: lateEntry.late_entry,
+      approved_by: lateEntry.approved_by,
+      closing_snapshot_id: closure.closing_snapshot?.id || null,
+      closing_snapshot: closure.closing_snapshot,
       status: 'Posted',
     });
     await client.query(

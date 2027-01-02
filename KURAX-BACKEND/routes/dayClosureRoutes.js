@@ -129,6 +129,10 @@ router.post('/close-day', requireAccountant, async (req, res) => {
   try {
     await client.query('BEGIN');
     await client.query(
+      'SELECT pg_advisory_xact_lock(hashtext($1))',
+      [`purchase-day-close:${closingDate}`]
+    );
+    await client.query(
       'LOCK TABLE public.orders, public.tables, public.kitchen_tickets, public.barman_tickets, public.barista_tickets, public.cashier_queue, public.shisha_orders, public.shisha_payment_requests, public.daily_summary IN SHARE ROW EXCLUSIVE MODE'
     );
 
@@ -141,10 +145,16 @@ router.post('/close-day', requireAccountant, async (req, res) => {
     }
 
     const alreadyClosedResult = await client.query(
-      'SELECT day_closed FROM public.daily_summary WHERE summary_date = $1 FOR UPDATE',
+      `SELECT (
+         EXISTS (SELECT 1 FROM public.day_closings WHERE closing_date = $1::date)
+         OR EXISTS (
+           SELECT 1 FROM public.daily_summary
+           WHERE summary_date = $1::date AND COALESCE(day_closed, false) = true
+         )
+       ) AS day_closed`,
       [closingDate]
     );
-    if (alreadyClosedResult.rows[0]?.day_closed) {
+    if (alreadyClosedResult.rows[0]?.day_closed === true) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: `Business date ${closingDate} is already closed.` });
     }
@@ -372,23 +382,6 @@ router.post('/close-day', requireAccountant, async (req, res) => {
         COALESCE((SELECT order_count FROM daily_summary WHERE summary_date = $1), 0),
         $4, $5, $6, $7, $8, $9, NOW()
       )
-      ON CONFLICT (closing_date) DO UPDATE SET
-        recorded_by = EXCLUDED.recorded_by,
-        gross = EXCLUDED.gross,
-        cash = EXCLUDED.cash,
-        cash_on_counter = EXCLUDED.cash_on_counter,
-        mtn = EXCLUDED.mtn,
-        airtel = EXCLUDED.airtel,
-        card = EXCLUDED.card,
-        credit = EXCLUDED.credit,
-        order_count = EXCLUDED.order_count,
-        final_cash = EXCLUDED.final_cash,
-        final_card = EXCLUDED.final_card,
-        final_mtn = EXCLUDED.final_mtn,
-        final_airtel = EXCLUDED.final_airtel,
-        final_gross = EXCLUDED.final_gross,
-        notes = EXCLUDED.notes,
-        closed_at = NOW()
       RETURNING *
     `, [closingDate, actor, cashOnCounterToday, final_cash ?? 0, final_card ?? 0, final_mtn ?? 0, final_airtel ?? 0, final_gross ?? 0, notes || '']);
 

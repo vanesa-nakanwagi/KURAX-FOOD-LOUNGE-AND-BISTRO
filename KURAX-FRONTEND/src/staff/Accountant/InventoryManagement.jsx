@@ -20,6 +20,9 @@ const defaultForm = {
   station: 'KITCHEN',
   category: 'General',
   minimum_stock_level: '0',
+  transaction_date: '',
+  late_entry_reason: '',
+  late_entry_approved: false,
 };
 
 const INVENTORY_SECTIONS = [
@@ -265,6 +268,10 @@ export default function InventoryManagement() {
       const payload = {
         supplier_name: form.supplier_name || 'KURAX PRIMARY SUPPLIER',
         payment_method: form.payment_method,
+        transaction_date: form.transaction_date || undefined,
+        request_id: `purchase-${crypto.randomUUID()}`,
+        late_entry_reason: form.late_entry_reason || undefined,
+        late_entry_approved: form.late_entry_approved,
         items: [{
           item_name: form.item_name,
           quantity: Number(form.quantity || 0),
@@ -800,6 +807,13 @@ export default function InventoryManagement() {
 
             <form onSubmit={handleSubmit} className="space-y-3">
               <Input label="Item name" value={form.item_name} onChange={(value) => setForm((current) => ({ ...current, item_name: value }))} required />
+              <Input
+                label="Transaction date"
+                type="date"
+                value={form.transaction_date}
+                max={new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala' }).format(new Date())}
+                onChange={(value) => setForm((current) => ({ ...current, transaction_date: value }))}
+              />
               <div className="grid grid-cols-2 gap-3">
                 <Input label="Quantity" type="number" min="0.001" value={form.quantity} onChange={(value) => setForm((current) => ({ ...current, quantity: value }))} required />
                 <Select label="Stock unit" value={form.unit} onChange={(value) => setForm((current) => {
@@ -818,6 +832,19 @@ export default function InventoryManagement() {
                 onChange={(value) => setForm((current) => ({ ...current, payment_method: value }))}
                 options={['Cash', 'Card', 'Bank', 'MTN Mobile Money', 'Airtel Money', 'Supplier Credit'].map((value) => ({ value, label: value }))}
               />
+              <Input
+                label="Late-entry reason (required for a closed day)"
+                value={form.late_entry_reason}
+                onChange={(value) => setForm((current) => ({ ...current, late_entry_reason: value }))}
+              />
+              <label className="flex items-center gap-2 text-xs font-bold text-zinc-700">
+                <input
+                  type="checkbox"
+                  checked={form.late_entry_approved}
+                  onChange={(event) => setForm((current) => ({ ...current, late_entry_approved: event.target.checked }))}
+                />
+                Manager/director closed-day approval granted
+              </label>
               <div className="grid grid-cols-2 gap-3">
                 <Select label="Location" value={form.location_name} onChange={(value) => setForm((current) => ({ ...current, location_name: value }))} options={['MAIN STORE', 'KITCHEN', 'BAR', 'BARISTA']} />
                 <Select label="Station" value={form.station} onChange={(value) => setForm((current) => {

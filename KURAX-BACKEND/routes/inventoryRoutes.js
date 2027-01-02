@@ -1,5 +1,5 @@
 import express from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import pool from '../db.js';
 import {
   buildOpeningInventoryCorrectionJournalLines,
@@ -33,6 +33,13 @@ import {
 } from '../helpers/inventoryUnits.js';
 import { authorizationContext, buildCacheKey, cacheSuccessfulResponse, getOrLoad, invalidateCacheGroups } from '../utils/cache.js';
 import { enqueueCacheInvalidation } from '../helpers/cacheOutbox.js';
+import {
+  assertPurchaseAccountingPeriodOpen,
+  lockAndGetPurchaseDayClosure,
+  normalizePurchaseLateEntry,
+  normalizePurchaseTransactionDate,
+  recordPurchaseLateEntryAudit,
+} from '../helpers/purchasePosting.js';
 
 const router = express.Router();
 
@@ -98,6 +105,46 @@ async function authenticateAccountant(req, res, next) {
   }
   if (session.scope !== 'restaurant' || !session.id) {
     return res.status(401).json({ error: 'A valid staff session is required.' });
+  }
+
+  async function authenticatePurchaseActor(req, res, next) {
+    const token = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7).trim()
+      : '';
+    if (!token) return res.status(401).json({ error: 'Sign in to record an inventory purchase.' });
+
+    let session;
+    try {
+      session = readSessionToken(token);
+    } catch {
+      return res.status(401).json({ error: 'Session expired. Sign in again.' });
+    }
+    if (session.scope !== 'restaurant' || !session.id) {
+      return res.status(401).json({ error: 'A valid staff session is required.' });
+    }
+
+    try {
+      const result = await pool.query(
+        'SELECT id, name, role, is_active FROM public.staff WHERE id = $1',
+        [session.id]
+      );
+      const actor = result.rows[0];
+      if (!actor || actor.is_active === false || actor.role !== session.role) {
+        return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
+      }
+      if (!['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(actor.role)) {
+        return res.status(403).json({ error: 'Only accounting staff can record inventory purchases.' });
+      }
+      req.inventoryActor = {
+        id: Number(actor.id),
+        name: String(actor.name || actor.role),
+        role: actor.role,
+      };
+      return next();
+    } catch (error) {
+      console.error('Inventory purchase authentication error:', error.message);
+      return res.status(500).json({ error: 'Could not verify accounting access.' });
+    }
   }
 
   try {
@@ -315,7 +362,7 @@ async function postOpeningInventoryValueCorrection(client, {
   amount,
   reference,
   description,
-  actor,
+  actor.name,
   businessDate,
   itemId,
   openingContext,
@@ -1562,19 +1609,42 @@ router.delete('/items/:id', authenticateAccountant, async (req, res) => {
   }
 });
 
-router.post('/purchases', async (req, res) => {
+router.post('/purchases', authenticatePurchaseActor, async (req, res) => {
   const payload = req.body || {};
   const items = Array.isArray(payload.items) ? payload.items : [payload];
   const paymentMethod = payload.payment_method || 'Cash';
   const supplierName = payload.supplier_name || payload.supplier || 'KURAX PRIMARY SUPPLIER';
-  const businessDate = payload.business_date || currentBusinessDate();
-  const actor = req.user?.name || payload.posted_by || 'Accountant';
+  const actor = req.inventoryActor;
   const normalizedPaymentMethod = String(paymentMethod).toLowerCase();
+  let transactionDate;
+  try {
+    transactionDate = normalizePurchaseTransactionDate(payload.transaction_date || payload.business_date || currentBusinessDate());
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ error: error.message });
+  }
+  const requestKey = String(payload.request_id || payload.request_key || randomUUID()).trim();
+  if (!/^[\w-]{8,100}$/.test(requestKey)) {
+    return res.status(400).json({ error: 'A valid purchase request ID is required.' });
+  }
+  const payloadHash = createHash('sha256')
+    .update(JSON.stringify({
+      transaction_date: transactionDate,
+      supplier_name: supplierName,
+      payment_method: paymentMethod,
+      notes: payload.notes || '',
+      items,
+      late_entry_reason: payload.late_entry_reason || '',
+      late_entry_approved: payload.late_entry_approved === true,
+    }))
+    .digest('hex');
 
   if ((normalizedPaymentMethod.includes('momo') || normalizedPaymentMethod.includes('mobile'))
     && !normalizedPaymentMethod.includes('mtn')
     && !normalizedPaymentMethod.includes('airtel')) {
     return res.status(400).json({ error: 'Choose MTN or Airtel for a mobile-money payment.' });
+  }
+  if (transactionDate > currentBusinessDate()) {
+    return res.status(400).json({ error: 'A purchase cannot be dated in the future.' });
   }
 
   if (!items.length || items.some((item) => !item || typeof item !== 'object')) {
@@ -1585,12 +1655,70 @@ router.post('/purchases', async (req, res) => {
 
   try {
     await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`inventory-purchase-request:${requestKey}`]);
+    const existing = await client.query(
+      `SELECT id, total_amount, business_date, transaction_date, recorded_at, late_entry,
+              request_payload_hash
+       FROM public.purchase_receipts
+       WHERE request_key = $1
+       FOR UPDATE`,
+      [requestKey]
+    );
+    if (existing.rows.length) {
+      const saved = existing.rows[0];
+      if (saved.request_payload_hash !== payloadHash) {
+        throw Object.assign(new Error('This purchase request ID was already used for different purchase details.'), { statusCode: 409 });
+      }
+      await client.query('COMMIT');
+      return res.status(200).json({
+        duplicate: true,
+        purchase: {
+          id: saved.id,
+          transaction_date: String(saved.transaction_date || saved.business_date).slice(0, 10),
+          recorded_at: saved.recorded_at,
+          late_entry: saved.late_entry === true,
+        },
+        total_amount: Number(saved.total_amount),
+      });
+    }
+
+    const closure = await lockAndGetPurchaseDayClosure(client, transactionDate);
+    const lateEntry = normalizePurchaseLateEntry({
+      transactionDate,
+      today: currentBusinessDate(),
+      dayClosed: closure.is_closed === true,
+      reason: payload.late_entry_reason,
+      actor,
+      approved: payload.late_entry_approved === true,
+    });
+    await assertPurchaseAccountingPeriodOpen(client, transactionDate);
+
     const supplierId = await resolveSupplierId(null, supplierName);
     const purchase = await client.query(
-      `INSERT INTO public.purchase_receipts (supplier_id, receipt_number, payment_method, total_amount, business_date, notes, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO public.purchase_receipts (
+         supplier_id, receipt_number, payment_method, total_amount, business_date, transaction_date,
+         late_entry, late_entry_reason, late_entry_approved_by_staff_id,
+         late_entry_approved_by, late_entry_approved_at, notes, created_by,
+         created_by_staff_id, request_key, request_payload_hash
+       ) VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        RETURNING *`,
-      [supplierId, payload.receipt_number || `PUR-${Date.now()}`, paymentMethod, 0, businessDate, payload.notes || '', actor]
+      [
+        supplierId,
+        payload.receipt_number || `PUR-${Date.now()}`,
+        paymentMethod,
+        0,
+        transactionDate,
+        lateEntry.late_entry,
+        lateEntry.late_entry_reason,
+        lateEntry.approved_by_staff_id,
+        lateEntry.approved_by,
+        lateEntry.approved_at,
+        payload.notes || '',
+        actor.name,
+        actor.id,
+        requestKey,
+        payloadHash,
+      ]
     );
 
     let totalAmount = '0';
@@ -1645,7 +1773,7 @@ router.post('/purchases', async (req, res) => {
             supplierId,
             await resolveLocationId(row.location_id || null, row.location_name || 'MAIN STORE'),
             station,
-            actor,
+            actor.name,
           ]
         );
         item = createdItem.rows[0];
@@ -1748,7 +1876,7 @@ router.post('/purchases', async (req, res) => {
              location_id = COALESCE(location_id, $6),
              updated_by = $7
          WHERE id = $8`,
-        [normalizedQuantity, normalizedUnitCost, purchaseUnit, conversionFactor, supplierId, locationId, actor, item.id]
+        [normalizedQuantity, normalizedUnitCost, purchaseUnit, conversionFactor, supplierId, locationId, actor.name, item.id]
       );
 
       const transactionResult = await client.query(
@@ -1768,8 +1896,8 @@ router.post('/purchases', async (req, res) => {
           locationId,
           station,
           supplierId,
-          businessDate,
-          actor,
+          transactionDate,
+          actor.name,
           `Purchase receipt ${quantity} ${purchaseUnit}; conversion ${conversionFactor} ${stockUnit} per ${purchaseUnit}`,
         ]
       );
@@ -1802,15 +1930,29 @@ router.post('/purchases', async (req, res) => {
     );
 
     await createJournalEntry({
-      entryDate: businessDate,
+      entryDate: transactionDate,
       description: `Inventory purchase from ${supplierName}`,
       sourceTransaction: `PUR-${purchase.rows[0].id}`,
-      postedBy: actor,
+      postedBy: actor.name,
+      postedByStaffId: actor.id,
       reference: `INV-PUR-${purchase.rows[0].id}`,
       lines: [
         { accountCode: '1201', accountName: 'Inventory', debit: totalAmount },
         { accountCode: getPaymentAccount(paymentMethod), accountName: 'Cash / Bank / AP', credit: totalAmount },
       ],
+      queryable: client,
+    });
+    await recordPurchaseLateEntryAudit(client, {
+      purchaseId: purchase.rows[0].id,
+      purchaseType: 'INVENTORY',
+      transactionDate,
+      totalAmount: Number(totalAmount),
+      paymentMethod,
+      metadata: lateEntry,
+      actor,
+      closingSnapshot: closure.closing_snapshot,
+      journalReference: `INV-PUR-${purchase.rows[0].id}`,
+      recordedAt: purchase.rows[0].recorded_at,
     });
     await enqueueInventoryInvalidation(client, 'purchase', purchase.rows[0].id);
     await client.query('COMMIT');
