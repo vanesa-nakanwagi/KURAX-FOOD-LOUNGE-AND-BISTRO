@@ -249,6 +249,95 @@ function includeApprovedVoidsInGrossSales(salesRows, voidRows) {
   return [...rowsByName.values()];
 }
 
+function isRecognizedProfitabilityItem(item) {
+  if (!item || item.voidProcessed === true || String(item.status || '').toUpperCase() === 'VOIDED') {
+    return false;
+  }
+  const paidAmount = normalizeMoney(
+    item.paidAmount ?? item.partial_amount_paid ?? item.amount_paid
+  );
+  return item.payment_confirmed === true
+    || item._rowPaid === true
+    || paidAmount > 0
+    || item.creditApproved === true
+    || item._approvedCreditSale === true
+    || (Array.isArray(item.unitStates) && item.unitStates.some((state) => (
+      state && (state.paid === true || state.creditApproved === true
+        || normalizeMoney(state.paidAmount) > 0)
+    )));
+}
+
+function getProfitabilityItemGrossAmount(item) {
+  const quantity = Number(item.quantity);
+  const itemQuantity = Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
+  const originalLineAmount = Number(item.originalLineAmount);
+  if (Number.isFinite(originalLineAmount) && originalLineAmount > 0) return originalLineAmount;
+  const originalUnitPrice = Number(item.originalUnitPrice ?? item.original_unit_price);
+  if (Number.isFinite(originalUnitPrice) && originalUnitPrice > 0) {
+    return originalUnitPrice * itemQuantity;
+  }
+  const servingPrice = Number(item.drink_serving?.unit_selling_price);
+  if (Number.isFinite(servingPrice) && servingPrice > 0) return servingPrice * itemQuantity;
+  return Math.max(0, normalizeMoney(item.price ?? item.unit_price) * itemQuantity);
+}
+
+function applySpecialBillDiscountAudit(salesRows, auditRows) {
+  const rowsByName = new Map(salesRows.map((row) => [normalizeMenuName(row.menu_name), row]));
+  for (const audit of auditRows) {
+    let items = audit.items;
+    if (typeof items === 'string') items = JSON.parse(items || '[]');
+    if (!Array.isArray(items)) continue;
+    const recognizedItems = items
+      .filter(isRecognizedProfitabilityItem)
+      .map((item) => ({
+        row: rowsByName.get(normalizeMenuName(item.name)),
+        specialDiscount: Math.max(0, normalizeMoney(item.specialBillDiscountAmount)),
+        grossAmount: getProfitabilityItemGrossAmount(item),
+      }));
+    if (!recognizedItems.length) continue;
+
+    const missingDiscount = Math.max(
+      0,
+      normalizeMoney(audit.discount_amount)
+        - recognizedItems.reduce((sum, item) => sum + item.specialDiscount, 0)
+    );
+    const observedGross = recognizedItems.reduce((sum, item) => sum + item.grossAmount, 0);
+    const missingGross = Math.max(0, normalizeMoney(audit.original_bill_amount) - observedGross);
+    const discountWeightTotal = recognizedItems.reduce(
+      (sum, item) => sum + (item.specialDiscount || item.grossAmount || 1),
+      0
+    );
+    const grossWeightTotal = recognizedItems.reduce(
+      (sum, item) => sum + (item.grossAmount || 1),
+      0
+    );
+    let allocatedDiscount = 0;
+    let allocatedGross = 0;
+
+    recognizedItems.forEach((item, index) => {
+      const discountAllocation = index === recognizedItems.length - 1
+        ? Math.round((missingDiscount - allocatedDiscount) * 100) / 100
+        : Math.round((
+          missingDiscount * (item.specialDiscount || item.grossAmount || 1) / discountWeightTotal
+        ) * 100) / 100;
+      const grossAllocation = index === recognizedItems.length - 1
+        ? Math.round((missingGross - allocatedGross) * 100) / 100
+        : Math.round((missingGross * (item.grossAmount || 1) / grossWeightTotal) * 100) / 100;
+      allocatedDiscount += discountAllocation;
+      allocatedGross += grossAllocation;
+      if (!item.row) return;
+      item.row.special_discounts = normalizeMoney(item.row.special_discounts) + discountAllocation;
+      item.row.discounts = normalizeMoney(item.row.discounts) + discountAllocation;
+      item.row.gross_sales = normalizeMoney(item.row.gross_sales) + grossAllocation;
+      item.row.net_sales = Math.max(
+        0,
+        normalizeMoney(item.row.net_sales) + grossAllocation - discountAllocation
+      );
+    });
+  }
+  return salesRows;
+}
+
 async function getCogsRows(startDate, endDate, menuName, category, salesRows = []) {
   const [recipeResult, recipeCostResult, directResult] = await Promise.all([
     pool.query(
@@ -972,11 +1061,30 @@ router.get('/menu-profitability', async (req, res) => {
       return res.status(400).json({ error: 'The start date must be before or equal to the end date.' });
     }
 
-    const [activeSalesRows, voidRows] = await Promise.all([
+    const [activeSalesRows, voidRows, specialDiscountAuditRows] = await Promise.all([
       getSalesRows(startDate, endDate, selectedCategory, menuName, search),
       getApprovedVoidSalesRows(startDate, endDate, selectedCategory, menuName, search),
+      pool.query(
+        `SELECT audit.order_id,
+                SUM(audit.discount_amount) AS discount_amount,
+                MAX(audit.original_bill_amount) AS original_bill_amount,
+                o.items
+         FROM public.special_bill_discount_audit audit
+         JOIN public.cashier_queue cq
+           ON cq.id = audit.queue_id AND LOWER(COALESCE(cq.status, '')) = 'confirmed'
+         JOIN public.orders o ON o.id = audit.order_id
+         WHERE COALESCE(
+           cq.business_date,
+           (COALESCE(cq.confirmed_at, cq.created_at, audit.applied_at) AT TIME ZONE 'Africa/Kampala')::date
+         ) BETWEEN $1::date AND $2::date
+         GROUP BY audit.order_id, o.items`,
+        [startDate, endDate]
+      ),
     ]);
-    const salesRows = includeApprovedVoidsInGrossSales(activeSalesRows, voidRows);
+    const salesRows = includeApprovedVoidsInGrossSales(
+      applySpecialBillDiscountAudit(activeSalesRows, specialDiscountAuditRows.rows),
+      voidRows
+    );
     const cogsRows = await getCogsRows(startDate, endDate, menuName, selectedCategory, salesRows);
     const rows = mergeMenuRows(salesRows, cogsRows)
       .filter((row) => {

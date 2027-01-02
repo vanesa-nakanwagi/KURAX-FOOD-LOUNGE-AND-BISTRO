@@ -148,6 +148,78 @@ test('menu profitability gross sales include approved voids separately from disc
   }
 });
 
+test('menu profitability restores audited gross and reports a special discount only once', async () => {
+  const queries = [];
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    queries.push(sql);
+    if (sql.includes('SELECT id, name, role, is_active FROM public.staff')) {
+      return { rows: [accountant] };
+    }
+    if (sql.includes('AS quantity_sold') && sql.includes('FROM public.orders o')) {
+      return {
+        rows: [{
+          menu_name: 'Chicken Burger',
+          category: 'Fast Foods',
+          quantity_sold: '1',
+          gross_sales: '30000',
+          net_sales: '20000',
+          discounts: '10000',
+          menu_discounts: '0',
+          special_discounts: '10000',
+          is_recipe_based: false,
+        }],
+      };
+    }
+    if (sql.includes('FROM public.special_bill_discount_audit audit')) {
+      return {
+        rows: [{
+          order_id: 501,
+          discount_amount: '10000',
+          original_bill_amount: '40000',
+          items: [{
+            name: 'Chicken Burger',
+            category: 'Fast Foods',
+            station: 'kitchen',
+            price: 15000,
+            quantity: 2,
+            payment_confirmed: true,
+            specialBillDiscountAmount: 10000,
+          }],
+        }],
+      };
+    }
+    return { rows: [] };
+  };
+
+  try {
+    const app = express();
+    app.use('/api/reports', reportRoutes);
+    const token = createSessionToken({ ...accountant, scope: 'restaurant' });
+
+    await withServer(app, async (url) => {
+      const response = await fetch(`${url}/api/reports/menu-profitability?startDate=2026-12-01&endDate=2026-12-31`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.equal(result.summary.totalGrossSales, 40000);
+      assert.equal(result.summary.totalSpecialDiscounts, 10000);
+      assert.equal(result.summary.totalDiscounts, 10000);
+      assert.equal(result.summary.totalNetSales, 30000);
+      assert.equal(result.rows[0].gross_sales, 40000);
+      assert.equal(result.rows[0].net_sales, 30000);
+    });
+  } finally {
+    pool.query = originalQuery;
+  }
+
+  const auditQuery = queries.find((sql) => sql.includes('FROM public.special_bill_discount_audit audit'));
+  assert.ok(auditQuery);
+  assert.match(auditQuery, /LOWER\(COALESCE\(cq\.status, ''\)\) = 'confirmed'/);
+});
+
 test('menu profitability defaults its end date to the active business date', async () => {
   const originalQuery = pool.query;
   pool.query = async (sql) => {
