@@ -362,7 +362,7 @@ async function postOpeningInventoryValueCorrection(client, {
   amount,
   reference,
   description,
-  actor.name,
+  actor,
   businessDate,
   itemId,
   openingContext,
