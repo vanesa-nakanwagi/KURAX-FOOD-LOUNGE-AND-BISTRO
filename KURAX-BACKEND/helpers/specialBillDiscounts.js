@@ -1,4 +1,5 @@
 import {
+  getOrderItemOriginalAmount,
   getOrderItemPaidAmount,
   getOrderItemPayableAmount,
   roundMoney,
@@ -109,10 +110,22 @@ export function applySpecialBillDiscount(items = [], amount, details = {}) {
     const payableAmount = roundMoney(Math.max(getOrderItemPaidAmount(item), currentPayable - allocation));
     const quantity = Number(item.quantity || 1);
     const price = roundMoney(payableAmount / quantity);
+    const storedOriginalLineAmount = Number(item.originalLineAmount);
+    const originalUnitPrice = Number(item.originalUnitPrice ?? item.original_unit_price);
+    const originalLineAmount = item.originalLineAmount !== undefined
+      && item.originalLineAmount !== null
+      && item.originalLineAmount !== ''
+      && Number.isFinite(storedOriginalLineAmount)
+      && storedOriginalLineAmount >= 0
+      ? roundMoney(storedOriginalLineAmount)
+      : Number.isFinite(originalUnitPrice) && originalUnitPrice >= 0
+        ? roundMoney(originalUnitPrice * quantity)
+        : getOrderItemOriginalAmount(item);
     return {
       ...item,
       price,
       unit_price: price,
+      originalLineAmount,
       line_total: payableAmount,
       lineTotal: payableAmount,
       payableAmount,

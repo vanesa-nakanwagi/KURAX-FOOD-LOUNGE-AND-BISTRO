@@ -2486,15 +2486,21 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
         if (typeof items === 'string') items = JSON.parse(items);
         if (!Array.isArray(items)) continue;
 
-        // Any item that is not voided, not credit, and not yet paid = still outstanding
+        // A discount-settled line is complete even if it has no cash payment marker.
         const activeUnpaid = items.filter(item => {
           if (item.creditRequested === true || (item.payment_method || '').toUpperCase().includes('CREDIT')) return false;
           if (Array.isArray(item.unitStates)) {
-            return item.unitStates.some(state =>
-              state?.voidProcessed !== true && state?.paid !== true && state?.creditRequested !== true
-            );
+            return item.unitStates.some((state, unitIndex) => {
+              if (state?.voidProcessed === true || state?.paid === true || state?.creditRequested === true) return false;
+              const due = getOrderItemUnitPayableAmount(item, unitIndex) - Number(state?.paidAmount || 0);
+              return due > 0.005;
+            });
           }
-          return item.status !== 'VOIDED' && item.voidProcessed !== true && item._rowPaid !== true;
+          return item.status !== 'VOIDED'
+            && item.voidProcessed !== true
+            && item._rowPaid !== true
+            && item.payment_confirmed !== true
+            && getOrderItemOutstandingAmount(item) > 0.005;
         });
 
         if (activeUnpaid.length === 0) {

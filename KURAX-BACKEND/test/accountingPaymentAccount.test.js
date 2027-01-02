@@ -281,6 +281,61 @@ test('income statement reconciles departmental sales and posted inventory roll-f
   assert.doesNotMatch(report.inventoryCostCoverageNote, /shisha/i);
 });
 
+test('income statement restores legacy special-discount gross sales without double counting preserved snapshots', async (t) => {
+  let summaryIndex = 0;
+  let summaryRows = [
+    { total_sales: '50000', payable_amount: '40000', special_bill_discount_amount: '10000' },
+    {},
+    {},
+  ];
+  let auditedItems = [{
+    station: 'kitchen',
+    price: 20000,
+    quantity: 2,
+    specialBillDiscountAmount: 10000,
+  }];
+  const queries = [];
+  t.mock.method(pool, 'query', async (sql) => {
+    queries.push(sql);
+    if (sql.includes('FROM public.chart_of_accounts coa')) return { rows: [] };
+    if (sql.includes('FROM public.special_bill_discount_audit audit')) {
+      return { rows: [{ discount_amount: '10000', items: auditedItems }] };
+    }
+    if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
+      return { rows: [summaryRows[summaryIndex++] || {}] };
+    }
+    if (sql.includes('AS opening_inventory')) {
+      return { rows: [{ inventory_ledger_entries: 0 }] };
+    }
+    return { rows: [] };
+  });
+
+  const legacyReport = await getIncomeStatement('2026-12-01', '2026-12-31');
+  assert.equal(legacyReport.grossSales, 50000);
+  assert.equal(legacyReport.totalDiscounts, 10000);
+  assert.equal(legacyReport.netSales, 40000);
+  assert.equal(legacyReport.specialBillDiscounts, 10000);
+  assert.match(queries.find((sql) => sql.includes('FROM public.special_bill_discount_audit audit')), /LOWER\(COALESCE\(cq\.status, ''\)\) = 'confirmed'/);
+  assert.match(queries.find((sql) => sql.includes('FROM public.special_bill_discount_audit audit')), /cq\.business_date/);
+
+  summaryRows = [
+    { total_sales: '40000', payable_amount: '40000', special_bill_discount_amount: '0' },
+    {},
+    {},
+  ];
+  auditedItems = [{
+    station: 'kitchen',
+    price: 20000,
+    quantity: 2,
+  }];
+  summaryIndex = 0;
+  const preservedReport = await getIncomeStatement('2026-12-01', '2026-12-31');
+  assert.equal(preservedReport.grossSales, 50000);
+  assert.equal(preservedReport.totalDiscounts, 10000);
+  assert.equal(preservedReport.netSales, 40000);
+  assert.equal(preservedReport.specialBillDiscounts, 10000);
+});
+
 test('balance sheet includes unclosed earnings so petty cash expenses reduce equity', async (t) => {
   let balanceSheetQuery = '';
   t.mock.method(pool, 'query', async (sql) => {

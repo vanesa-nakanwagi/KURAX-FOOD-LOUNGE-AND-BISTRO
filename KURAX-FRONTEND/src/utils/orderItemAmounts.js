@@ -90,6 +90,10 @@ export function getOrderItemPayableAmount(item = {}) {
     return original;
   }
   const payable = Number(item.payableAmount);
+  if (Number(item.specialBillDiscountAmount) > 0) {
+    if (Number.isFinite(payable) && payable >= 0 && payable <= original) return payable;
+    return Math.max(0, original - Number(item.specialBillDiscountAmount));
+  }
   if (isMeasuredPour(item) && item.complimentary !== true && original > 0
       && Number.isFinite(payable) && payable === 0) {
     return original;

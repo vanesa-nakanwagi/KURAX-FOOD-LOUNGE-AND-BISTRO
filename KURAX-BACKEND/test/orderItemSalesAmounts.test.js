@@ -22,6 +22,16 @@ test('gross sales SQL uses the original price snapshot before any discount', () 
   assert.match(expression, /order_items\.item->>'price'/);
 });
 
+test('legacy special discounts restore the pre-discount gross amount when no price snapshot exists', () => {
+  const gross = orderItemGrossAmountSql('order_items.item');
+  const net = orderItemNetSalesAmountSql('order_items.item');
+
+  assert.match(gross, /specialBillDiscountAmount/);
+  assert.match(gross, /originalLineAmount/);
+  assert.match(gross, /originalUnitPrice/);
+  assert.match(net, /specialBillDiscountAmount/);
+});
+
 test('combo sales SQL uses the combo regular total and package price for bundle discount', () => {
   const gross = orderItemGrossAmountSql('order_items.item');
   const discounts = orderItemDiscountAmountSql('order_items.item');

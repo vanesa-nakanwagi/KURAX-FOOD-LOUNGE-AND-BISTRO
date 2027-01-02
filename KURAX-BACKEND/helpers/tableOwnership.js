@@ -1,3 +1,20 @@
+import { getOrderItemOutstandingAmount } from './complimentaryItems.js';
+
+function parseOrderItems(value) {
+  const items = typeof value === 'string' ? JSON.parse(value || '[]') : value;
+  return Array.isArray(items) ? items : [];
+}
+
+function hasOutstandingNonCreditItems(items) {
+  return items.some((item) => {
+    if (item.voidProcessed === true || String(item.status || '').toUpperCase() === 'VOIDED') return false;
+    if (item.creditRequested === true && item.creditRejected !== true) return false;
+    if (String(item.payment_method || '').toUpperCase().includes('CREDIT')) return false;
+    if (!Array.isArray(item.unitStates) && (item._rowPaid === true || item.payment_confirmed === true)) return false;
+    return getOrderItemOutstandingAmount(item) > 0.005;
+  });
+}
+
 export async function lockTableForStaff(queryable, { tableName, staffId }) {
   const normalizedTableName = String(tableName || '').trim().toUpperCase();
   if (!normalizedTableName || normalizedTableName === 'WALK-IN') {
@@ -10,6 +27,7 @@ export async function lockTableForStaff(queryable, { tableName, staffId }) {
      ON CONFLICT (name) DO NOTHING`,
     [normalizedTableName]
   );
+  await releaseTableOwnershipIfSettled(queryable, normalizedTableName);
   const tableResult = await queryable.query(
     `SELECT t.id, t.assigned_staff_id, s.name AS assigned_staff_name
      FROM public.tables t
@@ -100,10 +118,32 @@ export async function releaseTableOwnershipIfSettled(queryable, tableName) {
   const normalizedTableName = String(tableName || '').trim().toUpperCase();
   if (!normalizedTableName || normalizedTableName === 'WALK-IN') return false;
 
-  const ownsTransaction = typeof queryable.connect === 'function';
+  const ownsTransaction = typeof queryable.connect === 'function'
+    && typeof queryable.release !== 'function';
   const client = ownsTransaction ? await queryable.connect() : queryable;
   try {
     if (ownsTransaction) await client.query('BEGIN');
+
+    const unsettledOrdersResult = await client.query(
+      `SELECT id, items
+       FROM public.orders
+       WHERE UPPER(TRIM(COALESCE(table_name, ''))) = UPPER(TRIM($1))
+         AND LOWER(COALESCE(status, '')) NOT IN ('paid', 'closed', 'voided', 'cancelled')
+         AND COALESCE(shift_cleared, false) = false
+         AND COALESCE(day_cleared, false) = false
+         AND COALESCE(is_archived, false) = false`,
+      [normalizedTableName]
+    );
+    for (const order of unsettledOrdersResult.rows) {
+      const items = parseOrderItems(order.items);
+      if (items.length === 0 || hasOutstandingNonCreditItems(items)) continue;
+      await client.query(
+        `UPDATE public.orders
+         SET is_archived = true, sent_to_cashier = true, updated_at = NOW()
+         WHERE id = $1 AND is_archived = false`,
+        [order.id]
+      );
+    }
 
     const tableResult = await client.query(
       `SELECT id

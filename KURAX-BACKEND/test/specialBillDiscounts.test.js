@@ -44,6 +44,16 @@ test('special discounts reduce only the unpaid portion and preserve menu discoun
   assert.equal(result.items[0].price, 7000);
 });
 
+test('special discounts retain the pre-discount item value for sales reporting', () => {
+  const result = applySpecialBillDiscount([
+    { name: 'Meal', station: 'kitchen', price: 25000, quantity: 2 },
+  ], 10000);
+
+  assert.equal(result.items[0].price, 20000);
+  assert.equal(result.items[0].originalLineAmount, 50000);
+  assert.equal(result.items[0].specialBillDiscountAmount, 10000);
+});
+
 test('discount allocation is rounded and settings reject invalid limits', () => {
   assert.deepEqual(splitDiscountAmount(10, [30, 70]), [3, 7]);
   assert.throws(() => splitDiscountAmount(101, [30, 70]), /unpaid bill balance/);

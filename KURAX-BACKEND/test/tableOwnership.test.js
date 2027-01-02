@@ -102,6 +102,38 @@ test('table ownership is retained while an order remains active', async () => {
   const result = await releaseTableOwnershipIfSettled(queryable, 'TABLE 5');
 
   assert.equal(result, false);
-  assert.equal(queryable.calls.length, 2);
+  assert.equal(queryable.calls.length, 3);
   assert.equal(queryable.calls.some(call => call.sql.includes('assigned_staff_id = NULL')), false);
+});
+
+test('table ownership is released when special discounts settle every remaining item', async () => {
+  const calls = [];
+  const queryable = {
+    async query(sql, params) {
+      calls.push({ sql, params });
+      if (sql.includes('SELECT id, items')) {
+        return {
+          rows: [{
+            id: 290,
+            items: [{
+              price: 0,
+              quantity: 1,
+              originalLineAmount: 10000,
+              payableAmount: 0,
+              specialBillDiscountAmount: 10000,
+            }],
+          }],
+        };
+      }
+      if (sql.includes('FROM public.tables') && sql.includes('FOR UPDATE')) return { rows: [{ id: 21 }] };
+      if (sql.includes('AS has_active_orders')) return { rows: [{ has_active_orders: false }] };
+      return { rows: [] };
+    },
+  };
+
+  const result = await releaseTableOwnershipIfSettled(queryable, 'TABLE 5');
+
+  assert.equal(result, true);
+  assert.equal(calls.some(call => call.sql.includes('SET is_archived = true, sent_to_cashier = true')), true);
+  assert.equal(calls.some(call => call.sql.includes('assigned_staff_id = NULL')), true);
 });

@@ -133,7 +133,7 @@ function originalAmountSql(item) {
       AND COALESCE(NULLIF(${item}->>'originalLineAmount', '')::numeric, 0) <= 0
     THEN ${servingLineAmountSql(item)}
   END`;
-  return `COALESCE(
+  const originalAmount = `COALESCE(
     ${measuredBaseFallback},
     CASE WHEN jsonb_typeof(${item}->'drink_serving') = 'object'
       THEN ${servingLineAmountSql(item)}
@@ -156,6 +156,22 @@ function originalAmountSql(item) {
       0
     ) * COALESCE(NULLIF(${item}->>'quantity', '')::numeric, 1)
   )`;
+  const legacySpecialDiscountAmount = `CASE
+    WHEN COALESCE(NULLIF(${item}->>'specialBillDiscountAmount', '')::numeric, 0) > 0
+      AND NULLIF(${item}->>'originalLineAmount', '') IS NULL
+      AND NULLIF(${item}->>'originalUnitPrice', '') IS NULL
+      AND NULLIF(${item}->>'original_unit_price', '') IS NULL
+      AND LOWER(COALESCE(${item}->>'type', '')) <> 'combo'
+      AND ${item}->>'combo_id' IS NULL
+      AND COALESCE(jsonb_typeof(${item}->'drink_serving'), '') <> 'object'
+      AND COALESCE(jsonb_array_length(CASE
+        WHEN jsonb_typeof(${item}->'unitStates') = 'array' THEN ${item}->'unitStates'
+        ELSE '[]'::jsonb
+      END), 0) = 0
+    THEN COALESCE(NULLIF(${item}->>'specialBillDiscountAmount', '')::numeric, 0)
+    ELSE 0
+  END`;
+  return `(${originalAmount} + ${legacySpecialDiscountAmount})`;
 }
 
 function itemDiscountAmountSql(item) {

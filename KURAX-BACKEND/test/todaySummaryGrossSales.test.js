@@ -20,14 +20,14 @@ test('today summary sources gross sales from the income statement', async () => 
       return {
         rows: [{
           gross_sales: '111000',
-          net_sales: '100000',
+          net_sales: '50000',
           collected_sales: '90000',
           payable_sales: '100000',
           cash: '90000',
           card: '0',
           mtn: '0',
           airtel: '0',
-          total_discounts: '0',
+          total_discounts: '10000',
           order_count: '1',
         }],
       };
@@ -69,6 +69,16 @@ test('today summary sources gross sales from the income statement', async () => 
     assert.equal(departmentSummaryCount, 3);
     assert.equal(result.gross_sales, 270000);
     assert.equal(result.total_voided_amount, 45000);
+    assert.equal(
+      result.net_sales,
+      result.gross_sales
+        - result.total_discounts
+        - result.complimentary_waived
+        - result.total_voided_amount
+    );
+    assert.equal(result.net_sales_after_complimentary, result.net_sales);
+    assert.notEqual(result.net_sales, 50000);
+    assert.notEqual(result.total_discounts, 10000);
   } finally {
     pool.query = originalQuery;
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

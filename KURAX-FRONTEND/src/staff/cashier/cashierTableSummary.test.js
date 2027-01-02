@@ -45,6 +45,30 @@ test("ordinary unpaid items remain open when no outstanding credit exists", () =
   assert.equal(summary.unpaid, 10000);
 });
 
+test("a special bill discount reduces the table balance before deciding whether it is open", () => {
+  const summary = getTableSummary({
+    orders: [{
+      status: "Open",
+      items: [
+        { price: 30000, quantity: 1, paidAmount: 30000, _rowPaid: true },
+        {
+          price: 0,
+          quantity: 1,
+          originalLineAmount: 10000,
+          payableAmount: 0,
+          specialBillDiscountAmount: 10000,
+        },
+      ],
+    }],
+    credits: [],
+  });
+
+  assert.equal(summary.total, 30000);
+  assert.equal(summary.paid, 30000);
+  assert.equal(summary.unpaid, 0);
+  assert.equal(summary.isClosed, true);
+});
+
 test("rejected credit is not treated as an outstanding credit", () => {
   assert.equal(creditBalance({
     status: "Rejected",
