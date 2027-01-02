@@ -107,46 +107,6 @@ async function authenticateAccountant(req, res, next) {
     return res.status(401).json({ error: 'A valid staff session is required.' });
   }
 
-  async function authenticatePurchaseActor(req, res, next) {
-    const token = req.headers.authorization?.startsWith('Bearer ')
-      ? req.headers.authorization.slice(7).trim()
-      : '';
-    if (!token) return res.status(401).json({ error: 'Sign in to record an inventory purchase.' });
-
-    let session;
-    try {
-      session = readSessionToken(token);
-    } catch {
-      return res.status(401).json({ error: 'Session expired. Sign in again.' });
-    }
-    if (session.scope !== 'restaurant' || !session.id) {
-      return res.status(401).json({ error: 'A valid staff session is required.' });
-    }
-
-    try {
-      const result = await pool.query(
-        'SELECT id, name, role, is_active FROM public.staff WHERE id = $1',
-        [session.id]
-      );
-      const actor = result.rows[0];
-      if (!actor || actor.is_active === false || actor.role !== session.role) {
-        return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
-      }
-      if (!['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(actor.role)) {
-        return res.status(403).json({ error: 'Only accounting staff can record inventory purchases.' });
-      }
-      req.inventoryActor = {
-        id: Number(actor.id),
-        name: String(actor.name || actor.role),
-        role: actor.role,
-      };
-      return next();
-    } catch (error) {
-      console.error('Inventory purchase authentication error:', error.message);
-      return res.status(500).json({ error: 'Could not verify accounting access.' });
-    }
-  }
-
   try {
     const result = await pool.query(
       'SELECT id, name, role, is_active FROM public.staff WHERE id = $1',
@@ -164,6 +124,46 @@ async function authenticateAccountant(req, res, next) {
   } catch (error) {
     console.error('Inventory item authentication error:', error.message);
     return res.status(500).json({ error: 'Could not verify accountant access.' });
+  }
+}
+
+async function authenticatePurchaseActor(req, res, next) {
+  const token = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : '';
+  if (!token) return res.status(401).json({ error: 'Sign in to record an inventory purchase.' });
+
+  let session;
+  try {
+    session = readSessionToken(token);
+  } catch {
+    return res.status(401).json({ error: 'Session expired. Sign in again.' });
+  }
+  if (session.scope !== 'restaurant' || !session.id) {
+    return res.status(401).json({ error: 'A valid staff session is required.' });
+  }
+
+  try {
+    const result = await pool.query(
+      'SELECT id, name, role, is_active FROM public.staff WHERE id = $1',
+      [session.id]
+    );
+    const actor = result.rows[0];
+    if (!actor || actor.is_active === false || actor.role !== session.role) {
+      return res.status(401).json({ error: 'Staff account is inactive or has changed.' });
+    }
+    if (!['ACCOUNTANT', 'MANAGER', 'DIRECTOR'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Only accounting staff can record inventory purchases.' });
+    }
+    req.inventoryActor = {
+      id: Number(actor.id),
+      name: String(actor.name || actor.role),
+      role: actor.role,
+    };
+    return next();
+  } catch (error) {
+    console.error('Inventory purchase authentication error:', error.message);
+    return res.status(500).json({ error: 'Could not verify accounting access.' });
   }
 }
 
