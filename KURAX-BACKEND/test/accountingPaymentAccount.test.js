@@ -9,6 +9,7 @@ import {
   buildAccountTransferJournalLines,
   buildInventoryValueAdjustmentJournalLines,
   buildOpeningInventoryCorrectionJournalLines,
+  buildSalesJournalLineAmounts,
   buildSalesRevenueBreakdown,
   calculateIncomeStatementTotals,
   calculateCashFlowTotals,
@@ -39,6 +40,28 @@ test('default chart of accounts keeps MTN and Airtel without the generic mobile-
   assert.equal(accountCodes.includes('1003'), false);
   assert.equal(accountCodes.includes('1006'), true);
   assert.equal(accountCodes.includes('1007'), true);
+});
+
+test('sales discounts are debited separately while gross department revenue is credited', () => {
+  const discountAccount = DEFAULT_ACCOUNTS.find(({ code }) => code === '4090');
+  const lines = buildSalesJournalLineAmounts({
+    amount: 30000,
+    discountAmount: 10000,
+    paymentAccountCode: '1001',
+    revenueBreakdown: [{ accountCode: '4001', amount: 30000 }],
+  });
+
+  assert.equal(discountAccount?.name, 'Sales Discounts');
+  assert.equal(discountAccount?.normal_balance, 'Debit');
+  assert.deepEqual(lines, [
+    { accountCode: '1001', debit: 30000 },
+    { accountCode: '4090', debit: 10000 },
+    { accountCode: '4001', credit: 40000 },
+  ]);
+  assert.equal(
+    lines.reduce((sum, line) => sum + Number(line.debit || 0), 0),
+    lines.reduce((sum, line) => sum + Number(line.credit || 0), 0),
+  );
 });
 
 test('accounting entry groups distinguish COGS journals, sales journals, and other entries', () => {
@@ -145,6 +168,23 @@ test('income statement reconciles gross sales, discounts, voids, inventory COGS,
   assert.equal(report.profitCalculationStatus, 'REVIEW_REQUIRED');
   assert.equal(report.grossProfitMargin, (90 / 130) * 100);
   assert.equal(report.netProfitMargin, (65 / 130) * 100);
+});
+
+test('special bill discount lowers net sales without increasing gross sales', () => {
+  const report = calculateIncomeStatementTotals({
+    salesByCode: {
+      '4001': { gross: 40000, net: 40000, discountAmount: 10000 },
+    },
+    recordedDiscounts: 10000,
+    inventoryOpening: 0,
+    inventoryPurchases: 0,
+    inventoryClosing: 0,
+    inventoryDataAvailable: false,
+  });
+
+  assert.equal(report.grossSales, 40000);
+  assert.equal(report.totalDiscounts, 10000);
+  assert.equal(report.netSales, 30000);
 });
 
 test('inventory revaluation changes profit once through COGS without changing operating expenses', () => {
@@ -295,12 +335,19 @@ test('income statement reconciles special, menu, and combo discounts without dou
     specialBillDiscountAmount: 10000,
   }];
   let auditDiscountAmount = '10000';
+  let auditOriginalBillAmount = '0';
   const queries = [];
   t.mock.method(pool, 'query', async (sql) => {
     queries.push(sql);
     if (sql.includes('FROM public.chart_of_accounts coa')) return { rows: [] };
     if (sql.includes('FROM public.special_bill_discount_audit audit')) {
-      return { rows: [{ discount_amount: auditDiscountAmount, items: auditedItems }] };
+      return {
+        rows: [{
+          discount_amount: auditDiscountAmount,
+          original_bill_amount: auditOriginalBillAmount,
+          items: auditedItems,
+        }],
+      };
     }
     if (sql.includes('AS total_orders') && sql.includes('AS payable_amount')) {
       return { rows: [summaryRows[summaryIndex++] || {}] };
@@ -318,6 +365,7 @@ test('income statement reconciles special, menu, and combo discounts without dou
   assert.equal(legacyReport.specialBillDiscounts, 10000);
   assert.match(queries.find((sql) => sql.includes('FROM public.special_bill_discount_audit audit')), /LOWER\(COALESCE\(cq\.status, ''\)\) = 'confirmed'/);
   assert.match(queries.find((sql) => sql.includes('FROM public.special_bill_discount_audit audit')), /cq\.business_date/);
+  assert.match(queries.find((sql) => sql.includes('FROM public.special_bill_discount_audit audit')), /MAX\(audit\.original_bill_amount\)/);
 
   summaryRows = [
     { total_sales: '40000', payable_amount: '40000', special_bill_discount_amount: '0' },
@@ -331,9 +379,9 @@ test('income statement reconciles special, menu, and combo discounts without dou
   }];
   summaryIndex = 0;
   const preservedReport = await getIncomeStatement('2026-12-01', '2026-12-31');
-  assert.equal(preservedReport.grossSales, 50000);
+  assert.equal(preservedReport.grossSales, 40000);
   assert.equal(preservedReport.totalDiscounts, 10000);
-  assert.equal(preservedReport.netSales, 40000);
+  assert.equal(preservedReport.netSales, 30000);
   assert.equal(preservedReport.specialBillDiscounts, 10000);
 
   summaryRows = [
@@ -345,10 +393,29 @@ test('income statement reconciles special, menu, and combo discounts without dou
   auditDiscountAmount = '0';
   summaryIndex = 0;
   const menuAndComboReport = await getIncomeStatement('2026-12-01', '2026-12-31');
-  assert.equal(menuAndComboReport.grossSales, 50000);
+  assert.equal(menuAndComboReport.grossSales, 40000);
   assert.equal(menuAndComboReport.totalDiscounts, 10000);
-  assert.equal(menuAndComboReport.netSales, 40000);
+  assert.equal(menuAndComboReport.netSales, 30000);
   assert.equal(menuAndComboReport.menuDiscounts, 10000);
+
+  summaryRows = [
+    { total_sales: '30000', payable_amount: '20000', special_bill_discount_amount: '10000' },
+    {},
+    {},
+  ];
+  auditedItems = [{
+    station: 'kitchen',
+    price: 15000,
+    quantity: 2,
+    specialBillDiscountAmount: 10000,
+  }];
+  auditDiscountAmount = '10000';
+  auditOriginalBillAmount = '40000';
+  summaryIndex = 0;
+  const reconstructedReport = await getIncomeStatement('2026-12-01', '2026-12-31');
+  assert.equal(reconstructedReport.grossSales, 40000);
+  assert.equal(reconstructedReport.totalDiscounts, 10000);
+  assert.equal(reconstructedReport.netSales, 30000);
 });
 
 test('balance sheet includes unclosed earnings so petty cash expenses reduce equity', async (t) => {

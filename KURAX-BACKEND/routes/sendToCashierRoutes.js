@@ -6,6 +6,7 @@ import { consumeSoldOrderItems } from '../helpers/recipeConsumption.js';
 import {
   createReceivableSettlementJournalEntry,
   createSalesJournalEntry,
+  getRemainingCashierQueueDiscount,
   resolvePaymentDebitAccountCode,
   resolveRevenueAccountCode,
 } from '../helpers/accounting.js';
@@ -498,6 +499,7 @@ async function confirmSplitCashierPayment({
       [queueId]
     );
     const originalBillAmount = Number(discountResult.rows[0]?.original_bill_amount) || 0;
+    const discountAmount = await getRemainingCashierQueueDiscount(client, queueId);
     const waiterName = orderIds.length
       ? await getStaffNameFromOrderIds(orderIds, requestedBy)
       : requestedBy;
@@ -544,7 +546,7 @@ async function confirmSplitCashierPayment({
       !== Math.round(amountDue * 100)) {
       throw new Error('Payment allocations must equal the cashier-priced amount due.');
     }
-    for (const payment of payments) {
+    for (const [paymentIndex, payment] of payments.entries()) {
       const revenueBreakdown = await getSaleRevenueBreakdown(orderIds, {
         item: queueItem,
         isItem: queue.is_item,
@@ -577,6 +579,7 @@ async function confirmSplitCashierPayment({
       createdOrderIds.push(createdOrderId);
       await createSalesJournalEntry({
         amount: payment.amount,
+        discountAmount: paymentIndex === 0 ? discountAmount : 0,
         paymentMethod: payment.method,
         revenueBreakdown,
         description: `Cashier split sale · ${tableName}`,
@@ -1683,6 +1686,7 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
     const paidPayments = payments.filter((payment) => payment.method !== 'Credit');
     const creditPayment = payments.find((payment) => payment.method === 'Credit');
     const paidNow = paidPayments.reduce((total, payment) => total + payment.amount, 0);
+    let remainingDiscountAmount = await getRemainingCashierQueueDiscount(client, queueId);
     for (const order of sourceOrders) {
       order.items = order.items.map((item) => {
         if (!Array.isArray(item?.unitStates)) return item;
@@ -1764,6 +1768,7 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
       createdOrderIds.push(createdOrderId);
       await createSalesJournalEntry({
         amount: payment.amount,
+        discountAmount: remainingDiscountAmount,
         paymentMethod: payment.method,
         revenueBreakdown,
         description: `Cashier partial payment · ${queue.table_name || 'WALK-IN'}`,
@@ -1773,6 +1778,7 @@ router.patch('/cashier-queue/:id/forward-credit', requireCashier, async (req, re
         entryDate: req.businessDate,
         queryable: client,
       });
+      remainingDiscountAmount = 0;
     }
 
     for (const order of partialPayment.orders) {
@@ -2462,6 +2468,7 @@ router.patch("/cashier-queue/:id/confirm", requireCashier, async (req, res) => {
     );
     await createSalesJournalEntry({
       amount: amountDue,
+      discountAmount: await getRemainingCashierQueueDiscount(pool, id),
       paymentMethod,
       revenueBreakdown,
       description: `Cashier sale · ${q.table_name || 'WALK-IN'}`,
@@ -3191,6 +3198,7 @@ router.patch("/credit-approvals/:id/approve", async (req, res) => {
     });
     await createSalesJournalEntry({
       amount: q.amount,
+      discountAmount: await getRemainingCashierQueueDiscount(pool, id),
       paymentMethod: 'Credit',
       revenueBreakdown: creditRevenue,
       description: `Approved credit sale · ${q.credit_name || tableName}`,

@@ -74,6 +74,15 @@ function financialAuditTotalsSql(period) {
   const inventoryDateFilter = isMonth
     ? `TO_CHAR(it.business_date::timestamp, 'YYYY-MM') = $1`
     : `it.business_date = $1::date`;
+  const discountDateFilter = isMonth
+    ? `TO_CHAR(COALESCE(
+        cq.business_date,
+        (COALESCE(cq.confirmed_at, cq.created_at, audit.applied_at) AT TIME ZONE 'Africa/Kampala')::date
+      )::timestamp, 'YYYY-MM') = $1`
+    : `COALESCE(
+        cq.business_date,
+        (COALESCE(cq.confirmed_at, cq.created_at, audit.applied_at) AT TIME ZONE 'Africa/Kampala')::date
+      ) = $1::date`;
   const originalLineAmount = `NULLIF(NULLIF(voided_order_item.item->>'originalLineAmount', '')::numeric, 0)`;
   const itemQuantity = `GREATEST(COALESCE(NULLIF(voided_order_item.item->>'quantity', '')::numeric, 1), 1)`;
   const itemUnitPrice = `COALESCE(
@@ -146,6 +155,13 @@ function financialAuditTotalsSql(period) {
       WHERE UPPER(COALESCE(vr.status,'')) = 'APPROVED' AND ${voidDateFilter}
     ),0) AS voided_sales,
     COALESCE((
+      SELECT SUM(audit.discount_amount)
+      FROM public.special_bill_discount_audit audit
+      JOIN public.cashier_queue cq
+        ON cq.id = audit.queue_id AND LOWER(COALESCE(cq.status, '')) = 'confirmed'
+      WHERE ${discountDateFilter}
+    ), 0) AS special_bill_discounts,
+    COALESCE((
       SELECT SUM(GREATEST(COALESCE(it.total_value, 0), 0))
       FROM public.inventory_transactions it
       JOIN public.void_requests vr ON vr.order_id = it.order_id
@@ -204,6 +220,16 @@ export function calculateMonthlyFinancials({
   };
 }
 
+export function reconcileSpecialBillDiscountTotals(sales = {}, audit = {}) {
+  const itemSpecialDiscounts = Math.max(0, Number(sales.special_bill_discounts) || 0);
+  const auditedSpecialDiscounts = Math.max(0, Number(audit.special_bill_discounts) || 0);
+  const unreflectedSpecialDiscounts = Math.max(0, auditedSpecialDiscounts - itemSpecialDiscounts);
+  return {
+    totalDiscounts: Math.max(0, Number(sales.total_discounts) || 0) + unreflectedSpecialDiscounts,
+    netSales: Math.max(0, (Number(sales.net_sales) || 0) - unreflectedSpecialDiscounts),
+  };
+}
+
 export async function getMonthlyFinancials(pool, month) {
   const recognizedItem = recognizedFinancialItemSql('item', 'o');
   const collectedItem = collectedFinancialItemSql('item', 'o');
@@ -223,6 +249,8 @@ export async function getMonthlyFinancials(pool, month) {
         COALESCE(SUM(main_items.card), 0) AS card,
         COALESCE(SUM(main_items.mtn), 0) AS mtn,
         COALESCE(SUM(main_items.airtel), 0) AS airtel,
+        COALESCE(SUM(main_items.discounts), 0) AS total_discounts,
+        COALESCE(SUM(main_items.special_discounts), 0) AS special_bill_discounts,
         COUNT(*) FILTER (WHERE main_items.gross_total > 0) AS order_count
       FROM orders o
       CROSS JOIN LATERAL (
@@ -231,6 +259,10 @@ export async function getMonthlyFinancials(pool, month) {
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}), 0) AS collected_total,
           COALESCE(SUM(${orderItemGrossAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS gross_total,
           COALESCE(SUM(${orderItemNetSalesAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS net_total,
+          COALESCE(SUM(${orderItemDiscountAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS discounts,
+          COALESCE(SUM(GREATEST(
+            COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0), 0
+          )) FILTER (WHERE ${recognizedItem}), 0) AS special_discounts,
           COALESCE(SUM(${collectedItem}) FILTER (
             WHERE ${recognizedItem}
               AND LOWER(COALESCE(item->>'payment_method', o.payment_method, '')) = 'cash'
@@ -377,6 +409,10 @@ export async function getMonthlyFinancials(pool, month) {
     expenses: pettyOut + fixedTotal + cashierExpenseTotal,
     inventoryPurchases,
   });
+  const discountTotals = reconcileSpecialBillDiscountTotals(
+    sales,
+    auditTotalsResult.rows[0] || {},
+  );
 
   return {
     ...financials,
@@ -386,7 +422,8 @@ export async function getMonthlyFinancials(pool, month) {
     balanceSheetAssets: cashAndBankBalances.balanceSheetAssets,
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
-    netSales: Number(sales.net_sales) || 0,
+    netSales: discountTotals.netSales,
+    totalDiscounts: discountTotals.totalDiscounts,
     payableSales: Number(sales.payable_sales) || 0,
     outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,
@@ -449,6 +486,7 @@ export async function getDailyFinancials(pool, date) {
         COALESCE(SUM(main_items.mtn), 0) AS mtn,
         COALESCE(SUM(main_items.airtel), 0) AS airtel,
         COALESCE(SUM(main_items.discounts), 0) AS total_discounts,
+        COALESCE(SUM(main_items.special_discounts), 0) AS special_bill_discounts,
         COUNT(*) FILTER (WHERE main_items.gross_total > 0) AS order_count
       FROM orders o
       CROSS JOIN LATERAL (
@@ -459,6 +497,9 @@ export async function getDailyFinancials(pool, date) {
           COALESCE(SUM(${orderItemNetSalesAmountSql('item')}) FILTER (WHERE ${recognizedItem}), 0) AS net_total,
           COALESCE(SUM(${orderItemDiscountAmountSql('item')})
             FILTER (WHERE ${recognizedItem}), 0) AS discounts,
+          COALESCE(SUM(GREATEST(
+            COALESCE(NULLIF(item->>'specialBillDiscountAmount', '')::numeric, 0), 0
+          )) FILTER (WHERE ${recognizedItem}), 0) AS special_discounts,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}
             AND LOWER(COALESCE(item->>'payment_method', o.payment_method, '')) = 'cash'), 0) AS cash,
           COALESCE(SUM(${collectedItem}) FILTER (WHERE ${recognizedItem}
@@ -591,6 +632,10 @@ export async function getDailyFinancials(pool, date) {
     expenses: pettyOut + cashierExpenseTotal,
     inventoryPurchases,
   });
+  const discountTotals = reconcileSpecialBillDiscountTotals(
+    sales,
+    auditTotalsResult.rows[0] || {},
+  );
 
   return {
     ...financials,
@@ -600,8 +645,8 @@ export async function getDailyFinancials(pool, date) {
     balanceSheetAssets: cashAndBankBalances.balanceSheetAssets,
     totalCollected: financials.collectedSales + financials.creditSettlements,
     totalOrderValue: financials.grossSales,
-    netSales: Number(sales.net_sales) || 0,
-    totalDiscounts: Number(sales.total_discounts) || 0,
+    netSales: discountTotals.netSales,
+    totalDiscounts: discountTotals.totalDiscounts,
     payableSales: Number(sales.payable_sales) || 0,
     outstandingBalance: creditBalance,
     actualRevenueCollected: financials.collectedSales + financials.creditSettlements,

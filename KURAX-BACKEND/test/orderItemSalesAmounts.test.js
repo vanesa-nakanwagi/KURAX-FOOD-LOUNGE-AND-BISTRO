@@ -22,13 +22,11 @@ test('gross sales SQL uses the original price snapshot before any discount', () 
   assert.match(expression, /order_items\.item->>'price'/);
 });
 
-test('legacy special discounts restore the pre-discount gross amount when no price snapshot exists', () => {
+test('special discounts do not inflate gross sales and remain separate net-sales deductions', () => {
   const gross = orderItemGrossAmountSql('order_items.item');
   const net = orderItemNetSalesAmountSql('order_items.item');
 
-  assert.match(gross, /specialBillDiscountAmount/);
-  assert.match(gross, /originalLineAmount/);
-  assert.match(gross, /originalUnitPrice/);
+  assert.doesNotMatch(gross, /specialBillDiscountAmount/);
   assert.match(net, /specialBillDiscountAmount/);
 });
 

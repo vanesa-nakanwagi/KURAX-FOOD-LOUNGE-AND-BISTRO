@@ -2370,7 +2370,7 @@ router.get('/accounting/audit-trail', async (req, res) => {
 });
 
 router.post('/accounting/sales', async (req, res) => {
-  const { amount, department, station, paymentMethod = 'Cash', settlementStatus = 'Pending', description, sourceTransaction, postedBy, entryDate } = req.body;
+  const { amount, discountAmount = 0, department, station, paymentMethod = 'Cash', settlementStatus = 'Pending', description, sourceTransaction, postedBy, entryDate } = req.body;
   if (!amount || Number(amount) <= 0) {
     return res.status(400).json({ error: 'Valid sale amount is required' });
   }
@@ -2383,6 +2383,7 @@ router.post('/accounting/sales', async (req, res) => {
   try {
     const entry = await createSalesJournalEntry({
       amount,
+      discountAmount,
       paymentMethod,
       settlementStatus,
       revenueAccountCode,

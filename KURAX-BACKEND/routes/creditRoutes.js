@@ -3,7 +3,12 @@
 import express from 'express';
 import pool    from '../db.js';
 import logActivity from '../utils/logsActivity.js';
-import { buildSalesRevenueBreakdown, createReceivableSettlementJournalEntry, createSalesJournalEntry } from '../helpers/accounting.js';
+import {
+  buildSalesRevenueBreakdown,
+  createReceivableSettlementJournalEntry,
+  createSalesJournalEntry,
+  getRemainingCashierQueueDiscount,
+} from '../helpers/accounting.js';
 import notificationService from '../helpers/notificationService.js';
 import {
   getOrderItemPaidAmount,
@@ -620,6 +625,9 @@ router.patch('/:id/approve', async (req, res) => {
     }
     await createSalesJournalEntry({
       amount: credit.amount,
+      discountAmount: credit.cashier_queue_id
+        ? await getRemainingCashierQueueDiscount(pool, credit.cashier_queue_id)
+        : 0,
       paymentMethod: 'Credit',
       revenueBreakdown: buildSalesRevenueBreakdown(saleItems, credit.amount),
       description: `Approved credit sale · ${credit.client_name || credit.table_name || credit.id}`,

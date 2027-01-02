@@ -32,6 +32,7 @@ export const DEFAULT_ACCOUNTS = [
   { code: '4003', name: 'Barista Sales', category: 'Revenue', account_type: 'Sales', normal_balance: 'Credit', description: 'Barista revenue' },
   { code: '4004', name: 'Shisha Sales', category: 'Revenue', account_type: 'Sales', normal_balance: 'Credit', description: 'Shisha revenue' },
   { code: '4005', name: 'Other Sales', category: 'Revenue', account_type: 'Sales', normal_balance: 'Credit', description: 'Other revenue streams' },
+  { code: '4090', name: 'Sales Discounts', category: 'Revenue', account_type: 'Contra Revenue', normal_balance: 'Debit', description: 'Sales discounts recorded separately from gross revenue' },
   { code: '5001', name: 'Rent', category: 'Expense', account_type: 'Operating Expense', normal_balance: 'Debit', description: 'Property rent' },
   { code: '5002', name: 'Salaries / Wages', category: 'Expense', account_type: 'Operating Expense', normal_balance: 'Debit', description: 'Payroll and wages' },
   { code: '5003', name: 'Utilities', category: 'Expense', account_type: 'Operating Expense', normal_balance: 'Debit', description: 'Electricity, water, internet' },
@@ -1089,6 +1090,43 @@ export async function reverseJournalEntry({ journalEntryId, reversalDate, reason
   }
 }
 
+export async function getRemainingCashierQueueDiscount(queryable, queueId) {
+  const normalizedQueueId = Number(queueId);
+  if (!Number.isInteger(normalizedQueueId) || normalizedQueueId <= 0) {
+    throw new Error('A valid cashier queue ID is required to reconcile its discount.');
+  }
+  const result = await queryable.query(
+    `SELECT GREATEST(
+       COALESCE((
+         SELECT SUM(audit.discount_amount)
+         FROM public.special_bill_discount_audit audit
+         WHERE audit.queue_id = $1
+       ), 0)
+       - COALESCE((
+         SELECT SUM(gl.debit - gl.credit)
+         FROM public.journal_entries je
+         JOIN public.general_ledger gl ON gl.journal_entry_id = je.id
+         WHERE gl.account_code = '4090'
+           AND je.system_type = 'MAIN'
+           AND je.status IN ('Posted', 'Reversed')
+           AND (
+             je.source_transaction = 'cashier_queue:' || $1::text
+             OR je.source_transaction LIKE 'cashier_queue:' || $1::text || ':payment:%'
+             OR je.source_transaction = 'credit_queue:' || $1::text
+             OR EXISTS (
+               SELECT 1 FROM public.credits credit
+               WHERE credit.cashier_queue_id = $1
+                 AND je.source_transaction = 'credit:' || credit.id::text
+             )
+           )
+       ), 0),
+       0
+     ) AS discount_amount`,
+    [normalizedQueueId]
+  );
+  return Math.max(0, safeMoney(result.rows[0]?.discount_amount));
+}
+
 export function resolveExpenseAccountCode(category = '') {
   const normalized = String(category || '').trim().toLowerCase();
 
@@ -1344,8 +1382,50 @@ export async function createExpenseJournalEntry({
   return journal;
 }
 
+export function buildSalesJournalLineAmounts({
+  amount,
+  discountAmount = 0,
+  paymentAccountCode,
+  revenueAccountCode = '4001',
+  revenueBreakdown,
+}) {
+  const numericAmount = safeMoney(amount);
+  const numericDiscount = safeMoney(discountAmount);
+  if (numericAmount <= 0) throw new Error('Sales amount must be greater than zero.');
+  if (numericDiscount < 0) throw new Error('Sales discount cannot be negative.');
+  const normalizedBreakdown = Array.isArray(revenueBreakdown) && revenueBreakdown.length
+    ? revenueBreakdown.map((line) => ({
+        accountCode: String(line.accountCode || '').trim(),
+        amount: safeMoney(line.amount),
+      }))
+    : [{ accountCode: revenueAccountCode, amount: numericAmount }];
+  const breakdownTotal = normalizedBreakdown.reduce((sum, line) => sum + line.amount, 0);
+  if (normalizedBreakdown.some((line) => !line.accountCode || line.amount <= 0)
+    || Math.abs(breakdownTotal - numericAmount) > 0.01) {
+    throw new Error('Sales revenue breakdown must contain positive amounts equal to the sale total.');
+  }
+
+  const lines = [{ accountCode: paymentAccountCode, debit: numericAmount }];
+  if (numericDiscount > 0) {
+    lines.push({ accountCode: '4090', debit: numericDiscount });
+  }
+  let allocatedDiscount = 0;
+  normalizedBreakdown.forEach((line, index) => {
+    const discountForLine = index === normalizedBreakdown.length - 1
+      ? Math.round((numericDiscount - allocatedDiscount) * 100) / 100
+      : Math.round((numericDiscount * line.amount / numericAmount) * 100) / 100;
+    allocatedDiscount += discountForLine;
+    lines.push({
+      accountCode: line.accountCode,
+      credit: Math.round((line.amount + discountForLine) * 100) / 100,
+    });
+  });
+  return lines;
+}
+
 export async function createSalesJournalEntry({
   amount,
+  discountAmount = 0,
   paymentMethod = 'Cash',
   settlementStatus = 'Pending',
   businessTime,
@@ -1359,19 +1439,15 @@ export async function createSalesJournalEntry({
   queryable,
 }) {
   const numericAmount = safeMoney(amount);
-  if (numericAmount <= 0) throw new Error('Sales amount must be greater than zero.');
+  const numericDiscount = safeMoney(discountAmount);
   const debitAccountCode = resolvePaymentDebitAccountCode(paymentMethod, settlementStatus);
-  const normalizedBreakdown = Array.isArray(revenueBreakdown) && revenueBreakdown.length
-    ? revenueBreakdown.map((line) => ({
-        accountCode: String(line.accountCode || '').trim(),
-        amount: safeMoney(line.amount),
-      }))
-    : [{ accountCode: revenueAccountCode, amount: numericAmount }];
-  const breakdownTotal = normalizedBreakdown.reduce((sum, line) => sum + line.amount, 0);
-  if (normalizedBreakdown.some((line) => !line.accountCode || line.amount <= 0)
-    || Math.abs(breakdownTotal - numericAmount) > 0.01) {
-    throw new Error('Sales revenue breakdown must contain positive amounts equal to the sale total.');
-  }
+  const journalAmountLines = buildSalesJournalLineAmounts({
+    amount: numericAmount,
+    discountAmount: numericDiscount,
+    paymentAccountCode: debitAccountCode,
+    revenueAccountCode,
+    revenueBreakdown,
+  });
 
   const createEntry = async (client) => {
     const source = sourceTransaction || `sale:${(paymentMethod || 'Cash').toLowerCase()}:${crypto.randomUUID()}`;
@@ -1384,21 +1460,14 @@ export async function createSalesJournalEntry({
     );
     if (existing.rows[0]) return existing.rows[0];
 
-    const debitAccount = await getAccountByCode(debitAccountCode);
-    if (!debitAccount) {
-      throw new Error(`Sales debit account ${debitAccountCode} is not defined in the chart of accounts.`);
-    }
-    const lines = [{ accountCode: debitAccountCode, accountName: debitAccount.name, debit: numericAmount }];
-    for (const revenueLine of normalizedBreakdown) {
-      const revenueAccount = await getAccountByCode(revenueLine.accountCode);
-      if (!revenueAccount) {
-        throw new Error(`Revenue account ${revenueLine.accountCode} is not defined in the chart of accounts.`);
+    const lines = [];
+    for (const amountLine of journalAmountLines) {
+      const account = await getAccountByCode(amountLine.accountCode);
+      if (!account) {
+        const accountType = amountLine.accountCode === '4090' ? 'Sales discount' : 'Sales';
+        throw new Error(`${accountType} account ${amountLine.accountCode} is not defined in the chart of accounts.`);
       }
-      lines.push({
-        accountCode: revenueAccount.code,
-        accountName: revenueAccount.name,
-        credit: revenueLine.amount,
-      });
+      lines.push({ ...amountLine, accountName: account.name });
     }
     return createJournalEntry({
       entryDate: entryDate || new Intl.DateTimeFormat('en-CA', {
@@ -1476,6 +1545,11 @@ export async function syncConfirmedCashierSales({ startDate, endDate, limit = 50
   params.push(Math.max(1, Math.min(Number(limit) || 500, 2000)));
   const result = await pool.query(
     `SELECT cq.id, cq.amount, cq.method, cq.table_name, cq.order_ids, cq.item, cq.is_item,
+            COALESCE((
+              SELECT SUM(audit.discount_amount)
+              FROM public.special_bill_discount_audit audit
+              WHERE audit.queue_id = cq.id
+            ), 0) AS discount_amount,
             cq.confirmed_by, cq.confirmed_at
      FROM public.cashier_queue cq
      WHERE cq.status = 'Confirmed'
@@ -1524,6 +1598,7 @@ export async function syncConfirmedCashierSales({ startDate, endDate, limit = 50
     }
     await createSalesJournalEntry({
       amount: sale.amount,
+      discountAmount: sale.discount_amount,
       paymentMethod: sale.method,
       revenueBreakdown: buildSalesRevenueBreakdown(saleItems, sale.amount),
       description: `Cashier sale · ${sale.table_name || 'WALK-IN'}`,
@@ -1569,6 +1644,7 @@ export async function getTrialBalance(startDate, endDate, startTime = null, endT
 export function calculateIncomeStatementTotals({
   salesByCode = {},
   voidsByCode = {},
+  recordedDiscounts = 0,
   complimentaryWaived = 0,
   inventoryOpening = 0,
   openingInventoryAdditions = 0,
@@ -1593,7 +1669,11 @@ export function calculateIncomeStatementTotals({
       + Math.max(0, Number(voids.gross || 0) - Number(voids.net || 0));
   }, 0);
   const complimentaryWaivedAmount = Math.max(0, Number(complimentaryWaived) || 0);
-  const totalDiscounts = Math.max(0, totalSalesAdjustments - complimentaryWaivedAmount);
+  const totalDiscounts = Math.max(
+    0,
+    totalSalesAdjustments - complimentaryWaivedAmount,
+    Number(recordedDiscounts) || 0
+  );
   const voidedSales = revenueCodes.reduce((sum, code) => sum + Number(voidsByCode[code]?.net || 0), 0);
   const netSales = grossSales - totalDiscounts - complimentaryWaivedAmount - voidedSales;
   const openingInventoryValue = Number(inventoryOpening || 0)
@@ -1652,9 +1732,9 @@ function assertIncomeStatementRange(startDate, endDate, startTime, endTime) {
 
 function getAuditedSpecialDiscountsByRevenueCode(rows = []) {
   const auditedByCode = {};
+  const grossRestorationsByCode = {};
   for (const row of rows) {
     const discountAmount = Math.max(0, safeMoney(row.discount_amount));
-    if (discountAmount <= 0) continue;
     let items = row.items;
     if (typeof items === 'string') items = JSON.parse(items || '[]');
     if (!Array.isArray(items)) continue;
@@ -1665,6 +1745,8 @@ function getAuditedSpecialDiscountsByRevenueCode(rows = []) {
       && !/shisha/i.test(`${item.station || ''} ${item.category || ''}`));
     if (eligibleItems.length === 0) continue;
     const weightsByCode = new Map();
+    const grossWeightsByCode = new Map();
+    let observedBillAmount = 0;
     for (const item of eligibleItems) {
       const code = resolveIncomeStatementRevenueCode(item.station, item.category);
       const quantity = Math.max(0, safeMoney(item.quantity) || 1);
@@ -1677,21 +1759,29 @@ function getAuditedSpecialDiscountsByRevenueCode(rows = []) {
         : (Number.isFinite(originalUnitPrice) && originalUnitPrice > 0
           ? originalUnitPrice * quantity
           : Math.max(0, unitPrice) * quantity);
+      observedBillAmount += grossWeight;
       const weight = itemDiscount || grossWeight || 1;
       weightsByCode.set(code, (weightsByCode.get(code) || 0) + (weight || 1));
+      grossWeightsByCode.set(code, (grossWeightsByCode.get(code) || 0) + (grossWeight || 1));
     }
-    const weightTotal = [...weightsByCode.values()].reduce((sum, weight) => sum + weight, 0);
-    let remaining = discountAmount;
-    const entries = [...weightsByCode.entries()];
-    entries.forEach(([code, weight], index) => {
-      const allocation = index === entries.length - 1
-        ? remaining
-        : Math.round((discountAmount * weight / weightTotal) * 100) / 100;
-      auditedByCode[code] = (auditedByCode[code] || 0) + allocation;
-      remaining = Math.round((remaining - allocation) * 100) / 100;
-    });
+    const allocate = (amount, weights, destination) => {
+      if (amount <= 0) return;
+      const entries = [...weights.entries()];
+      const weightTotal = entries.reduce((sum, [, weight]) => sum + weight, 0);
+      let remaining = amount;
+      entries.forEach(([code, weight], index) => {
+        const allocation = index === entries.length - 1
+          ? remaining
+          : Math.round((amount * weight / weightTotal) * 100) / 100;
+        destination[code] = (destination[code] || 0) + allocation;
+        remaining = Math.round((remaining - allocation) * 100) / 100;
+      });
+    };
+    allocate(discountAmount, weightsByCode, auditedByCode);
+    const missingGross = Math.max(0, safeMoney(row.original_bill_amount) - observedBillAmount);
+    allocate(missingGross, grossWeightsByCode, grossRestorationsByCode);
   }
-  return auditedByCode;
+  return { discountsByCode: auditedByCode, grossRestorationsByCode };
 }
 
 function openingInventoryCorrectionSql(ledgerAlias) {
@@ -1744,7 +1834,8 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
       [startDate, endDate, startTime, endTime]
     ),
     pool.query(
-      `SELECT audit.order_id, SUM(audit.discount_amount) AS discount_amount, o.items
+      `SELECT audit.order_id, SUM(audit.discount_amount) AS discount_amount,
+              MAX(audit.original_bill_amount) AS original_bill_amount, o.items
        FROM public.special_bill_discount_audit audit
        JOIN public.cashier_queue cq
          ON cq.id = audit.queue_id AND LOWER(COALESCE(cq.status, '')) = 'confirmed'
@@ -1937,21 +2028,15 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
     salesByCode['4005'].specialBillDiscounts += Number(row.special_discount_amount || 0);
     complimentaryWaived += Number(row.complimentary_waived_amount || 0);
   }
-  const auditedSpecialDiscountsByCode = getAuditedSpecialDiscountsByRevenueCode(specialDiscountAudit.rows);
+  const auditedSpecialDiscounts = getAuditedSpecialDiscountsByRevenueCode(specialDiscountAudit.rows);
   for (const code of ['4001', '4002', '4003', '4005']) {
     const itemSpecialDiscount = Number(salesByCode[code].specialBillDiscounts || 0);
-    const auditedSpecialDiscount = Number(auditedSpecialDiscountsByCode[code] || 0);
+    const auditedSpecialDiscount = Number(auditedSpecialDiscounts.discountsByCode[code] || 0);
     salesByCode[code].discountAmount += Math.max(0, auditedSpecialDiscount - itemSpecialDiscount);
     salesByCode[code].specialBillDiscounts = Math.max(itemSpecialDiscount, auditedSpecialDiscount);
-    const discountAlreadyReflected = Math.max(
-      0,
-      Number(salesByCode[code].gross || 0)
-        - Number(salesByCode[code].net || 0)
-        - Number(salesByCode[code].complimentaryWaived || 0)
-    );
-    if (salesByCode[code].discountAmount > discountAlreadyReflected) {
-      salesByCode[code].gross += salesByCode[code].discountAmount - discountAlreadyReflected;
-    }
+    const grossRestoration = Number(auditedSpecialDiscounts.grossRestorationsByCode[code] || 0);
+    salesByCode[code].gross += grossRestoration;
+    salesByCode[code].net += grossRestoration;
   }
   const voidsByCode = {};
   for (const row of refundsResult.rows) {
@@ -1980,6 +2065,8 @@ export async function getIncomeStatement(startDate, endDate, startTime = null, e
   const totals = calculateIncomeStatementTotals({
     salesByCode,
     voidsByCode,
+    recordedDiscounts: Object.values(salesByCode)
+      .reduce((sum, sales) => sum + Math.max(0, Number(sales.discountAmount || 0)), 0),
     complimentaryWaived,
     inventoryOpening,
     openingInventoryAdditions,

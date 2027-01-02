@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateMonthlyFinancials, getDailyFinancials, getMonthlyFinancials } from '../helpers/monthlyFinancials.js';
+import {
+  calculateMonthlyFinancials,
+  getDailyFinancials,
+  getMonthlyFinancials,
+  reconcileSpecialBillDiscountTotals,
+} from '../helpers/monthlyFinancials.js';
 import { getCashAndBankBalance, getMonthlyCashAndBankBalances } from '../helpers/pettyCash.js';
 
 test('daily financials scope sales, settlements, petty cash, and expenses to the selected date', async () => {
@@ -71,6 +76,8 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.doesNotMatch(voidAuditQuery.sql, /vr\.created_at AT TIME ZONE/);
   assert.match(voidAuditQuery.sql, /it\.business_date = \$1::date/);
   assert.match(voidAuditQuery.sql, /it\.transaction_type = 'WASTE'/);
+  assert.match(voidAuditQuery.sql, /special_bill_discount_audit/);
+  assert.match(voidAuditQuery.sql, /LOWER\(COALESCE\(cq\.status, ''\)\) = 'confirmed'/);
   assert.match(purchaseQuery.sql, /entry\.entry_date = \$1::date/);
   assert.match(purchaseQuery.sql, /entry\.status IN \('Posted', 'Reversed'\)/);
   assert.match(purchaseQuery.sql, /original\.source_transaction/);
@@ -118,6 +125,20 @@ test('daily financials scope sales, settlements, petty cash, and expenses to the
   assert.match(salesQuery, /COALESCE\(jsonb_array_length\(o\.original_order_ids\), 0\) = 0/);
   assert.match(salesQuery, /AS total_discounts/);
   assert.doesNotMatch(salesQuery, /mirror\.original_order_ids/);
+});
+
+test('audited special bill discounts lower net sales without inflating gross or double counting', () => {
+  const legacy = reconcileSpecialBillDiscountTotals(
+    { net_sales: 40000, total_discounts: 0, special_bill_discounts: 0 },
+    { special_bill_discounts: 10000 },
+  );
+  const reflected = reconcileSpecialBillDiscountTotals(
+    { net_sales: 30000, total_discounts: 10000, special_bill_discounts: 10000 },
+    { special_bill_discounts: 10000 },
+  );
+
+  assert.deepEqual(legacy, { totalDiscounts: 10000, netSales: 30000 });
+  assert.deepEqual(reflected, { totalDiscounts: 10000, netSales: 30000 });
 });
 
 test('daily sales breakdown includes paid cash tenders after the remaining credit is rejected', async () => {
