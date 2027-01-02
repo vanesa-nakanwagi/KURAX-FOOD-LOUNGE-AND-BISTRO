@@ -86,6 +86,11 @@ test('inventory value adjustments post to inventory and COGS in the direction ma
 });
 
 test('purchase value corrections adjust the selected payment account by the value difference', () => {
+  const quantityIncreaseValue = (3 * 500) - (2 * 500);
+  assert.deepEqual(buildInventoryPurchaseValueAdjustmentJournalLines(quantityIncreaseValue, 'Cash'), [
+    { accountCode: '1201', accountName: 'Inventory', debit: 500, credit: 0 },
+    { accountCode: '1001', accountName: 'Counter Cash', debit: 0, credit: 500 },
+  ]);
   assert.deepEqual(buildInventoryPurchaseValueAdjustmentJournalLines(800, 'Cash'), [
     { accountCode: '1201', accountName: 'Inventory', debit: 800, credit: 0 },
     { accountCode: '1001', accountName: 'Counter Cash', debit: 0, credit: 800 },

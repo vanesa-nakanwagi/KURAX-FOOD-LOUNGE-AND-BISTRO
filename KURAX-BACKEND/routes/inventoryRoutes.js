@@ -334,6 +334,88 @@ async function postInventoryValueAdjustment(client, { amount, reference, descrip
   });
 }
 
+async function reclassifyLegacyInventoryPurchaseValueEdits(client, {
+  itemId,
+  itemName,
+  paymentMethod,
+  actor,
+  actorStaffId,
+  businessDate,
+}) {
+  const candidates = await client.query(
+    `SELECT entry.id, entry.reference,
+            COALESCE(SUM(inventory_line.debit - inventory_line.credit), 0) AS value_change
+     FROM public.journal_entries entry
+     JOIN public.general_ledger inventory_line
+       ON inventory_line.journal_entry_id = entry.id AND inventory_line.account_code = '1201'
+     JOIN public.accounting_audit_log audit
+       ON audit.entity_type = 'inventory_item'
+      AND audit.entity_id::text = $1::text
+      AND audit.action = 'updated'
+      AND audit.details->>'reference' = entry.source_transaction
+     WHERE entry.source_transaction LIKE $2
+       AND entry.system_type = 'MAIN'
+       AND entry.status = 'Posted'
+       AND entry.reversal_of IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM public.journal_entries reversal
+         WHERE reversal.reversal_of = entry.id
+       )
+       AND COALESCE((audit.details->>'opening_balance_correction')::boolean, false) = false
+       AND (
+         COALESCE(NULLIF(audit.details->'after'->>'current_quantity', '')::numeric, 0)
+           > COALESCE(NULLIF(audit.details->'before'->>'current_quantity', '')::numeric, 0)
+         OR COALESCE(NULLIF(audit.details->'after'->>'unit_cost', '')::numeric, 0)
+           <> COALESCE(NULLIF(audit.details->'before'->>'unit_cost', '')::numeric, 0)
+       )
+       AND EXISTS (
+         SELECT 1 FROM public.general_ledger cogs_line
+         WHERE cogs_line.journal_entry_id = entry.id AND cogs_line.account_code = '5010'
+       )
+     GROUP BY entry.id, entry.reference
+     HAVING ABS(SUM(inventory_line.debit - inventory_line.credit)) > 0.005
+     ORDER BY entry.id`,
+    [itemId, `INV-EDIT-${itemId}-%`]
+  );
+
+  for (const candidate of candidates.rows) {
+    const valueChange = Number(candidate.value_change);
+    const reversal = await reverseJournalEntry({
+      journalEntryId: candidate.id,
+      reversalDate: businessDate,
+      reason: `Reclassifying inventory purchase value correction for ${itemName}`,
+      actor,
+      actorStaffId,
+      queryable: client,
+    });
+    const reference = `INV-EDIT-${itemId}-PAYMENT-RECLASS-${candidate.id}-${Date.now()}`;
+    await createJournalEntry({
+      entryDate: reversal.effectiveDate,
+      description: `Reclassified inventory purchase value correction for ${itemName}`,
+      sourceTransaction: reference,
+      postedBy: actor,
+      postedByStaffId: actorStaffId,
+      reference,
+      queryable: client,
+      lines: buildInventoryPurchaseValueAdjustmentJournalLines(valueChange, paymentMethod),
+    });
+    await client.query(
+      `INSERT INTO public.accounting_audit_log (entity_type, entity_id, action, actor, details)
+       VALUES ('inventory_item', $1, 'payment_channel_reclassified', $2, $3)`,
+      [itemId, actor, JSON.stringify({
+        original_journal_id: candidate.id,
+        original_reference: candidate.reference,
+        replacement_reference: reference,
+        payment_method: paymentMethod,
+        value_change: valueChange,
+        business_date: reversal.effectiveDate,
+      })]
+    );
+  }
+
+  return candidates.rowCount || 0;
+}
+
 async function findOpeningInventoryCorrectionContext(client, itemId) {
   const result = await client.query(
     `SELECT batch.id AS batch_id, batch.equity_account_code,
@@ -1398,22 +1480,42 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
       });
     }
 
-    const unitCostOnlyChanged = Number(current_quantity) === Number(existing.current_quantity)
-      && Number(unit_cost) !== Number(existing.unit_cost);
-    const purchaseCostAdjustment = Number((
-      Number(existing.current_quantity) * (Number(unit_cost) - Number(existing.unit_cost))
+    const unitCostChanged = Number(unit_cost) !== Number(existing.unit_cost);
+    const quantityIncreased = Number(current_quantity) > Number(existing.current_quantity);
+    const purchaseValueAdjustment = Number((
+      Number(current_quantity) * Number(unit_cost)
+      - Number(existing.current_quantity) * Number(existing.unit_cost)
     ).toFixed(2));
     let purchaseCostAdjustmentLines = [];
-    if (!openingCorrectionContext && unitCostOnlyChanged && Math.abs(purchaseCostAdjustment) > 0.005) {
+    if (!openingCorrectionContext
+      && (unitCostChanged || quantityIncreased)
+      && Math.abs(purchaseValueAdjustment) > 0.005) {
       try {
         purchaseCostAdjustmentLines = buildInventoryPurchaseValueAdjustmentJournalLines(
-          purchaseCostAdjustment,
+          purchaseValueAdjustment,
           payment_method
         );
       } catch (error) {
         await client.query('ROLLBACK');
         return res.status(400).json({ error: error.message });
       }
+    }
+    let reclassifiedLegacyEdits = 0;
+    if (!openingCorrectionContext && String(payment_method || '').trim()) {
+      try {
+        buildInventoryPurchaseValueAdjustmentJournalLines(0, payment_method);
+      } catch (error) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: error.message });
+      }
+      reclassifiedLegacyEdits = await reclassifyLegacyInventoryPurchaseValueEdits(client, {
+        itemId,
+        itemName: existing.item_name,
+        paymentMethod: payment_method,
+        actor: req.inventoryActor.name,
+        actorStaffId: req.inventoryActor.id,
+        businessDate: req.businessDate,
+      });
     }
 
     const reference = `INV-EDIT-${itemId}-${Date.now()}`;
@@ -1532,7 +1634,10 @@ router.patch('/items/:id', authenticateAccountant, async (req, res) => {
           station: updated.station,
         },
         value_change: valueChange,
-        payment_method: purchaseCostAdjustmentLines.length > 0 ? payment_method : null,
+        payment_method: purchaseCostAdjustmentLines.length > 0 || reclassifiedLegacyEdits > 0
+          ? payment_method
+          : null,
+        reclassified_legacy_purchase_edits: reclassifiedLegacyEdits,
         opening_balance_correction: Boolean(openingCorrectionContext),
         opening_equity_account_code: openingCorrectionContext?.equity_account_code || null,
         reference,
