@@ -110,7 +110,14 @@ export default function PettyCashPanel({
           : null
       );
 
-      if (onTotalChange) onTotalChange(outSum, closingCounterCash);
+      if (onTotalChange) {
+        onTotalChange(
+          outSum,
+          closingCounterCash,
+          data.cash_on_counter_today,
+          data.cash_opening_balance
+        );
+      }
       
     } catch (e) {
       setError("Could not load petty cash data.");

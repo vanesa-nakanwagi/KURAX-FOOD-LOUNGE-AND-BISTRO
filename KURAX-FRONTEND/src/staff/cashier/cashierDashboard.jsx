@@ -375,6 +375,17 @@ export default function CashierDashboard({ onCashCounterChange }) {
   const [bankCardOpeningBalance, setBankCardOpeningBalance] = useState(null);
   const [mtnOpeningBalance, setMtnOpeningBalance] = useState(null);
   const [airtelOpeningBalance, setAirtelOpeningBalance] = useState(null);
+  const handlePettyCashSummaryChange = useCallback((outTotal, closingCash, cashMovement, openingCash) => {
+    const asOptionalBalance = (value) => (
+      value === null || value === undefined || !Number.isFinite(Number(value))
+        ? null
+        : Number(value)
+    );
+    setPettyCashOutTotal(Number(outTotal) || 0);
+    setCashCounterFromSummary(asOptionalBalance(closingCash));
+    setCashMovementFromSummary(asOptionalBalance(cashMovement));
+    setCashOpeningBalance(asOptionalBalance(openingCash));
+  }, []);
   const [closedDaySummary, setClosedDaySummary] = useState(null);
   const [closedDaySummaryUnavailable, setClosedDaySummaryUnavailable] = useState(false);
 
@@ -1817,9 +1828,7 @@ export default function CashierDashboard({ onCashCounterChange }) {
                 staffName={cashierName}
                 grossCash={cashRevenue}
                 theme="light"
-                onTotalChange={(outTotal) => {
-                  setPettyCashOutTotal(outTotal);
-                }}
+                onTotalChange={handlePettyCashSummaryChange}
               />
             </div>
           )}

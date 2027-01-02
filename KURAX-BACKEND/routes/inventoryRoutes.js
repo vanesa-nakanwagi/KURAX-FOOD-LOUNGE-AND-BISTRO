@@ -3601,6 +3601,8 @@ router.get('/dashboard', async (req, res) => {
              AND (
                entry.source_transaction ~ '^PUR-[0-9]+$'
                OR original.source_transaction ~ '^PUR-[0-9]+$'
+               OR entry.source_transaction LIKE 'INV-EDIT-%'
+               OR original.source_transaction LIKE 'INV-EDIT-%'
              )`
         );
         const consumptionTotal = await pool.query(`SELECT COALESCE(SUM(quantity * unit_cost), 0) AS total_consumption FROM public.inventory_transactions WHERE transaction_type = 'CONSUMPTION'`);
