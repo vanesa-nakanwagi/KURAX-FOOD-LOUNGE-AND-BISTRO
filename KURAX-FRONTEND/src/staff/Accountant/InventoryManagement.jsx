@@ -288,7 +288,7 @@ export default function InventoryManagement() {
 
       const response = await fetch(`${API_URL}/api/inventory/purchases`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...staffAuthHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 

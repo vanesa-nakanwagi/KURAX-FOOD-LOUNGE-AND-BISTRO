@@ -968,7 +968,14 @@ export default function AccountantLayout() {
             {/* Quick actions if needed */}
             <div className="hidden sm:flex items-center gap-2">
               <div className="text-right">
-                <p className="text-[8px] font-black uppercase text-gray-400 tracking-wider">{kampalaDate()}</p>
+                <p className="text-[8px] font-black uppercase text-gray-400 tracking-wider">
+                  Business date: {businessDate}
+                </p>
+                {liveDate !== businessDate && (
+                  <p className="text-[8px] font-bold text-gray-400 tracking-wider">
+                    Calendar date: {liveDate}
+                  </p>
+                )}
               </div>
             </div>
           </div>
