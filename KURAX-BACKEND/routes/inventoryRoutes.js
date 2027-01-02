@@ -2142,6 +2142,7 @@ router.put('/purchases/:id', authenticateAccountant, async (req, res) => {
       amountPaid: receipt.amount_paid,
       updatedTotal: totalAmount,
       supplierChanged: Number(receipt.supplier_id) !== Number(supplierId),
+      originalPaymentMethod: receipt.payment_method,
       updatedPaymentMethod: paymentMethod,
     });
     if (blocker) throw Object.assign(new Error(blocker), { statusCode: 409 });

@@ -46,3 +46,31 @@ test('preserves supplier payments by blocking a lower total or changed supplier/
     /cannot change supplier/
   );
 });
+
+test('allows increasing a paid receipt total when keeping its payment method', () => {
+  for (const paymentMethod of ['Cash', 'Card', 'MTN Money', 'Airtel Money']) {
+    assert.equal(
+      getInventoryPurchaseEditBlocker({
+        ...editablePurchase,
+        amountPaid: 200,
+        updatedTotal: 1000,
+        originalPaymentMethod: paymentMethod,
+        updatedPaymentMethod: paymentMethod,
+      }),
+      null
+    );
+  }
+});
+
+test('blocks changing the payment method of a paid receipt', () => {
+  assert.match(
+    getInventoryPurchaseEditBlocker({
+      ...editablePurchase,
+      amountPaid: 200,
+      updatedTotal: 1000,
+      originalPaymentMethod: 'Cash',
+      updatedPaymentMethod: 'Card',
+    }),
+    /cannot change supplier or payment type/
+  );
+});

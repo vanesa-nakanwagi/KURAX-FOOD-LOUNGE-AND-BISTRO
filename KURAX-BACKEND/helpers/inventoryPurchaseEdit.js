@@ -5,6 +5,7 @@ export function getInventoryPurchaseEditBlocker({
   amountPaid,
   updatedTotal,
   supplierChanged,
+  originalPaymentMethod,
   updatedPaymentMethod,
 }) {
   if (!isActive) return 'The inventory item is inactive and cannot be safely edited.';
@@ -18,11 +19,15 @@ export function getInventoryPurchaseEditBlocker({
   if (Number(updatedTotal) + 0.001 < Number(amountPaid || 0)) {
     return 'The updated total cannot be lower than the amount already paid to the supplier.';
   }
-  const paymentMethod = String(updatedPaymentMethod || '').toLowerCase();
+  const paymentMethod = String(updatedPaymentMethod || '').trim().toLowerCase();
+  const originalMethod = String(originalPaymentMethod || '').trim().toLowerCase();
   const isSupplierCredit = paymentMethod.includes('credit')
     || paymentMethod.includes('payable')
     || paymentMethod.includes('supplier');
-  if (Number(amountPaid || 0) > 0 && (supplierChanged || !isSupplierCredit)) {
+  const paymentMethodChanged = originalMethod
+    ? originalMethod !== paymentMethod
+    : !isSupplierCredit;
+  if (Number(amountPaid || 0) > 0 && (supplierChanged || paymentMethodChanged)) {
     return 'A receipt with supplier payments cannot change supplier or payment type.';
   }
   return null;
